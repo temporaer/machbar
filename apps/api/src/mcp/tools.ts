@@ -50,6 +50,9 @@ import { makeTaskAction } from "../domain/roleConversion.js";
 import { buildWaitingEntries } from "../domain/waiting.js";
 import { isIsoCalendarDate } from "../domain/calendarDate.js";
 import { householdToday } from "../domain/householdCalendar.js";
+import { workItemVisibleToViewer } from "../domain/workItemVisibility.js";
+import { getEffectiveOwners } from "../repo/effectiveRepo.js";
+import { getDescendantIds } from "../repo/treeRepo.js";
 import {
   adjustIntervention,
   assertGoalAccessible,
@@ -1516,12 +1519,19 @@ export function createMachbarMcpServer({
     }).from(schema.interventions)
       .innerJoin(schema.goals, eq(schema.interventions.goalId, schema.goals.id))
       .where(eq(schema.interventions.id, id)).get();
-    const generated = source.select({ scope: schema.workItems.scope })
+    const generated = source.select({ taskId: schema.interventionTasks.taskId })
       .from(schema.interventionTasks)
-      .leftJoin(schema.workItems, eq(schema.interventionTasks.taskId, schema.workItems.id))
       .where(eq(schema.interventionTasks.interventionId, id)).all();
-    if ((creating && intervention?.area !== "work") ||
-        generated.some((task) => task.scope !== agentScope)) {
+    const owners = getEffectiveOwners(source);
+    const allowed = generated.every(({ taskId }) => {
+      if (taskId === null) return false;
+      return [taskId, ...getDescendantIds(source, taskId, true)].every((itemId) => {
+        const row = source.select().from(schema.workItems).where(eq(schema.workItems.id, itemId)).get();
+        return row !== undefined && row.scope === agentScope &&
+          workItemVisibleToViewer(row, memberId, owners.get(itemId)?.ownerId ?? null);
+      });
+    });
+    if ((creating && intervention?.area !== "work") || !allowed) {
       throw AppError.forbidden("mcp_oauth_insufficient_scope", "The intervention affects work outside this agent's scope.");
     }
   };
@@ -1605,13 +1615,16 @@ export function createMachbarMcpServer({
     },
     async ({ goalId: id, expectedRevision: rev }) => {
       assertGoalAccessible(db, id, goalAccess);
-      if (credentialType === "pocket_id") {
-        const interventions = db.select({ id: schema.interventions.id })
-          .from(schema.interventions)
-          .where(eq(schema.interventions.goalId, id)).all();
-        for (const intervention of interventions) assertMachineBackingScope(intervention.id, false);
-      }
-      return result(deleteGoal(db, id, rev));
+      return result(db.transaction((tx) => {
+        const source = tx as unknown as Db;
+        if (credentialType === "pocket_id") {
+          const interventions = source.select({ id: schema.interventions.id })
+            .from(schema.interventions)
+            .where(eq(schema.interventions.goalId, id)).all();
+          for (const intervention of interventions) assertMachineBackingScope(intervention.id, false, source);
+        }
+        return deleteGoal(source, id, rev);
+      }));
     },
   );
 
@@ -1699,16 +1712,17 @@ export function createMachbarMcpServer({
       allowedDeviationDays,
     }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      assertMachineBackingScope(id, true);
-      return result(
-        backIntervention(
-          db,
+      return result(db.transaction((tx) => {
+        const source = tx as unknown as Db;
+        assertMachineBackingScope(id, true, source);
+        return backIntervention(
+          source,
           id,
           { tasks, title, scheduledDate, repeatAfterDays, allowedDeviationDays, expectedRevision: rev },
-          householdToday(db),
+          householdToday(source),
           { actorMemberId: memberId },
-        ),
-      );
+        );
+      }));
     },
   );
 
@@ -1725,13 +1739,14 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, expectedRevision: rev, backingCleanup }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      if (backingCleanup !== "keep") assertMachineBackingScope(id, false);
-      return result(
-        concludeIntervention(db, id, rev, householdToday(db), {
+      return result(db.transaction((tx) => {
+        const source = tx as unknown as Db;
+        if (backingCleanup !== "keep") assertMachineBackingScope(id, false, source);
+        return concludeIntervention(source, id, rev, householdToday(source), {
           backingCleanup,
           context: { actorMemberId: memberId },
-        }),
-      );
+        });
+      }));
     },
   );
 
@@ -1743,8 +1758,11 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, expectedRevision: rev }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      assertMachineBackingScope(id, false);
-      return result(deleteIntervention(db, id, rev, { actorMemberId: memberId }));
+      return result(db.transaction((tx) => {
+        const source = tx as unknown as Db;
+        assertMachineBackingScope(id, false, source);
+        return deleteIntervention(source, id, rev, { actorMemberId: memberId });
+      }));
     },
   );
 

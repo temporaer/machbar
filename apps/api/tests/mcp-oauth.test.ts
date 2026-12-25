@@ -840,11 +840,67 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(unknownScope.json().result.isError).toBe(true);
     ctx.handle.db.update(schema.workItems).set({ scope: "work" }).where(eq(schema.workItems.id, task.id)).run();
     ctx.handle.db.update(schema.interventionTasks).set({ taskId: task.id }).where(eq(schema.interventionTasks.interventionId, intervention.id)).run();
-    const allowed = await mcpRequest(auth, 3, "tools/call", {
+    const unknownOwner = await mcpRequest(auth, 3, "tools/call", {
+      name: "machbar_delete_goal", arguments: { goalId: goal.id, expectedRevision: goal.revision },
+    });
+    expect(unknownOwner.json().result.isError).toBe(true);
+    ctx.handle.db.update(schema.workItems).set({ ownerMemberId: member.id, ownerInheritanceMode: "explicit" }).where(eq(schema.workItems.id, task.id)).run();
+    const allowed = await mcpRequest(auth, 4, "tools/call", {
       name: "machbar_delete_goal", arguments: { goalId: goal.id, expectedRevision: goal.revision },
     });
     expect(allowed.json().result.isError).not.toBe(true);
     expect(ctx.handle.db.select().from(schema.goals).where(eq(schema.goals.id, goal.id)).get()).toBeUndefined();
+  });
+
+  it("denies backing cleanup for work tasks no longer visible to the mapped member", async () => {
+    const member = await createLinkedMember();
+    const other = await createLinkedMember("other-cleanup", "Other");
+    createMachineMapping("visibility-cleanup", member.id, "work", false, true);
+    const auth = oauthAuthorization(await machineToken("visibility-cleanup", [MCP_OPERATION_SCOPES.work.write]));
+    const goal = ctx.handle.db.insert(schema.goals).values({
+      title: "Work goal", area: "work", ownerMemberId: member.id,
+    }).returning().get();
+    const intervention = ctx.handle.db.insert(schema.interventions).values({
+      goalId: goal.id, type: "commitment_stake", commitment: "Test", status: "active",
+      startDate: "2026-01-01", revisitDate: "2027-01-01", source: "manual",
+    }).returning().get();
+    const task = ctx.handle.db.insert(schema.workItems).values({
+      title: "Backed", role: "task", status: "captured", scope: "work",
+      ownerMemberId: other.id, ownerInheritanceMode: "explicit",
+    }).returning().get();
+    const child = ctx.handle.db.insert(schema.workItems).values({
+      title: "Child", role: "task", status: "captured", scope: "work", parentId: task.id,
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+    }).returning().get();
+    ctx.handle.db.insert(schema.interventionTasks).values({
+      interventionId: intervention.id, key: "one", taskId: task.id,
+      originalTaskId: task.id, title: task.title, input: { key: "one", title: task.title },
+    }).run();
+    const conclude = await mcpRequest(auth, 8, "tools/call", {
+      name: "machbar_conclude_intervention",
+      arguments: { interventionId: intervention.id, expectedRevision: intervention.revision, backingCleanup: "stop" },
+    });
+    expect(conclude.json().result.isError).toBe(true);
+    expect(ctx.handle.db.select().from(schema.interventions).where(eq(schema.interventions.id, intervention.id)).get()?.status).toBe("active");
+    ctx.handle.db.update(schema.interventions).set({ status: "concluded" }).where(eq(schema.interventions.id, intervention.id)).run();
+    const remove = (id: number) => mcpRequest(auth, id, "tools/call", {
+      name: "machbar_delete_intervention", arguments: { interventionId: intervention.id, expectedRevision: intervention.revision },
+    });
+    expect((await remove(1)).json().result.isError).toBe(true);
+    ctx.handle.db.update(schema.workItems).set({ ownerMemberId: member.id }).where(eq(schema.workItems.id, task.id)).run();
+    ctx.handle.db.update(schema.workItems).set({ privacyOwnerMemberId: other.id }).where(eq(schema.workItems.id, child.id)).run();
+    expect((await remove(2)).json().result.isError).toBe(true);
+    expect(ctx.handle.db.select().from(schema.interventionTasks).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.status).toBe("captured");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, child.id)).get()?.status).toBe("captured");
+    ctx.handle.db.update(schema.workItems).set({ parentId: null }).where(eq(schema.workItems.id, child.id)).run();
+    const visibleChild = ctx.handle.db.insert(schema.workItems).values({
+      title: "Visible child", role: "task", status: "captured", scope: "work", parentId: task.id,
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+    }).returning().get();
+    expect((await remove(3)).json().result.isError).not.toBe(true);
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, visibleChild.id)).get()?.status).toBe("cancelled");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, child.id)).get()?.status).toBe("captured");
   });
 
   it("omits household AI context from work-machine coach requests", async () => {
