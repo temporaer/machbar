@@ -4,6 +4,7 @@ import {
   generateKeyPair,
   SignJWT,
 } from "jose";
+import { MCP_OPERATION_SCOPES } from "../src/env.js";
 import {
   afterAll,
   afterEach,
@@ -14,9 +15,12 @@ import {
   it,
   vi,
 } from "vitest";
+import { eq } from "drizzle-orm";
 import * as schema from "../src/db/schema.js";
 import { McpOAuthProvider } from "../src/integrations/mcpOAuth.js";
 import type { OidcConfig } from "../src/env.js";
+import { createSession } from "../src/auth/repository.js";
+import { SESSION_COOKIE } from "../src/auth/routes.js";
 import {
   closeTestContext,
   createTestContext,
@@ -142,10 +146,37 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     return builder.sign(overrides.signingKey ?? privateKey);
   }
 
-  async function createLinkedMember(subject = "subject-hannes") {
+  async function machineToken(
+    clientId: string,
+    scopes: string[],
+    overrides: {
+      subject?: string;
+      audience?: string | string[];
+      issuer?: string;
+      expiration?: number | string;
+      extraClaims?: Record<string, unknown>;
+      arrayScopes?: string[];
+    } = {},
+  ) {
+    return new SignJWT({
+      client_id: clientId,
+      scope: scopes.join(" "),
+      scp: overrides.arrayScopes ?? scopes,
+      ...overrides.extraClaims,
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "mcp-test" })
+      .setIssuer(overrides.issuer ?? oidc.issuerUrl)
+      .setSubject(overrides.subject ?? `client-${clientId}`)
+      .setAudience(overrides.audience ?? [mcpOAuth.resourceUrl])
+      .setIssuedAt()
+      .setExpirationTime(overrides.expiration ?? "5m")
+      .sign(privateKey);
+  }
+
+  async function createLinkedMember(subject = "subject-hannes", name = "Mira") {
     const member = ctx.handle.db
       .insert(schema.members)
-      .values({ name: "Mira", color: "" })
+      .values({ name, color: "" })
       .returning()
       .get();
     ctx.handle.db
@@ -157,6 +188,30 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       })
       .run();
     return member;
+  }
+
+  function createMachineMapping(
+    clientId: string,
+    memberId: number,
+    scope: "household" | "work",
+    canRead = true,
+    canWrite = true,
+  ) {
+    return ctx.handle.db
+      .insert(schema.mcpAgents)
+      .values({
+        name: clientId,
+        memberId,
+        scope,
+        credentialType: "pocket_id",
+        tokenHash: null,
+        issuerUrl: oidc.issuerUrl,
+        clientId,
+        canRead,
+        canWrite,
+      })
+      .returning()
+      .get();
   }
 
   function mcpRequest(
@@ -193,7 +248,15 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(protectedMetadata.json()).toEqual({
       resource: mcpOAuth.resourceUrl,
       authorization_servers: [oidc.publicUrl],
-      scopes_supported: ["openid", "offline_access", mcpOAuth.requiredScope],
+      scopes_supported: expect.arrayContaining([
+        "openid",
+        "offline_access",
+        mcpOAuth.requiredScope,
+        MCP_OPERATION_SCOPES.household.read,
+        MCP_OPERATION_SCOPES.household.write,
+        MCP_OPERATION_SCOPES.work.read,
+        MCP_OPERATION_SCOPES.work.write,
+      ]),
     });
     const fallbackMetadata = await ctx.app.inject({
       method: "GET",
@@ -340,6 +403,300 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
         createdByMemberId: member.id,
       }),
     );
+  });
+
+  it("binds Pocket ID v3.4 client claims to one member and enforces read-only grants", async () => {
+    const mappedMember = await createLinkedMember();
+    const otherMember = await createLinkedMember("subject-alex", "Alex");
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const householdTask = ctx.handle.db
+      .insert(schema.workItems)
+      .values({
+        title: "Mapped household task",
+        role: "task",
+        status: "active",
+        scheduledDate: todayDate,
+      })
+      .returning()
+      .get();
+    const workTask = ctx.handle.db
+      .insert(schema.workItems)
+      .values({
+        title: "Other member work task",
+        role: "task",
+        status: "active",
+        scope: "work",
+        ownerMemberId: otherMember.id,
+        ownerInheritanceMode: "explicit",
+      })
+      .returning()
+      .get();
+    createMachineMapping(
+      "site-household-read",
+      mappedMember.id,
+      "household",
+      true,
+      false,
+    );
+    const readScope = MCP_OPERATION_SCOPES.household.read;
+    const authorization = oauthAuthorization(
+      await machineToken("site-household-read", [readScope]),
+    );
+
+    expect((await mcpRequest(authorization, 1, "initialize")).statusCode).toBe(
+      200,
+    );
+    const discovered = await mcpRequest(authorization, 2, "tools/list");
+    expect(discovered.statusCode).toBe(200);
+    const toolNames = discovered.json().result.tools.map(
+      (tool: { name: string }) => tool.name,
+    );
+    expect(toolNames).toContain("machbar_today");
+    expect(toolNames).toContain("machbar_search");
+    expect(toolNames).not.toContain("machbar_create_task");
+    expect(toolNames).not.toContain("machbar_list_goals");
+
+    const search = await mcpRequest(authorization, 3, "tools/call", {
+      name: "machbar_search",
+      arguments: { text: "Mapped" },
+    });
+    expect(JSON.stringify(search.json())).toContain(householdTask.title);
+    expect(JSON.stringify(search.json())).not.toContain(workTask.title);
+
+    const today = await mcpRequest(authorization, 4, "tools/call", {
+      name: "machbar_today",
+      arguments: { date: todayDate },
+    });
+    expect(JSON.stringify(today.json())).toContain(householdTask.title);
+    const details = await mcpRequest(authorization, 5, "tools/call", {
+      name: "machbar_get_task",
+      arguments: { taskId: householdTask.id },
+    });
+    expect(JSON.stringify(details.json())).toContain(householdTask.title);
+
+    const write = await mcpRequest(authorization, 6, "tools/call", {
+      name: "machbar_create_task",
+      arguments: { title: "Must not be created", activateIfReady: true },
+    });
+    expect(write.statusCode).toBe(200);
+    expect(write.json().result.isError).toBe(true);
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.workItems)
+        .all()
+        .some((item) => item.title === "Must not be created"),
+    ).toBe(false);
+
+    expect(ctx.handle.db.select().from(schema.mcpAgentAudit).all()).toEqual([]);
+
+    createMachineMapping("site-work-read", otherMember.id, "work", true, false);
+    const otherClient = oauthAuthorization(
+      await machineToken("site-work-read", [MCP_OPERATION_SCOPES.work.read]),
+    );
+    const otherSearch = await mcpRequest(otherClient, 7, "tools/call", {
+      name: "machbar_search",
+      arguments: { text: "Other member" },
+    });
+    expect(JSON.stringify(otherSearch.json())).toContain(workTask.title);
+    expect(JSON.stringify(otherSearch.json())).not.toContain(householdTask.title);
+  });
+
+  it("creates and revokes member-owned Pocket ID mappings without returning credentials", async () => {
+    const member = await createLinkedMember();
+    const requestMapping = (input: Record<string, unknown>, actorId = member.id) =>
+      Promise.resolve(createSession(ctx.handle.db, actorId, 30)).then(
+        ({ token: session }) =>
+          ctx.app.inject({
+            method: "POST",
+            url: "/api/integrations/mcp/agents",
+            headers: {
+              cookie: `${SESSION_COOKIE}=${session}`,
+              origin: oidc.publicUrl,
+            },
+            payload: input,
+          }),
+      );
+    const created = await requestMapping({
+      name: "Sites household reader",
+      scope: "household",
+      credentialType: "pocket_id",
+      issuerUrl: oidc.issuerUrl,
+      clientId: "sites-household-reader",
+      canRead: true,
+      canWrite: false,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      token: null,
+      endpoint: "/api/mcp",
+      agent: {
+        memberId: member.id,
+        credentialType: "pocket_id",
+        issuerUrl: oidc.issuerUrl,
+        clientId: "sites-household-reader",
+        scope: "household",
+        canRead: true,
+        canWrite: false,
+      },
+    });
+    expect(
+      await requestMapping({
+        name: "Duplicate",
+        scope: "work",
+        credentialType: "pocket_id",
+        issuerUrl: oidc.issuerUrl,
+        clientId: "sites-household-reader",
+        canRead: true,
+        canWrite: false,
+      }),
+    ).toMatchObject({ statusCode: 409 });
+    expect(
+      await requestMapping({
+        name: "Untrusted issuer",
+        scope: "work",
+        credentialType: "pocket_id",
+        issuerUrl: "https://other.example",
+        clientId: "another-client",
+        canRead: true,
+        canWrite: true,
+      }),
+    ).toMatchObject({ statusCode: 400 });
+
+    const agentId = created.json().agent.id as number;
+    const otherMember = await createLinkedMember("subject-other", "Alex");
+    const otherSession = createSession(ctx.handle.db, otherMember.id, 30).token;
+    const unauthorizedRevoke = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/integrations/mcp/agents/${agentId}`,
+      headers: {
+        cookie: `${SESSION_COOKIE}=${otherSession}`,
+        origin: oidc.publicUrl,
+      },
+    });
+    expect(unauthorizedRevoke.statusCode).toBe(404);
+    const memberSession = createSession(ctx.handle.db, member.id, 30).token;
+    const revoked = await ctx.app.inject({
+      method: "DELETE",
+      url: `/api/integrations/mcp/agents/${agentId}`,
+      headers: {
+        cookie: `${SESSION_COOKIE}=${memberSession}`,
+        origin: oidc.publicUrl,
+      },
+    });
+    expect(revoked.statusCode).toBe(204);
+  });
+
+  it("requires a Pocket ID write scope for direct writes and audits mapped attribution", async () => {
+    const member = await createLinkedMember();
+    const mapping = createMachineMapping(
+      "site-work-writer",
+      member.id,
+      "work",
+      false,
+      true,
+    );
+    const authorization = oauthAuthorization(
+      await machineToken("site-work-writer", [
+        MCP_OPERATION_SCOPES.work.write,
+      ]),
+    );
+    const discovered = await mcpRequest(authorization, 1, "tools/list");
+    const toolNames = discovered.json().result.tools.map(
+      (tool: { name: string }) => tool.name,
+    );
+    expect(toolNames).toContain("machbar_create_task");
+    expect(toolNames).not.toContain("machbar_today");
+
+    const deniedRead = await mcpRequest(authorization, 2, "tools/call", {
+      name: "machbar_today",
+      arguments: {},
+    });
+    expect(deniedRead.json().result.isError).toBe(true);
+    const created = await mcpRequest(authorization, 3, "tools/call", {
+      name: "machbar_create_task",
+      arguments: {
+        title: "Audited mapped work task",
+        activateIfReady: true,
+      },
+    });
+    expect(created.json().error).toBeUndefined();
+    expect(ctx.handle.db.select().from(schema.mcpAgentAudit).all()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          memberId: member.id,
+          agentId: mapping.id,
+          clientId: "site-work-writer",
+          credentialType: "pocket_id",
+          scope: "work",
+          toolName: "machbar_create_task",
+          succeeded: true,
+        }),
+      ]),
+    );
+  });
+
+  it("rejects mismatched client claims, ambiguous scopes, unknown clients and revoked mappings", async () => {
+    const member = await createLinkedMember();
+    const mapping = createMachineMapping(
+      "site-work-reader",
+      member.id,
+      "work",
+      true,
+      false,
+    );
+    const validScopes = [MCP_OPERATION_SCOPES.work.read];
+    const valid = await machineToken("site-work-reader", validScopes);
+
+    for (const invalid of [
+      await machineToken("site-work-reader", validScopes, {
+        subject: "client-different",
+      }),
+      await machineToken("site-work-reader", validScopes, {
+        audience: [mcpOAuth.resourceUrl, oidc.issuerUrl],
+      }),
+      await machineToken("site-work-reader", validScopes, {
+        issuer: "https://wrong-pocket.example",
+      }),
+      await machineToken("site-work-reader", validScopes, {
+        extraClaims: { client_id: "different-client" },
+      }),
+      await machineToken("site-work-reader", validScopes, {
+        arrayScopes: [MCP_OPERATION_SCOPES.work.write],
+      }),
+      await machineToken("unknown-site", validScopes),
+      await machineToken("site-work-reader", validScopes, {
+        extraClaims: { preferred_username: "Mira" },
+      }),
+    ]) {
+      const response = await mcpRequest(oauthAuthorization(invalid), 1, "initialize");
+      expect(response.statusCode).toBe(401);
+      expect(response.json().error.code).toBe("mcp_oauth_invalid_token");
+    }
+
+    const wrongScope = await mcpRequest(
+      oauthAuthorization(
+        await machineToken("site-work-reader", [
+          MCP_OPERATION_SCOPES.household.read,
+        ]),
+      ),
+      2,
+      "initialize",
+    );
+    expect(wrongScope.statusCode).toBe(403);
+    expect(wrongScope.json().error.code).toBe("mcp_oauth_insufficient_scope");
+
+    ctx.handle.db
+      .update(schema.mcpAgents)
+      .set({ revokedAt: new Date().toISOString() })
+      .where(eq(schema.mcpAgents.id, mapping.id))
+      .run();
+    const afterRevocation = await mcpRequest(
+      oauthAuthorization(valid),
+      3,
+      "initialize",
+    );
+    expect(afterRevocation.statusCode).toBe(401);
   });
 
   it("rejects insufficient scope, wrong audience, and unlinked subjects", async () => {

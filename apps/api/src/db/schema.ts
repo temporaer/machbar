@@ -387,7 +387,16 @@ export const mcpAgents = sqliteTable(
       .notNull()
       .references(() => members.id, { onDelete: "cascade" }),
     scope: text("scope", { enum: ["household", "work"] }).notNull(),
-    tokenHash: text("token_hash").notNull().unique(),
+    credentialType: text("credential_type", {
+      enum: ["bearer", "pocket_id"],
+    })
+      .notNull()
+      .default("bearer"),
+    tokenHash: text("token_hash").unique(),
+    issuerUrl: text("issuer_url"),
+    clientId: text("client_id"),
+    canRead: integer("can_read", { mode: "boolean" }).notNull().default(true),
+    canWrite: integer("can_write", { mode: "boolean" }).notNull().default(true),
     createdAt: text("created_at")
       .notNull()
       .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
@@ -397,6 +406,33 @@ export const mcpAgents = sqliteTable(
   (t) => [
     index("mcp_agents_member_idx").on(t.memberId),
     index("mcp_agents_active_idx").on(t.revokedAt),
+    uniqueIndex("mcp_agents_active_client_idx")
+      .on(t.issuerUrl, t.clientId)
+      .where(sql`credential_type = 'pocket_id' AND revoked_at IS NULL`),
+  ],
+);
+
+export const mcpAgentAudit = sqliteTable(
+  "mcp_agent_audit",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+    memberId: integer("member_id").notNull(),
+    agentId: integer("agent_id"),
+    clientId: text("client_id"),
+    credentialType: text("credential_type", {
+      enum: ["bearer", "pocket_id", "delegated"],
+    }).notNull(),
+    scope: text("scope", { enum: ["household", "work"] }).notNull(),
+    toolName: text("tool_name").notNull(),
+    succeeded: integer("succeeded", { mode: "boolean" }).notNull(),
+  },
+  (t) => [
+    index("mcp_agent_audit_created_at_idx").on(t.createdAt, t.id),
+    index("mcp_agent_audit_member_idx").on(t.memberId, t.createdAt, t.id),
+    index("mcp_agent_audit_agent_idx").on(t.agentId, t.createdAt, t.id),
   ],
 );
 

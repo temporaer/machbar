@@ -239,6 +239,27 @@
       "when": 1795377048508,
       "tag": "0033_household_backlog_projects_unowned",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1798234165471,
+      "tag": "0034_mcp_pocket_id_clients",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1798234176896,
+      "tag": "0035_mcp_agent_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1798234674729,
+      "tag": "0036_mcp_active_client_mapping",
+      "breakpoints": true
     }
   ]
 }

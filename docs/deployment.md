@@ -255,7 +255,7 @@ With Compose, obtain the generated container name with `docker compose ps`.
 | `OIDC_CLIENT_SECRET` | unset | Pocket ID client secret |
 | `OIDC_PUBLIC_URL` | unset | Exact public HTTPS origin |
 | `OIDC_SESSION_TTL_DAYS` | `30` | Local session lifetime, 1–365 days |
-| `MCP_OAUTH_ENABLED` | `false` | Enable delegated Pocket ID OAuth access for `/api/mcp`; requires complete OIDC configuration |
+| `MCP_OAUTH_ENABLED` | `false` | Enable delegated and client-credentials Pocket ID access for `/api/mcp`; requires complete OIDC configuration |
 | `VAPID_PUBLIC_KEY` | unset | Public VAPID key exposed to browsers when Web Push is enabled |
 | `VAPID_PRIVATE_KEY` | unset | Private VAPID signing key; keep it only in deployment secrets or the uncommitted `.env` |
 | `VAPID_SUBJECT` | unset | HTTPS URL or `mailto:` contact identifying the Push sender |
