@@ -25,21 +25,42 @@ Create a separate named agent when another scope is needed.
 
 ## ChatGPT Sites adapter
 
-Machbar does not need a separate proxy or task model for ChatGPT or dot. The
-owner may create a named MCP agent as above and place a thin Sites-hosted MCP
-adapter in front of Machbar's public `/api/mcp` endpoint.
+**Planned, not yet available:** The Sites integration requires member-bound
+machine OAuth authorization ([#387](https://github.com/temporaer/machbar/issues/387))
+and public-route hardening ([#388](https://github.com/temporaer/machbar/issues/388)).
+Do not expose Machbar for this integration until both are implemented and
+verified. The current OAuth integration below supports delegated household
+access, not the Sites machine-client flow.
 
 The adapter must forward MCP initialization, discovery and tool calls to the
 Machbar endpoint and preserve upstream schemas, annotations, structured results
-and errors. Store the fixed upstream URL and the dedicated Machbar bearer token
-in server-side Sites secrets. Do not put the token in source control, frontend
-code or chat.
+and errors. It must authenticate callers and authorize only the owner before
+forwarding any request; a private installation or unshared URL alone is not
+access control. No additional proxy or token issuer is needed.
 
-Named agent credentials may read and write within their fixed household or work
-scope. Use one dedicated credential for the adapter instead of a browser
-session or an all-purpose token. Revoke that credential from **More →
-Administration → Copilot / MCP** when the adapter is decommissioned or a secret
-may have been exposed.
+The intended setup uses one owner-only Sites adapter and one dedicated Pocket ID
+confidential OAuth client per user and household or work scope. Register the
+client's public JWK in Pocket ID (supported from v2.15); keep its private signing
+key, client settings and fixed upstream URL in server-side Sites secrets, never
+in source control, frontend code, chat or logs. The adapter signs a short-lived
+client assertion and exchanges it directly with Pocket ID using
+`client_credentials` for a short-lived access token. Cache the token only until
+shortly before expiry and renew it; do not use a permanent Machbar agent token
+for Sites.
+
+Configure the Pocket ID API resource as `${OIDC_PUBLIC_URL}/api/mcp`, even if
+the public MCP transport uses a different hostname. Once #387 is implemented,
+register the verified issuer and client ID against an existing Machbar member
+and a fixed scope using the named agent model. Start with read-only permissions;
+enable write access deliberately only after it is supported and verified.
+Both Pocket ID's granted permissions and Machbar's local agent policy must
+authorize each operation. Follow #387 for the final permission names and setup.
+Revoke the local mapping if the adapter is retired or compromised; this must
+block already-issued tokens immediately. Also revoke the Pocket ID client to
+stop new issuance and rotate the signing key as appropriate.
+
+A Sites ping plugin has been verified in ChatGPT Plus; dot, scheduled execution
+and live Machbar forwarding remain to be verified.
 
 Machbar does not issue or store Google Calendar or Gmail credentials. A
 combined briefing must obtain calendar data through the separately approved

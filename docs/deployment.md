@@ -358,8 +358,12 @@ machbar.example.com {
 }
 ```
 
-To expose `/api/mcp` on a dedicated public hostname without exposing the rest
-of Machbar's web UI or API, proxy only the exact MCP route:
+For the planned ChatGPT Sites integration, wait until
+[#387](https://github.com/temporaer/machbar/issues/387) and
+[#388](https://github.com/temporaer/machbar/issues/388) are implemented and
+verified before public exposure. To expose `/api/mcp` on a dedicated public
+hostname without exposing the rest of Machbar's web UI or API, proxy only the
+exact MCP route:
 
 ```caddy
 machbar-mcp.example.com {
@@ -370,10 +374,13 @@ machbar-mcp.example.com {
 }
 ```
 
-This route is bearer-protected by Machbar. It does not create an unauthenticated
-Machbar API surface. Keep `/api/integrations/mcp/agents` and all ordinary web,
-task and project routes private, create the dedicated credential through the
-authenticated web UI, and revoke it independently if it is compromised.
+Caddy terminates HTTPS and returns 404 for other paths on this hostname. Keep
+`/api/integrations/mcp/agents`, the ordinary web/API routes and the existing
+Home Assistant connection private. This route restriction alone does not provide
+the authorization or request hardening required for public deployment. The
+OAuth resource remains `${OIDC_PUBLIC_URL}/api/mcp`, not the dedicated
+transport hostname. See [ChatGPT Sites adapter](mcp.md#chatgpt-sites-adapter)
+for the planned client, authorization and revocation boundaries.
 
 ### nginx
 

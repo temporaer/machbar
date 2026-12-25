@@ -878,8 +878,11 @@ web UI. Only the SHA-256 token hash is stored in `mcp_agents`; the raw token is
 shown once and then sent as an `Authorization: Bearer` header. Every credential
 is permanently bound to its creator and to either the `household` or `work`
 scope. Tool handlers enforce that boundary before reads and mutations.
-ChatGPT and dot integrations use the same credential and MCP tool contract; they
-do not receive a separate Machbar-side proxy, task model or write abstraction.
+The planned ChatGPT Sites integration uses the same MCP tool contract, not a
+separate Machbar-side proxy, task model or write abstraction. Its Pocket ID
+machine-client authorization is not yet implemented; see
+[#387](https://github.com/temporaer/machbar/issues/387) and
+[#388](https://github.com/temporaer/machbar/issues/388).
 
 When `MCP_OAUTH_ENABLED=true`, the same endpoint also accepts delegated Pocket
 ID API access tokens. Machbar validates the JWT signature through the
