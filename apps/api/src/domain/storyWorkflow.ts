@@ -12,6 +12,7 @@ import {
   neutralizeContribution,
   recordActivity,
   recordContribution,
+  closePendingResponsibilityHandoffs,
 } from "../repo/index.js";
 import { getProjectOrThrow } from "./storyCrud.js";
 import {
@@ -110,6 +111,7 @@ export function activateProject(
       : project.ownerMemberId;
     activateProjectFromWorkflow(txDb, id, ownerMemberId, context, input.nextActionTitle);
     const updated = getProjectOrThrow(txDb, id);
+    closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     return updated;
   });
 }
@@ -142,6 +144,7 @@ export function returnProjectToBacklog(
       .where(eq(schema.workItems.id, id))
       .run();
     const updated = getProjectOrThrow(txDb, id);
+    closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "project_status_changed",
@@ -247,6 +250,7 @@ export function completeProject(
       .where(eq(schema.workItems.id, id))
       .run();
     const updated = getProjectOrThrow(txDb, id);
+    closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "project_status_changed",
@@ -289,6 +293,7 @@ export function reopenProject(
       : project.ownerMemberId;
     const activityEventId = activateProjectFromWorkflow(txDb, id, nextOwnerMemberId, context, nextActionTitle);
     const updated = getProjectOrThrow(txDb, id);
+    closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     neutralizeContribution(txDb, {
       activityEventId,
       reason: "project_completed",
@@ -324,6 +329,7 @@ export function archiveProject(
       .where(eq(schema.workItems.id, id))
       .run();
     const updated = getProjectOrThrow(txDb, id);
+    closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "project_status_changed",

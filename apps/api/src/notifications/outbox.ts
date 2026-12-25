@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, notInArray, sql } from "drizzle-orm";
 import type {
   NotificationEntityType,
   NotificationKind,
@@ -7,6 +7,49 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { addCalendarDays } from "../domain/calendarDate.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
+
+/** Queue one durable push reminder for each recipient's currently overdue handoff batch. */
+export function enqueueOverdueResponsibilityHandoffs(db: Db, now = new Date()): number {
+  const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+  const due = db.select().from(schema.responsibilityHandoffs).where(and(
+    eq(schema.responsibilityHandoffs.status, "pending"),
+    isNull(schema.responsibilityHandoffs.overduePushCoveredAt),
+    lte(schema.responsibilityHandoffs.requestedAt, cutoff),
+  )).all();
+  const groups = new Map<number, typeof due>();
+  for (const row of due) groups.set(row.recipientMemberId, [...(groups.get(row.recipientMemberId) ?? []), row]);
+  let queued = 0;
+  for (const [recipientMemberId, rows] of groups) {
+    const subscription = db.select({ id: schema.pushSubscriptions.id }).from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.memberId, recipientMemberId)).get();
+    if (!subscription) continue;
+    db.transaction((tx) => {
+      const txDb = tx as unknown as Db;
+      const requestedIds = rows.map((row) => row.id);
+      const eligible = tx.select().from(schema.responsibilityHandoffs).where(and(
+        inArray(schema.responsibilityHandoffs.id, requestedIds),
+        eq(schema.responsibilityHandoffs.status, "pending"),
+        isNull(schema.responsibilityHandoffs.overduePushCoveredAt),
+      )).all();
+      if (eligible.length === 0) return;
+      const ids = eligible.map((row) => row.id);
+      const sourceKey = `responsibility-handoff-batch:${recipientMemberId}:${ids.join("-")}`;
+      const inserted = tx.insert(schema.notificationEvents).values({
+        kind: "responsibility_handoff_batch",
+        recipientMemberId,
+        actorMemberId: null,
+        entityType: "task",
+        entityId: eligible[0]!.workItemId,
+        entityTitle: String(eligible.length),
+        sourceKey,
+      }).onConflictDoNothing().run();
+      txDb.update(schema.responsibilityHandoffs).set({ overduePushCoveredAt: now.toISOString() })
+        .where(and(inArray(schema.responsibilityHandoffs.id, ids), eq(schema.responsibilityHandoffs.status, "pending"), isNull(schema.responsibilityHandoffs.overduePushCoveredAt))).run();
+      if (inserted.changes > 0) queued += 1;
+    });
+  }
+  return queued;
+}
 
 export interface NotificationIntent {
   kind: NotificationKind;

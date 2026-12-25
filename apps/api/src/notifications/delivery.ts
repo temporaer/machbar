@@ -57,6 +57,9 @@ function tagFor(
   if (event.kind === "context_entered") {
     return `task:${event.entityId}:context`;
   }
+  if (event.kind === "responsibility_handoff_batch") {
+    return `responsibility-handoff:${event.recipientMemberId}`;
+  }
   return `${event.entityType}:${event.entityId}:assigned`;
 }
 
@@ -125,7 +128,7 @@ export function buildNotificationPayload(
     title: copy.title,
     body: copy.body(actorName, event.entityTitle),
     tag: tagFor(event),
-    entity: { type: event.entityType, id: event.entityId },
+    entity: event.kind === "responsibility_handoff_batch" ? null : { type: event.entityType, id: event.entityId },
     recipientMemberId: event.recipientMemberId,
     actions: actionKinds.map((action) => ({
       action,

@@ -49,7 +49,7 @@ function ProjectWorkflowContent({
 }) {
   const workflow = useProjectWorkflow();
   const strings = useStrings();
-  const { members } = useIdentity();
+  const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const projectActions = useProjectActions();
   const location = useLocation();
   const navigate = useNavigate();
@@ -183,7 +183,12 @@ function ProjectWorkflowContent({
           value={story.ownerMemberId}
           unassignedLabel={canClearDriver(story) ? strings.noDriver : null}
           hint={canClearDriver(story) ? undefined : strings.driverLockedHint}
+          canOffer={authEnabled && authenticated && story.ownerMemberId === currentMemberId}
+          excludeMemberId={currentMemberId}
           onClose={close}
+          onOffer={async (recipientMemberId) => {
+            await run(() => projectActions.offerResponsibility(story, recipientMemberId));
+          }}
           onSelect={async (ownerMemberId) => {
             await run(() => projectActions.assignDriver(story, ownerMemberId));
           }}

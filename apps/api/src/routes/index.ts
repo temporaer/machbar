@@ -25,6 +25,7 @@ import { registerCleanupRoundRoutes } from "./cleanupRounds.js";
 import { registerGoalRoutes } from "./goals.js";
 import { registerAiContextRoutes } from "./aiContext.js";
 import { registerReflectionRoutes } from "./reflection.js";
+import { registerResponsibilityHandoffRoutes } from "./responsibilityHandoffs.js";
 
 export function registerRoutes(
   app: FastifyInstance,
@@ -37,6 +38,7 @@ export function registerRoutes(
 ) {
   registerActivityRoutes(app, db);
   registerReflectionRoutes(app, db);
+  registerResponsibilityHandoffRoutes(app, db);
   registerContributionRoutes(app, db);
   registerMemberRoutes(app, db);
   registerTagRoutes(app, db);

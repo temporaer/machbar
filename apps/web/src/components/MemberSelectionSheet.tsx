@@ -17,6 +17,9 @@ export function MemberSelectionSheet({
   onClose,
   onCancel,
   onSelect,
+  canOffer = false,
+  excludeMemberId,
+  onOffer,
 }: {
   title: string;
   label: string;
@@ -29,10 +32,14 @@ export function MemberSelectionSheet({
   onClose: () => void;
   onCancel?: () => void;
   onSelect: (memberId: number | null) => Promise<void>;
+  canOffer?: boolean;
+  excludeMemberId?: number | null;
+  onOffer?: (memberId: number) => Promise<void>;
 }) {
   const strings = useStrings();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offerTarget, setOfferTarget] = useState("");
 
   const choose = async (memberId: number | null) => {
     if (saving) return;
@@ -68,6 +75,23 @@ export function MemberSelectionSheet({
           disabled={saving}
           autoFocus
         />
+        {canOffer && onOffer ? (
+          <div className="stack">
+            <label className="field-label" htmlFor={`${idPrefix}-handoff`}>{strings.handoffOffer}</label>
+            <select id={`${idPrefix}-handoff`} value={offerTarget} onChange={(event) => setOfferTarget(event.target.value)} disabled={saving}>
+              <option value="">{strings.selectHandoffMember}</option>
+              {members.filter((member) => member.id !== excludeMemberId).map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+            </select>
+            <button type="button" className="btn" disabled={saving || !offerTarget} onClick={async () => {
+              if (!offerTarget) return;
+              setSaving(true);
+              setError(null);
+              try { await onOffer(Number(offerTarget)); onClose(); }
+              catch (cause) { setError(localizedErrorMessage(cause, strings)); }
+              finally { setSaving(false); }
+            }}>{strings.handoffSend}</button>
+          </div>
+        ) : null}
         {error ? <div className="task-row-error" role="alert">{error}</div> : null}
         <button type="button" className="btn" onClick={onCancel ?? onClose} disabled={saving}>
           {strings.cancel}

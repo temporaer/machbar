@@ -38,6 +38,9 @@ export function TaskOwnerSheet({
   inheritanceSource,
   onClose,
   onSelect,
+  canOffer = false,
+  onOffer,
+  excludeMemberId,
 }: {
   title: string;
   taskTitle: string;
@@ -49,11 +52,15 @@ export function TaskOwnerSheet({
   inheritanceSource: "parent" | "project" | null;
   onClose: () => void;
   onSelect: (choice: TaskOwnerChoice, cleanedTitle?: string) => Promise<void>;
+  canOffer?: boolean;
+  onOffer?: (recipientMemberId: number) => Promise<void>;
+  excludeMemberId?: number | null;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offerTarget, setOfferTarget] = useState("");
   const hints = useMemo(
     () =>
       strongestCaptionHints(
@@ -123,6 +130,25 @@ export function TaskOwnerSheet({
           inheritanceSource={inheritanceSource}
           onChange={(choice) => void choose(choice)}
         />
+        {canOffer && onOffer ? (
+          <div className="stack">
+            <label className="field-label" htmlFor="handoff-recipient">{strings.handoffOffer}</label>
+            <select id="handoff-recipient" value={offerTarget} onChange={(event) => setOfferTarget(event.target.value)} disabled={saving}>
+              <option value="">{strings.selectHandoffMember}</option>
+              {members.filter((member) => member.id !== excludeMemberId).map((member) => (
+                <option key={member.id} value={member.id}>{member.name}</option>
+              ))}
+            </select>
+            <button type="button" className="btn" disabled={saving || !offerTarget} onClick={async () => {
+              if (!offerTarget) return;
+              setSaving(true);
+              setError(null);
+              try { await onOffer(Number(offerTarget)); onClose(); }
+              catch (cause) { setError(localizedErrorMessage(cause, strings)); }
+              finally { setSaving(false); }
+            }}>{strings.handoffSend}</button>
+          </div>
+        ) : null}
         {error ? (
           <div className="task-row-error" role="alert">
             {error}

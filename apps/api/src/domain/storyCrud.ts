@@ -15,6 +15,7 @@ import {
   neutralizeEntityContributions,
   recordActivity,
   recordContribution,
+  closePendingResponsibilityHandoffs,
 } from "../repo/index.js";
 import {
   MutationContext,
@@ -398,6 +399,9 @@ export function updateProject(
       touchProject(txDb, id);
     }
     const updated = getProjectOrThrow(txDb, id);
+    if (patch.ownerMemberId !== undefined && patch.ownerMemberId !== project.ownerMemberId) {
+      closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+    }
     if (changedFields.length > 0) {
       const activityEventId = recordActivity(txDb, {
         actorMemberId: actor(context),
@@ -524,6 +528,7 @@ export function deleteProject(
     const project = getProjectOrThrow(txDb, id);
 
     if (!options.deleteTasks) {
+      const detachedIds = repoGetDescendantIds(txDb, id);
       const activityEventId = recordActivity(txDb, {
         actorMemberId: actor(context),
         kind: "project_deleted",
@@ -548,6 +553,12 @@ export function deleteProject(
         })
         .where(eq(schema.workItems.parentId, id))
         .run();
+      closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+      closePendingResponsibilityHandoffs(txDb, "task", detachedIds, actor(context));
+      closePendingResponsibilityHandoffs(txDb, "project", detachedIds.filter((workItemId) => {
+        const row = txDb.select({ role: schema.workItems.role }).from(schema.workItems).where(eq(schema.workItems.id, workItemId)).get();
+        return row?.role === "story";
+      }), actor(context));
       tx.delete(schema.workItems).where(eq(schema.workItems.id, id)).run();
       neutralizeEntityContributions(txDb, {
         activityEventId,
@@ -584,6 +595,14 @@ export function deleteProject(
           : {}),
       },
     });
+    closePendingResponsibilityHandoffs(txDb, "project", [id, ...descendantIds].filter((workItemId) => {
+      const row = txDb.select({ role: schema.workItems.role }).from(schema.workItems).where(eq(schema.workItems.id, workItemId)).get();
+      return row?.role === "story";
+    }), actor(context));
+    closePendingResponsibilityHandoffs(txDb, "task", descendantIds.filter((workItemId) => {
+      const row = txDb.select({ role: schema.workItems.role }).from(schema.workItems).where(eq(schema.workItems.id, workItemId)).get();
+      return row?.role === "task";
+    }), actor(context));
     tx.delete(schema.workItems)
       .where(inArray(schema.workItems.id, [id, ...descendantIds]))
       .run();

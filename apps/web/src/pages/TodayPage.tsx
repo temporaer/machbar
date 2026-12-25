@@ -25,6 +25,7 @@ import { useVisibleRefreshInterval } from "../lib/refresh";
 import type { AttentionTone } from "../lib/attentionTone";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
 import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
+import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
 
 export function TodayPage() {
   const strings = useStrings();
@@ -46,7 +47,8 @@ export function TodayPage() {
   // page never throws and never ends up requesting -- or rendering --
   // another member's tasks. Re-fetching whenever `currentMemberId` changes
   // ensures switching identities always shows that member's own agenda.
-  const { currentMemberId, members } = useIdentity();
+  const { currentMemberId, members, authEnabled, authenticated } = useIdentity();
+  const handoffActions = useResponsibilityHandoffActions();
   const agendaSelectionKey = `${scope}:${currentMemberId ?? "none"}`;
   const accessResource = useMemo(
     () => ({ type: "view" as const, key: `today:${agendaSelectionKey}` }),
@@ -62,8 +64,9 @@ export function TodayPage() {
     async () => ({
       selectionKey: agendaSelectionKey,
       agenda: await api.getAgenda(currentMemberId, scope),
+      handoffs: authEnabled && authenticated ? await api.getResponsibilityHandoffs() : [],
     }),
-    [currentMemberId, scope],
+    [currentMemberId, scope, authEnabled, authenticated],
     accessResource,
   );
   useVisibleRefreshInterval(reload);
@@ -71,6 +74,10 @@ export function TodayPage() {
     loadedAgenda?.selectionKey === agendaSelectionKey
       ? loadedAgenda.agenda
       : null;
+  const handoffs = loadedAgenda?.selectionKey === agendaSelectionKey ? loadedAgenda.handoffs : [];
+  const incomingHandoffs = handoffs.filter((handoff) => handoff.direction === "incoming" && handoff.status === "pending");
+  const outgoingHandoffs = handoffs.filter((handoff) => handoff.direction === "outgoing" && (handoff.status === "pending" || handoff.status === "declined"));
+  const handoffHistory = handoffs.filter((handoff) => handoff.status !== "pending" && handoff.status !== "declined").slice(0, 10);
   const selectScope = (nextScope: AgendaScope) => {
     setScope(nextScope);
     writeTodayScope(nextScope);
@@ -245,10 +252,46 @@ export function TodayPage() {
                 agenda.interventions.running.length +
                 agenda.interventions.review.length +
                 (agenda.interventions.reports?.length ?? 0);
-              if (total + interventionContent === 0)
+              if (total + interventionContent + incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length === 0)
                 return <EmptyState message={strings.todayEmpty} />;
               return (
                 <>
+                  {incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? (
+                    <section className="section" aria-labelledby="handoffs-heading">
+                      <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
+                      {Object.values(handoffActions.errors).length > 0 ? <p className="task-row-error" role="alert">{Object.values(handoffActions.errors)[0]}</p> : null}
+                      <div className="list">
+                        {incomingHandoffs.map((handoff) => {
+                          const requester = members.find((member) => member.id === handoff.requesterMemberId)?.name ?? strings.unknownMember;
+                          return <div className="card row-between" key={handoff.id}>
+                            <div><strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong><div className="text-muted">{strings.handoffRequestedBy(requester)}</div></div>
+                            <div className="row">
+                              <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "accept").catch(() => undefined); }}>{strings.handoffAccept}</button>
+                              <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "decline").catch(() => undefined); }}>{strings.handoffDecline}</button>
+                            </div>
+                          </div>;
+                        })}
+                        {outgoingHandoffs.map((handoff) => {
+                          const recipient = members.find((member) => member.id === handoff.recipientMemberId)?.name ?? strings.unknownMember;
+                          return <div className="card row-between" key={handoff.id}>
+                            <div><strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong><div className="text-muted">{handoff.status === "declined" ? strings.handoffDeclinedBy(recipient) : strings.handoffWaitingFor(recipient)}</div></div>
+                            {handoff.status === "pending" ? <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "withdraw").catch(() => undefined); }}>{strings.handoffWithdraw}</button> : null}
+                          </div>;
+                        })}
+                      </div>
+                      {handoffHistory.length > 0 ? (
+                        <details className="section">
+                          <summary className="section-title disclosure-summary">{strings.handoffHistory}</summary>
+                          <div className="list">
+                            {handoffHistory.map((handoff) => <div className="card row-between" key={handoff.id}>
+                              <span>{handoff.item?.title ?? strings.privateHandoffItem}</span>
+                              <span className="text-muted">{strings.handoffStatus(handoff.status as "accepted" | "declined" | "withdrawn" | "superseded" | "stale")}</span>
+                            </div>)}
+                          </div>
+                        </details>
+                      ) : null}
+                    </section>
+                  ) : null}
                   {sections
                     .filter(
                       (section) =>
