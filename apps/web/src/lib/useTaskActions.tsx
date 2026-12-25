@@ -193,7 +193,7 @@ function useTaskActionsState() {
     companionPatch: Pick<UpdateTaskInput, "title"> = {},
   ) => update(task, { ...ownerAssignmentPatch(ownerMemberId, ownerInheritanceMode), ...companionPatch }, true), [update]);
   const offerResponsibility = useCallback((task: Task, recipientMemberId: number) =>
-    runTransition(task, () => api.offerResponsibility({ entityType: "task", workItemId: task.id, recipientMemberId, expectedRevision: task.revision }), true), [runTransition]);
+    run({ id: task.id, throwOnError: true, mutate: () => api.offerResponsibility({ entityType: "task", workItemId: task.id, recipientMemberId, expectedRevision: task.revision }) }), [run]);
   const setContexts = useCallback((
     task: Task, contextInheritanceMode: Task["contextInheritanceMode"], contextIds: number[],
     companionPatch: Pick<UpdateTaskInput, "title"> = {},

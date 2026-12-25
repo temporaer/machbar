@@ -1950,6 +1950,14 @@ When the person ends the reflection, provide a concise human-readable summary an
       "Recurring tasks cannot have an external wait.",
     external_wait_status_invalid:
       "An external wait is not allowed for this task status.",
+    handoff_already_resolved: "This handoff has already been answered.",
+    handoff_not_actionable: "Reference items cannot be handed off.",
+    handoff_owner_required: "Only the current responsible member can offer a handoff.",
+    handoff_participant_required: "Only participants can respond to this handoff.",
+    handoff_recipient_invalid: "Choose another person for the handoff.",
+    handoff_stale: "The task changed. Please request a new handoff.",
+    handoff_not_found: "This handoff was not found.",
+    member_required: "Sign in as a member to manage handoffs.",
     task_reminder_invalid: "This reminder is invalid.",
     reference_field_not_allowed:
       "This property is not available for reference material.",

@@ -1907,6 +1907,14 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
       "Wiederkehrende Aufgaben können keinen externen Wartepunkt haben.",
     external_wait_status_invalid:
       "Ein externer Wartepunkt ist für diesen Aufgabenstatus nicht möglich.",
+    handoff_already_resolved: "Diese Übergabe wurde bereits beantwortet.",
+    handoff_not_actionable: "Referenzeinträge können nicht übergeben werden.",
+    handoff_owner_required: "Nur die aktuell zuständige Person kann eine Übergabe anbieten.",
+    handoff_participant_required: "Nur Beteiligte können diese Übergabe beantworten.",
+    handoff_recipient_invalid: "Wähle eine andere Person für die Übergabe.",
+    handoff_stale: "Die Aufgabe hat sich geändert. Bitte frage eine neue Übergabe an.",
+    handoff_not_found: "Diese Übergabe wurde nicht gefunden.",
+    member_required: "Melde dich als Person an, um Übergaben zu verwalten.",
     task_reminder_invalid: "Diese Erinnerung ist ungültig.",
     reference_field_not_allowed:
       "Diese Eigenschaft ist bei Material nicht verfügbar.",
