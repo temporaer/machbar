@@ -25,6 +25,7 @@ import {
   recordActivity,
   recordContribution,
   closePendingResponsibilityHandoffs,
+  closePendingResponsibilityHandoffsForOwnerChanges,
 } from "../repo/index.js";
 import { addCalendarDays, isIsoCalendarDate } from "./calendarDate.js";
 import { Graph } from "./graph.js";
@@ -943,7 +944,6 @@ export function updateTask(
       ? repoGetDescendantIds(txDb, id)
       : [];
     const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
-    const descendantOwnerBefore = new Map<number, number | null>(descendantOwnerIds.map((childId) => [childId, ownersBefore?.get(childId)?.ownerId ?? null] as const));
     const projectHadNextAction =
       currentTask.projectId !== null
         ? projectHasNextAction(txDb, currentTask.projectId)
@@ -1475,12 +1475,15 @@ export function updateTask(
       (patch.ownerInheritanceMode !== undefined && patch.ownerInheritanceMode !== currentTask.ownerInheritanceMode)) {
       closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));
     }
-    if (descendantOwnerBefore.size > 0) {
+    if (descendantOwnerIds.length > 0 && ownersBefore) {
       const ownerAfter = getEffectiveOwners(txDb);
-      const changedDescendants = [...descendantOwnerBefore]
-        .filter(([childId, before]) => (ownerAfter.get(childId)?.ownerId ?? null) !== before)
-        .map(([childId]) => childId);
-      closePendingResponsibilityHandoffs(txDb, "task", changedDescendants, actor(context));
+      closePendingResponsibilityHandoffsForOwnerChanges(
+        txDb,
+        descendantOwnerIds,
+        ownersBefore,
+        ownerAfter,
+        actor(context),
+      );
     }
     if (updated.status !== currentTask.status && (updated.status === "done" || updated.status === "cancelled")) {
       closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));

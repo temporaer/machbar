@@ -17,6 +17,7 @@ import {
   recordActivity,
   recordContribution,
   closePendingResponsibilityHandoffs,
+  closePendingResponsibilityHandoffsForOwnerChanges,
 } from "../repo/index.js";
 import {
   MutationContext,
@@ -232,7 +233,10 @@ export function updateProject(
     const txDb = tx as unknown as Db;
     const project = getProjectOrThrow(txDb, id);
     assertExpectedRevision("project", id, project.revision, input.expectedRevision);
-    const descendantIds = input.ownerMemberId !== undefined && input.ownerMemberId !== project.ownerMemberId
+    const mayChangeEffectiveOwners =
+      (input.ownerMemberId !== undefined && input.ownerMemberId !== project.ownerMemberId) ||
+      (input.scope !== undefined && input.scope !== project.scope);
+    const descendantIds = mayChangeEffectiveOwners
       ? repoGetDescendantIds(txDb, id)
       : [];
     const descendantTaskIds = descendantIds.length > 0
@@ -411,9 +415,11 @@ export function updateProject(
     if (patch.ownerMemberId !== undefined && patch.ownerMemberId !== project.ownerMemberId) {
       closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
       const ownerAfter = getEffectiveOwners(txDb);
-      const changedDescendants = descendantTaskIds.filter((taskId) =>
-        (ownersBefore?.get(taskId)?.ownerId ?? null) !== (ownerAfter.get(taskId)?.ownerId ?? null));
-      closePendingResponsibilityHandoffs(txDb, "task", changedDescendants, actor(context));
+      if (ownersBefore) {
+        closePendingResponsibilityHandoffsForOwnerChanges(
+          txDb, descendantTaskIds, ownersBefore, ownerAfter, actor(context),
+        );
+      }
     }
     if (changedFields.length > 0) {
       const activityEventId = recordActivity(txDb, {

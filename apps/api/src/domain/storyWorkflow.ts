@@ -13,6 +13,8 @@ import {
   recordActivity,
   recordContribution,
   closePendingResponsibilityHandoffs,
+  closePendingResponsibilityHandoffsForOwnerChanges,
+  getEffectiveOwners,
 } from "../repo/index.js";
 import { getProjectOrThrow } from "./storyCrud.js";
 import {
@@ -106,12 +108,17 @@ export function activateProject(
     const project = getProjectOrThrow(txDb, id);
     assertExpectedRevision("project", id, project.revision, input.expectedRevision);
     assertWorkflowAction(project, "activate");
+    const descendantTaskIds = getTaskIdsForStory(txDb, id);
+    const ownersBefore = getEffectiveOwners(txDb);
     const ownerMemberId = input.ownerMemberId !== undefined
       ? input.ownerMemberId
       : project.ownerMemberId;
     activateProjectFromWorkflow(txDb, id, ownerMemberId, context, input.nextActionTitle);
     const updated = getProjectOrThrow(txDb, id);
     closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+    closePendingResponsibilityHandoffsForOwnerChanges(
+      txDb, descendantTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
+    );
     return updated;
   });
 }
@@ -132,6 +139,8 @@ export function returnProjectToBacklog(
     const project = getProjectOrThrow(txDb, id);
     assertExpectedRevision("project", id, project.revision, expectedRevision);
     assertWorkflowAction(project, "return_to_backlog");
+    const descendantTaskIds = getTaskIdsForStory(txDb, id);
+    const ownersBefore = getEffectiveOwners(txDb);
     tx.update(schema.workItems)
       .set({
         status: "backlog",
@@ -145,6 +154,9 @@ export function returnProjectToBacklog(
       .run();
     const updated = getProjectOrThrow(txDb, id);
     closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+    closePendingResponsibilityHandoffsForOwnerChanges(
+      txDb, descendantTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
+    );
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "project_status_changed",
@@ -288,12 +300,17 @@ export function reopenProject(
     const project = getProjectOrThrow(txDb, id);
     assertExpectedRevision("project", id, project.revision, expectedRevision);
     assertWorkflowAction(project, "reopen");
+    const descendantTaskIds = getTaskIdsForStory(txDb, id);
+    const ownersBefore = getEffectiveOwners(txDb);
     const nextOwnerMemberId = ownerMemberId !== undefined
       ? ownerMemberId
       : project.ownerMemberId;
     const activityEventId = activateProjectFromWorkflow(txDb, id, nextOwnerMemberId, context, nextActionTitle);
     const updated = getProjectOrThrow(txDb, id);
     closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+    closePendingResponsibilityHandoffsForOwnerChanges(
+      txDb, descendantTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
+    );
     neutralizeContribution(txDb, {
       activityEventId,
       reason: "project_completed",

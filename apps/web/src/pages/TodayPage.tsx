@@ -76,8 +76,22 @@ export function TodayPage() {
       : null;
   const handoffs = loadedAgenda?.selectionKey === agendaSelectionKey ? loadedAgenda.handoffs : [];
   const incomingHandoffs = handoffs.filter((handoff) => handoff.direction === "incoming" && handoff.status === "pending");
-  const outgoingHandoffs = handoffs.filter((handoff) => handoff.direction === "outgoing" && (handoff.status === "pending" || handoff.status === "declined"));
-  const handoffHistory = handoffs.filter((handoff) => handoff.status !== "pending" && handoff.status !== "declined").slice(0, 10);
+  const latestHandoffByItem = new Map<string, { id: number; requestedAt: string }>();
+  for (const handoff of handoffs) {
+    const key = `${handoff.entityType}:${handoff.workItemId}`;
+    const current = latestHandoffByItem.get(key);
+    if (!current || handoff.requestedAt > current.requestedAt ||
+      (handoff.requestedAt === current.requestedAt && handoff.id > current.id)) {
+      latestHandoffByItem.set(key, { id: handoff.id, requestedAt: handoff.requestedAt });
+    }
+  }
+  const isLatestHandoff = (handoff: typeof handoffs[number]) =>
+    latestHandoffByItem.get(`${handoff.entityType}:${handoff.workItemId}`)?.id === handoff.id;
+  const outgoingHandoffs = handoffs.filter((handoff) =>
+    handoff.direction === "outgoing" &&
+    (handoff.status === "pending" || (handoff.status === "declined" && isLatestHandoff(handoff))));
+  const handoffHistory = handoffs.filter((handoff) =>
+    handoff.status !== "pending" && (handoff.status !== "declined" || !isLatestHandoff(handoff))).slice(0, 10);
   const selectScope = (nextScope: AgendaScope) => {
     setScope(nextScope);
     writeTodayScope(nextScope);

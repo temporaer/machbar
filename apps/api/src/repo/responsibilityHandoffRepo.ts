@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
+import type { EffectiveOwner } from "./effectiveRepo.js";
 
 /** Close offers after an item is directly reassigned, retired, or completed. */
 export function closePendingResponsibilityHandoffs(
@@ -20,4 +21,16 @@ export function closePendingResponsibilityHandoffs(
         eq(schema.responsibilityHandoffs.status, "pending"),
       )).run();
   }
+}
+
+export function closePendingResponsibilityHandoffsForOwnerChanges(
+  db: Db,
+  taskIds: readonly number[],
+  ownersBefore: ReadonlyMap<number, EffectiveOwner>,
+  ownersAfter: ReadonlyMap<number, EffectiveOwner>,
+  resolvedByMemberId: number | null,
+): void {
+  const changedTaskIds = taskIds.filter((id) =>
+    (ownersBefore.get(id)?.ownerId ?? null) !== (ownersAfter.get(id)?.ownerId ?? null));
+  closePendingResponsibilityHandoffs(db, "task", changedTaskIds, resolvedByMemberId);
 }

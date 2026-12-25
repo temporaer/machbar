@@ -140,7 +140,7 @@ export function listResponsibilityHandoffs(db: Db, context?: MutationContext) {
         currentOwnerMemberId: row.entityType === "task" ? ("effectiveOwnerId" in visible ? visible.effectiveOwnerId : null) : visible.ownerMemberId,
         inheritedTaskCount: row.entityType === "task"
           ? inheritedBelowTask(visible as Parameters<typeof inheritedBelowTask>[0])
-          : (graph.childrenByParent.get(row.workItemId) ?? []).reduce((count, child) =>
+          : (graph.rootsByProject.get(row.workItemId) ?? []).reduce((count, child) =>
               child.ownerInheritanceMode === "inherit" ? count + 1 + inheritedBelowTask(child) : count, 0),
       } : null,
     };

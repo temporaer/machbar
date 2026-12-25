@@ -9,6 +9,7 @@ import { closeTestContext, createTestContext, insertTestProject, insertTestTask,
 import { updateTask } from "../src/domain/taskCrud.js";
 import { updateProject } from "../src/domain/storyCrud.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
+import { activateProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
 
 describe("responsibility handoffs", () => {
   let ctx: TestContext;
@@ -82,6 +83,58 @@ describe("responsibility handoffs", () => {
     const offer = offerResponsibility(ctx.handle.db, "task", child.id, recipient, child.revision, { actorMemberId: sender });
     updateTask(ctx.handle.db, parent.id, { ownerMemberId: recipient, ownerInheritanceMode: "explicit", expectedRevision: parent.revision }, { actorMemberId: sender, viewerMemberId: sender });
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.status).toBe("stale");
+  });
+
+  it("counts inherited project-root tasks and their inherited descendants", () => {
+    const project = insertTestProject(ctx.handle.db, { title: "Project with inherited work", status: "active", ownerMemberId: sender });
+    const root = insertTestTask(ctx.handle.db, { title: "Root task", projectId: project.id, ownerInheritanceMode: "inherit" });
+    insertTestTask(ctx.handle.db, { title: "Nested task", parentTaskId: root.id, ownerInheritanceMode: "inherit" });
+    insertTestTask(ctx.handle.db, { title: "Explicit task", parentTaskId: root.id, ownerMemberId: recipient, ownerInheritanceMode: "explicit" });
+    const offer = offerResponsibility(ctx.handle.db, "project", project.id, recipient, project.revision, { actorMemberId: sender });
+
+    expect(listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: recipient }).find((row) => row.id === offer.id)?.item?.inheritedTaskCount).toBe(2);
+  });
+
+  it("retires only offers on descendants whose owners change during task-to-project conversion", () => {
+    const parent = insertTestTask(ctx.handle.db, { title: "Container", status: "someday", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const inherited = insertTestTask(ctx.handle.db, { title: "Inherited child", parentTaskId: parent.id, ownerInheritanceMode: "inherit" });
+    const explicit = insertTestTask(ctx.handle.db, { title: "Explicit child", parentTaskId: parent.id, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const inheritedOffer = offerResponsibility(ctx.handle.db, "task", inherited.id, recipient, inherited.revision, { actorMemberId: sender });
+    const explicitOffer = offerResponsibility(ctx.handle.db, "task", explicit.id, recipient, explicit.revision, { actorMemberId: sender });
+
+    convertTaskToStory(ctx.handle.db, parent.id, { status: "backlog", expectedRevision: parent.revision }, { actorMemberId: sender, viewerMemberId: sender });
+
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, inheritedOffer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, explicitOffer.id)).get()?.status).toBe("pending");
+  });
+
+  it("retires inherited offers on scope-driven driver clearing and never revives them", () => {
+    const project = insertTestProject(ctx.handle.db, { title: "Work backlog", scope: "work", ownerMemberId: sender });
+    const task = insertTestTask(ctx.handle.db, { title: "Inherited work", projectId: project.id, scope: "work", ownerInheritanceMode: "inherit" });
+    const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
+
+    const converted = updateProject(ctx.handle.db, project.id, { scope: "household", expectedRevision: project.revision }, { actorMemberId: sender, viewerMemberId: sender });
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.status).toBe("stale");
+
+    updateProject(ctx.handle.db, project.id, { scope: "work", ownerMemberId: sender, expectedRevision: converted.revision }, { actorMemberId: sender, viewerMemberId: sender });
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.status).toBe("stale");
+  });
+
+  it("retires inherited offers when activation, backlog return, or reopen changes the project driver", () => {
+    const backlog = insertTestProject(ctx.handle.db, { title: "Backlog", scope: "household" });
+    const backlogTask = insertTestTask(ctx.handle.db, { title: "Backlog task", projectId: backlog.id, ownerInheritanceMode: "inherit" });
+    const activated = activateProject(ctx.handle.db, backlog.id, { ownerMemberId: sender, expectedRevision: backlog.revision, nextActionTitle: "Start work" }, { actorMemberId: sender, viewerMemberId: sender });
+    const backlogOffer = offerResponsibility(ctx.handle.db, "task", backlogTask.id, recipient, backlogTask.revision, { actorMemberId: sender });
+    returnProjectToBacklog(ctx.handle.db, backlog.id, { actorMemberId: sender, viewerMemberId: sender }, activated.revision);
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, backlogOffer.id)).get()?.status).toBe("stale");
+    activateProject(ctx.handle.db, backlog.id, { ownerMemberId: sender, expectedRevision: activated.revision + 1, nextActionTitle: "Start again" }, { actorMemberId: sender, viewerMemberId: sender });
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, backlogOffer.id)).get()?.status).toBe("stale");
+
+    const completed = insertTestProject(ctx.handle.db, { title: "Completed project", status: "completed", ownerMemberId: sender });
+    const completedTask = insertTestTask(ctx.handle.db, { title: "Completed project's task", projectId: completed.id, ownerInheritanceMode: "inherit" });
+    const reopenOffer = offerResponsibility(ctx.handle.db, "task", completedTask.id, recipient, completedTask.revision, { actorMemberId: sender });
+    reopenProject(ctx.handle.db, completed.id, { actorMemberId: recipient, viewerMemberId: recipient }, completed.revision, recipient, "Resume work");
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, reopenOffer.id)).get()?.status).toBe("stale");
   });
 
   it("retires inherited task offers when a project driver changes", () => {

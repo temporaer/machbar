@@ -12,6 +12,8 @@ import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   closePendingResponsibilityHandoffs,
+  closePendingResponsibilityHandoffsForOwnerChanges,
+  getEffectiveOwners,
   recordActivity,
   recordContribution,
 } from "../repo/index.js";
@@ -187,6 +189,12 @@ export function convertTaskToStoryInTransaction(
       }
     }
     const descendants = repoGetDescendantIds(txDb, taskId);
+    const descendantTaskIds = descendants.length > 0
+      ? txDb.select({ id: schema.workItems.id }).from(schema.workItems)
+        .where(and(inArray(schema.workItems.id, descendants), eq(schema.workItems.role, "task")))
+        .all().map(({ id }) => id)
+      : [];
+    const descendantOwnersBefore = descendantTaskIds.length > 0 ? getEffectiveOwners(txDb) : null;
     if (input.expectedHierarchyRevisions) assertHierarchySnapshot(txDb, [taskId, ...descendants, ...getAncestorIds(txDb, taskId)], input.expectedHierarchyRevisions);
     if (input.expectedDescendantRevisions !== undefined) {
       const revisions = new Map(input.expectedDescendantRevisions.map(({ taskId: id, revision }) => [id, revision]));
@@ -383,6 +391,11 @@ export function convertTaskToStoryInTransaction(
       if (!created) reject("unsupported_obligation_mapping", "The preserved step could not be loaded.");
       const hasCycle = hasDependencyCycle(txDb);
       if (hasCycle) reject("invalid_dependency_mapping", "This mapping would create a dependency cycle.");
+    }
+    if (descendantTaskIds.length > 0 && descendantOwnersBefore) {
+      closePendingResponsibilityHandoffsForOwnerChanges(
+        txDb, descendantTaskIds, descendantOwnersBefore, getEffectiveOwners(txDb), actor(context),
+      );
     }
 
     txDb.update(schema.workItems)
