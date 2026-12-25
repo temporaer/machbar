@@ -43,15 +43,13 @@ function createProject(
  */
 describe("project workflow (HTTP routes)", () => {
   let ctx: TestContext;
-  let realSystemTime: number;
 
   beforeEach(() => {
-    realSystemTime = Date.now();
     ctx = createTestContext();
   });
 
   afterEach(async () => {
-    vi.setSystemTime(realSystemTime);
+    if (vi.getMockedSystemTime()) vi.useRealTimers();
     await closeTestContext(ctx);
   });
 
@@ -628,6 +626,10 @@ describe("project workflow (HTTP routes)", () => {
       status: "actionable",
       externalWait: expect.objectContaining({ waitingFor: "Versicherung" }),
     });
+  });
+
+  it("restores the real clock after activation date scenarios", () => {
+    expect(vi.getMockedSystemTime()).toBeNull();
   });
 
   it("creates nested stories and exposes child stories plus breadcrumbs", async () => {
@@ -1422,7 +1424,6 @@ describe("project progress projections on GET", () => {
       },
     },
   ])("$label ordinary leaf revisit has consistent project progress", async ({ revisitAt, expected }) => {
-    const originalNow = Date.now();
     vi.setSystemTime(new Date("2026-11-08T22:39:00.000Z"));
     try {
       const project = createActiveProject(`Revisit ${revisitAt}`);
@@ -1438,8 +1439,12 @@ describe("project progress projections on GET", () => {
         ...(expected.deferredNextAction ? { deferredNextAction: { id: task.id } } : {}),
       });
     } finally {
-      vi.setSystemTime(originalNow);
+      vi.useRealTimers();
     }
+  });
+
+  it("restores the real clock after ordinary leaf revisit scenarios", () => {
+    expect(vi.getMockedSystemTime()).toBeNull();
   });
 
   it.each(["captured", "someday", "nested-someday", "embedded-captured"] as const)(

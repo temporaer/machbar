@@ -229,23 +229,34 @@ export function registerAuthentication(
   });
 
   app.addHook("onRequest", async (request, reply) => {
-    if (request.raw.url?.split("?")[0] !== "/api/mcp") return;
+    if (request.routeOptions.url !== "/api/mcp") return;
 
     const socket = request.raw.socket;
-    if (typeof socket?.setTimeout === "function") {
-      socket.setTimeout(MCP_IDLE_TIMEOUT_MS, () => {
-        socket.destroy();
-      });
+    if (socket && typeof socket.on === "function") {
+      let idleDeadline: ReturnType<typeof setTimeout>;
+      const resetIdleDeadline = () => {
+        clearTimeout(idleDeadline);
+        idleDeadline = setTimeout(() => socket.destroy(), MCP_IDLE_TIMEOUT_MS);
+        idleDeadline.unref();
+      };
+      resetIdleDeadline();
+      socket.on("data", resetIdleDeadline);
       const requestDeadline = setTimeout(
         () => socket.destroy(),
         MCP_REQUEST_TIMEOUT_MS,
       );
       requestDeadline.unref();
-      const clearRequestDeadline = () => {
+      const cleanup = () => {
+        clearTimeout(idleDeadline);
         clearTimeout(requestDeadline);
+        socket.off("data", resetIdleDeadline);
+        request.raw.off("aborted", cleanup);
+        reply.raw.off("finish", cleanup);
+        reply.raw.off("close", cleanup);
       };
-      reply.raw.once("finish", clearRequestDeadline);
-      reply.raw.once("close", clearRequestDeadline);
+      request.raw.once("aborted", cleanup);
+      reply.raw.once("finish", cleanup);
+      reply.raw.once("close", cleanup);
     }
 
     const sourceAddress = mcpSourceAddress(
@@ -328,11 +339,27 @@ export function registerAuthentication(
       return;
     }
     if (policy === "mcp") {
-      if (!request.authMember || !request.mcpScope) {
-        throw AppError.unauthorized(
-          "integration_authentication_required",
-          "An MCP credential is required.",
+      try {
+        const authenticated = await authenticateMcpRequest(
+          db,
+          request.headers.authorization,
+          mcpOAuthProvider,
         );
+        if (
+          !request.authMember ||
+          request.authMember.id !== authenticated.member.id ||
+          request.mcpAgentId !== authenticated.agentId
+        ) {
+          throw AppError.unauthorized(
+            "integration_authentication_required",
+            "The MCP credential identity changed.",
+          );
+        }
+        request.authMember = authenticated.member;
+        request.mcpScope = authenticated.scope;
+      } catch (error) {
+        setMcpChallenge(reply, env, error);
+        throw error;
       }
       return;
     }

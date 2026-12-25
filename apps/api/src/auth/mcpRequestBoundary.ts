@@ -28,7 +28,9 @@ export function mcpSourceAddress(
   trustedProxyIps: readonly string[],
 ): string {
   const remoteIp = normalizedIp(remoteAddress) ?? "unknown";
-  if (!trustedProxyIps.includes(remoteIp)) return remoteIp;
+  if (!trustedProxyIps.some((address) => normalizedIp(address) === remoteIp)) {
+    return remoteIp;
+  }
 
   const forwarded = Array.isArray(forwardedFor)
     ? forwardedFor[0]
@@ -63,8 +65,16 @@ export class McpRequestRateLimiter {
   ): number | null {
     let bucket = this.buckets.get(key);
     if (!bucket || now - bucket.windowStartedAt >= RATE_LIMIT_WINDOW_MS) {
+      if (bucket) this.buckets.delete(key);
+      while (this.buckets.size >= MAX_RATE_LIMIT_BUCKETS) {
+        const oldest = this.buckets.entries().next().value;
+        if (!oldest) break;
+        const [oldestKey, oldestBucket] = oldest;
+        const remaining = oldestBucket.windowStartedAt + RATE_LIMIT_WINDOW_MS - now;
+        if (remaining > 0) return Math.max(1, Math.ceil(remaining / 1000));
+        this.buckets.delete(oldestKey);
+      }
       bucket = { windowStartedAt: now, requestCount: 0 };
-      this.buckets.delete(key);
       this.buckets.set(key, bucket);
     }
 
@@ -78,22 +88,6 @@ export class McpRequestRateLimiter {
     }
 
     bucket.requestCount += 1;
-    this.buckets.delete(key);
-    this.buckets.set(key, bucket);
-    this.trim(now);
     return null;
-  }
-
-  private trim(now: number): void {
-    for (const [key, bucket] of this.buckets) {
-      if (now - bucket.windowStartedAt >= RATE_LIMIT_WINDOW_MS) {
-        this.buckets.delete(key);
-      }
-    }
-    while (this.buckets.size > MAX_RATE_LIMIT_BUCKETS) {
-      const oldest = this.buckets.keys().next().value;
-      if (oldest === undefined) return;
-      this.buckets.delete(oldest);
-    }
   }
 }

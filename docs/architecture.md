@@ -886,10 +886,14 @@ fixed `machbar:mcp:household` scope, then maps the immutable `(issuer, sub)`
 pair to an already-linked member. OAuth is household-only and never provisions
 or updates a member; work access remains limited to explicit agent
 credentials. The `onRequest` MCP hook in `apps/api/src/auth/routes.ts`
-authenticates before body parsing; `apps/api/src/auth/mcpRequestBoundary.ts`
+authenticates before body parsing and revalidates the credential and member
+after parsing before dispatch without consuming another rate-limit slot;
+`apps/api/src/auth/mcpRequestBoundary.ts`
 trusts forwarded source addresses only from configured proxy peers and applies
 bounded source and source-agent request limits. The route has a 1 MiB body
-limit, 30-second idle timeout, and 60-second total request deadline.
+limit, request-local 30-second idle timeout, and 60-second total request
+deadline. Live rate-limit buckets are retained until expiry; new identities
+are rejected when the bounded table is full.
 `apps/api/src/mcp/tools.ts` remains independent of the credential mechanism.
 
 Protected-resource metadata is permanent resource-server behavior. The

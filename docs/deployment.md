@@ -349,6 +349,36 @@ or reassigns a task/project to the member, or when an explicit task
 `reminderAt` becomes due. It does not send due-date digests, workflow-hygiene
 alerts, comments, or mentions.
 
+## Reverse proxy
+
+For a private LAN or VPN deployment, the existing full-application proxy can
+serve the UI and API. Restrict its listener and network access to that private
+network; do not make these examples public.
+
+### Internal Caddy
+
+```caddy
+machbar.example.com {
+    reverse_proxy localhost:3000
+}
+```
+
+### Internal nginx
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Terminate HTTPS at the reverse proxy when the instance is exposed beyond a
+trusted local network.
+
 ## Public MCP ingress
 
 ### Caddy
@@ -358,7 +388,11 @@ OAuth-discovery/authorization paths. Caddy obtains and renews the site's TLS
 certificate automatically when public DNS points to this host and ports 80/443
 reach Caddy. Do not add a wildcard `/api/*` or `/` proxy to this site.
 Replace the example hostnames with the transport hostname and the exact
-`OIDC_PUBLIC_URL` hostname; use one hostname when they are the same.
+`OIDC_PUBLIC_URL` hostname; use one hostname when they are the same. Both
+public sites have the same restricted boundary regardless of client address.
+If the UI uses the canonical hostname, serve it separately on an explicitly
+private listener with split-horizon DNS or a private proxy, not by adding a
+private-address exception to this public site.
 
 ```caddy
 (machbar_backend) {
@@ -374,12 +408,7 @@ Replace the example hostnames with the transport hostname and the exact
 }
 
 machbar.example.com mcp.example.net {
-    @private remote_ip private_ranges
     @mcp path /api/mcp /api/mcp/oauth/authorize /.well-known/oauth-protected-resource/api/mcp /.well-known/oauth-authorization-server
-
-    handle @private {
-        import machbar_backend
-    }
 
     handle @mcp {
         import machbar_backend
@@ -407,10 +436,9 @@ forwarding headers. For a containerized proxy, configure the exact address
 observed by the Machbar container. Caddy must replace the incoming forwarded
 address as in the example above.
 
-The `@private` handler preserves the existing internal UI and all private API
-routes for direct clients on private source networks; narrow `private_ranges`
-to the actual household LAN/VPN CIDRs when appropriate. Public clients reach
-only the exact MCP/OAuth paths and all other paths fail closed with 404. Keep
+The public hostnames expose only the exact MCP/OAuth paths and all other paths
+fail closed with 404, including for LAN clients and requests through private
+intermediaries. Use the private proxy above for the UI and private API. Keep
 Home Assistant itself, the database, and SSH private. Do not bind the Compose
 port to a public interface to make Caddy reach it; use localhost or a private
 container network. Home Assistant can use the public HTTPS MCP URL for its
@@ -452,12 +480,13 @@ into shell history or logs.
    write; the read must work and the write must be denied without changing
    stored data.
 4. Confirm a valid authorized client can initialize, list tools, and make an
-   allowed request. Renew/replace its token, verify the old token is rejected,
-   and repeat the MCP request successfully with the new token.
+   allowed request. Renew its token and repeat successfully with the new token.
+   The previous token may remain valid until expiry: verify it is denied after
+   its expiry and clock-skew allowance, or after local mapping revocation.
 5. Request `/api/health`, `/api/members`,
    `/api/integrations/mcp/agents`, `/api/auth/status`, and
-   `/api/mcp/extra` on the public host; each must return `404` and must not
-   expose application data or administration.
+   `/api/mcp/extra`, and `/` on the dedicated public host from both LAN and WAN;
+   each must return `404` and must not expose application data or administration.
 6. Confirm the internal UI and existing Home Assistant operation still work
    through their intended private path; verify no Home Assistant, database, or
    SSH port was opened on the public firewall.

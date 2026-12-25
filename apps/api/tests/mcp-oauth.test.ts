@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import {
   exportJWK,
   generateKeyPair,
@@ -184,6 +184,56 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
   function oauthAuthorization(tokenValue: string): string {
     return ["Bearer", tokenValue].join(" ");
   }
+
+  it.each(["expiry", "unlinked"] as const)("rechecks OAuth %s after a delayed request body", async (change) => {
+    await createLinkedMember();
+    const now = Date.now();
+    const accessToken = await token({ expiration: Math.floor(now / 1000) + 30 });
+    const payload = JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "machbar_create_task", arguments: { title: "Must not exist" } },
+    });
+    let releaseHeaders!: () => void;
+    const headersAccepted = new Promise<void>((resolve) => { releaseHeaders = resolve; });
+    ctx.app.addHook("onRequest", async (incoming) => {
+      if (incoming.routeOptions.url === "/api/mcp") releaseHeaders();
+    });
+    const address = await ctx.app.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const response = await new Promise<{ status: number; challenge: string | undefined }>((resolve, reject) => {
+        const req = request(`${address}/api/mcp`, {
+          method: "POST",
+          headers: {
+            authorization: oauthAuthorization(accessToken),
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "content-length": Buffer.byteLength(payload),
+          },
+        }, (res) => {
+          res.resume();
+          res.on("end", () => resolve({
+            status: res.statusCode!,
+            challenge: res.headers["www-authenticate"],
+          }));
+        });
+        req.on("error", reject);
+        req.write(payload.slice(0, 1));
+        void headersAccepted.then(() => {
+          if (change === "expiry") {
+            vi.setSystemTime(now + 120_000);
+          } else {
+            ctx.handle.db.delete(schema.memberOidcIdentities).run();
+          }
+          req.end(payload.slice(1));
+        });
+      });
+      expect(response.status).toBe(change === "expiry" ? 401 : 403);
+      if (change === "expiry") expect(response.challenge).toContain('error="invalid_token"');
+      expect(ctx.handle.sqlite.prepare("SELECT count(*) AS count FROM work_items").get()).toEqual({ count: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("publishes protected-resource and compatibility metadata", async () => {
     const protectedMetadata = await ctx.app.inject({

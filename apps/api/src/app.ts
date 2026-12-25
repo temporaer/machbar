@@ -80,7 +80,7 @@ export function buildApp({
       : undefined);
 
   app.setErrorHandler<FastifyError | AppError>((error, request, reply) => {
-    const isMcpRequest = request.url.split("?")[0] === "/api/mcp";
+    const isMcpRequest = request.routeOptions.url === "/api/mcp";
     if (error instanceof AppError) {
       if (isMcpRequest) {
         reply.status(error.statusCode).send({

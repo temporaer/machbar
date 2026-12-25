@@ -383,6 +383,41 @@ describe("MCP integration", () => {
     expect(discovery.json().result.tools.length).toBeGreaterThan(0);
   });
 
+  it("applies the MCP boundary and sanitization to encoded route paths", async () => {
+    for (const url of ["/api/%6dcp?source=test", "/%61pi/mcp"]) {
+      const unauthenticated = await ctx.app.inject({
+        method: "POST",
+        url,
+        headers: { "content-type": "application/json" },
+        payload: "{",
+      });
+      expect(unauthenticated.statusCode).toBe(401);
+      expect(unauthenticated.json().error.code).toBe("integration_authentication_required");
+    }
+
+    const member = await createMember();
+    const agent = await ctx.app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp/agents",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+      payload: { name: "Encoded route", scope: "household" },
+    });
+    const malformed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/%6dcp",
+      headers: {
+        authorization: "Bearer " + agent.json().token,
+        "content-type": "application/json",
+      },
+      payload: "{",
+    });
+    expect(malformed.statusCode).toBe(400);
+    expect(malformed.json().error).toEqual({
+      code: "malformed_request",
+      message: "The request could not be processed.",
+    });
+  });
+
   it("preserves the OAuth challenge for malformed unauthenticated MCP requests", async () => {
     const oauthContext = createTestContext({
       oidc: {
@@ -400,7 +435,7 @@ describe("MCP integration", () => {
     try {
       const response = await oauthContext.app.inject({
         method: "POST",
-        url: "/api/mcp",
+        url: "/api/%6dcp",
         headers: { "content-type": "application/json" },
         payload: "{",
       });
@@ -465,7 +500,7 @@ describe("MCP integration", () => {
         (
           await ctx.app.inject({
             method: "POST",
-            url: "/api/mcp",
+            url: id % 2 === 0 ? "/api/%6dcp" : "/api/mcp",
             payload: { invalid: true },
           })
         ).statusCode,
