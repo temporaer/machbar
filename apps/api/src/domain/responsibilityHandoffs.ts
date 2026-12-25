@@ -137,7 +137,7 @@ export function listResponsibilityHandoffs(db: Db, context?: MutationContext) {
         dueDate: visible.dueDate,
         scheduledDate: visible.scheduledDate,
         revisitAt: visible.revisitAt,
-        currentOwnerMemberId: row.entityType === "task" ? (visible as { effectiveOwnerId: number | null }).effectiveOwnerId : (visible as ReturnType<typeof getProjectOrThrow>).ownerMemberId,
+        currentOwnerMemberId: row.entityType === "task" ? ("effectiveOwnerId" in visible ? visible.effectiveOwnerId : null) : visible.ownerMemberId,
         inheritedTaskCount: row.entityType === "task"
           ? inheritedBelowTask(visible as Parameters<typeof inheritedBelowTask>[0])
           : (graph.childrenByParent.get(row.workItemId) ?? []).reduce((count, child) =>

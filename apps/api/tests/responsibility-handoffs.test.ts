@@ -57,6 +57,8 @@ describe("responsibility handoffs", () => {
   it("rejects private and terminal work before creating a request", () => {
     const privateTask = insertTestTask(ctx.handle.db, { title: "Durably private", scope: "work", privacyOwnerMemberId: sender, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     expect(() => offerResponsibility(ctx.handle.db, "task", privateTask.id, recipient, privateTask.revision, { actorMemberId: sender })).toThrow();
+    const hiddenFromCurrentOwner = insertTestTask(ctx.handle.db, { title: "Retained privacy owner", scope: "work", privacyOwnerMemberId: sender, ownerMemberId: recipient, ownerInheritanceMode: "explicit" });
+    expect(() => offerResponsibility(ctx.handle.db, "task", hiddenFromCurrentOwner.id, sender, hiddenFromCurrentOwner.revision, { actorMemberId: recipient })).toThrow();
     const completedTask = insertTestTask(ctx.handle.db, { title: "Finished", ownerMemberId: sender, ownerInheritanceMode: "explicit", status: "done" });
     expect(() => offerResponsibility(ctx.handle.db, "task", completedTask.id, recipient, completedTask.revision, { actorMemberId: sender })).toThrow();
     const completedProject = insertTestProject(ctx.handle.db, { title: "Archived project", status: "archived", ownerMemberId: sender });
@@ -155,6 +157,19 @@ describe("responsibility handoffs", () => {
     await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => { payloads.push(payload); } }, { error: () => undefined }, now);
     expect(payloads).toHaveLength(1);
     expect(JSON.parse(payloads[0]!).body).toContain("1 responsibility handoff");
+    expect(ctx.handle.db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, batch.id)).get()?.processedAt).not.toBeNull();
+  });
+
+  it("does not dispatch a queued batch after every covered request is resolved", async () => {
+    const now = new Date("2026-12-25T12:00:02.000Z");
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
+    ctx.handle.db.insert(schema.responsibilityHandoffs).values({ workItemId: 9201, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: 1 }).run();
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
+    const batch = ctx.handle.db.select().from(schema.notificationEvents).get()!;
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "withdrawn" }).where(eq(schema.responsibilityHandoffs.workItemId, 9201)).run();
+    const payloads: string[] = [];
+    await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => { payloads.push(payload); } }, { error: () => undefined }, now);
+    expect(payloads).toHaveLength(0);
     expect(ctx.handle.db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, batch.id)).get()?.processedAt).not.toBeNull();
   });
 });

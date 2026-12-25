@@ -943,7 +943,7 @@ export function updateTask(
       ? repoGetDescendantIds(txDb, id)
       : [];
     const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
-    const descendantOwnerBefore = new Map(descendantOwnerIds.map((childId) => [childId, ownersBefore?.get(childId)?.ownerId ?? null]));
+    const descendantOwnerBefore = new Map<number, number | null>(descendantOwnerIds.map((childId) => [childId, ownersBefore?.get(childId)?.ownerId ?? null] as const));
     const projectHadNextAction =
       currentTask.projectId !== null
         ? projectHasNextAction(txDb, currentTask.projectId)
