@@ -764,6 +764,30 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(ctx.handle.db.select().from(schema.interventionAssessments).all()).toHaveLength(1);
   });
 
+  it("replays a write-only review receipt after the intervention window changes", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("review-replay", member.id, "work", false, true);
+    const auth = oauthAuthorization(await machineToken("review-replay", [MCP_OPERATION_SCOPES.work.write]));
+    const goal = ctx.handle.db.insert(schema.goals).values({
+      title: "Work goal", area: "work", ownerMemberId: member.id,
+    }).returning().get();
+    const intervention = ctx.handle.db.insert(schema.interventions).values({
+      goalId: goal.id, type: "commitment_stake", commitment: "Test",
+      startDate: "2026-01-01", revisitDate: "2027-01-01", source: "manual",
+    }).returning().get();
+    const args = {
+      interventionId: intervention.id, reviewKey: "replay-review", band: "no_evidence",
+      rationaleMd: "Review", digestWindowStart: "2026-01-01", digestWindowEnd: "2026-01-02",
+    };
+    const first = await mcpRequest(auth, 1, "tools/call", { name: "machbar_review_intervention", arguments: args });
+    expect(first.json().result.structuredContent).toEqual({ result: { ok: true } });
+    ctx.handle.db.update(schema.interventions).set({ startDate: "2026-02-01" })
+      .where(eq(schema.interventions.id, intervention.id)).run();
+    const replay = await mcpRequest(auth, 2, "tools/call", { name: "machbar_review_intervention", arguments: args });
+    expect(replay.json().result.structuredContent).toEqual({ result: { ok: true } });
+    expect(ctx.handle.db.select().from(schema.interventionAssessments).all()).toHaveLength(1);
+  });
+
   it("does not return task or project data to a write-only machine", async () => {
     const member = await createLinkedMember();
     createMachineMapping("write-only-items", member.id, "work", false, true);

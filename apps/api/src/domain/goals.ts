@@ -740,8 +740,9 @@ export function createManualAssessment(
   db: Db,
   interventionId: number,
   input: ManualAssessmentInput,
+  options: { evidenceScope?: "all" | "work"; beforeDecision?: (db: Db) => void } = {},
 ): InterventionAssessment {
-  return insertAssessment(db, interventionId, input, "manual");
+  return insertAssessment(db, interventionId, input, "manual", options);
 }
 
 /**
@@ -755,6 +756,7 @@ export function insertAssessment(
   interventionId: number,
   input: ManualAssessmentInput,
   source: InterventionSource,
+  options: { evidenceScope?: "all" | "work"; beforeDecision?: (db: Db) => void } = {},
 ): InterventionAssessment {
   if (input.rationaleMd.trim().length === 0) {
     throw AppError.badRequest(
@@ -785,8 +787,9 @@ export function insertAssessment(
     }
     if (input.decision && (!input.reviewKey || input.expectedRevision === undefined)) throw AppError.badRequest("intervention_assessment_invalid", "A checkpoint decision needs its revision and stable acceptance key.");
     if (input.decision) assertInterventionRevision(current, input.expectedRevision);
+    if (input.decision) options.beforeDecision?.(tx as unknown as Db);
     const owner = requireGoalRow(tx, current.goalId).ownerMemberId;
-    const evidence = input.evidence ?? (owner === null ? null : buildInterventionEvidence(tx as unknown as Db, interventionId, { ownerMemberId: owner }, { startDate: input.digestWindowStart, endDate: input.digestWindowEnd }));
+    const evidence = input.evidence ?? (owner === null ? null : buildInterventionEvidence(tx as unknown as Db, interventionId, { ownerMemberId: owner }, { startDate: input.digestWindowStart, endDate: input.digestWindowEnd, scope: options.evidenceScope }));
     if ((input.countedObservationIds ?? []).some((id) => !evidence?.observations.some((o) => o.id === id))) throw AppError.badRequest("intervention_assessment_invalid", "Observation references must come from the reviewed evidence.");
     if (input.decision && evidence) {
       const candidates = new Set([

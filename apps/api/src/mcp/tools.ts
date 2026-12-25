@@ -1486,17 +1486,11 @@ export function createMachbarMcpServer({
     inputSchema: { interventionId: z.number().int().positive(), ...manualAssessmentSchema.shape },
   }, async ({ interventionId, ...input }) => {
     assertInterventionAccessible(db, interventionId, { ownerMemberId: memberId });
-    if (input.decision === "stop" && input.backingCleanup !== "keep") {
-      assertMachineBackingScope(interventionId, false);
-    }
-    const evidence = credentialType === "pocket_id"
-      ? buildInterventionEvidence(db, interventionId, { ownerMemberId: memberId }, {
-          startDate: input.digestWindowStart,
-          endDate: input.digestWindowEnd,
-          scope: "work",
-        })
-      : undefined;
-    return result(createManualAssessment(db, interventionId, { ...input, evidence }));
+    return result(createManualAssessment(db, interventionId, input, credentialType === "pocket_id" ? {
+      evidenceScope: "work",
+      beforeDecision: input.decision === "stop" && input.backingCleanup !== "keep"
+        ? (tx) => assertMachineBackingScope(interventionId, false, tx) : undefined,
+    } : {}));
   });
   server.registerTool("machbar_intervention_observations", {
     description: "Read your intervention's immutable observation plans and report history.",
@@ -1515,14 +1509,14 @@ export function createMachbarMcpServer({
   // Goals are always owner-scoped per-user; a credential sees only its own
   // member's goals, regardless of each goal's `area` (§3/§9).
   const goalAccess = { ownerMemberId: memberId };
-  const assertMachineBackingScope = (id: number, creating: boolean) => {
+  const assertMachineBackingScope = (id: number, creating: boolean, source = db) => {
     if (credentialType !== "pocket_id") return;
-    const intervention = db.select({
+    const intervention = source.select({
       area: schema.goals.area,
     }).from(schema.interventions)
       .innerJoin(schema.goals, eq(schema.interventions.goalId, schema.goals.id))
       .where(eq(schema.interventions.id, id)).get();
-    const generated = db.select({ scope: schema.workItems.scope })
+    const generated = source.select({ scope: schema.workItems.scope })
       .from(schema.interventionTasks)
       .leftJoin(schema.workItems, eq(schema.interventionTasks.taskId, schema.workItems.id))
       .where(eq(schema.interventionTasks.interventionId, id)).all();
