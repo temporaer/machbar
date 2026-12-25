@@ -383,6 +383,40 @@ describe("MCP integration", () => {
     expect(discovery.json().result.tools.length).toBeGreaterThan(0);
   });
 
+  it("preserves the OAuth challenge for malformed unauthenticated MCP requests", async () => {
+    const oauthContext = createTestContext({
+      oidc: {
+        issuerUrl: "https://pocket.example",
+        clientId: "machbar",
+        clientSecret: "client-secret",
+        publicUrl: "https://machbar.example",
+        sessionTtlDays: 30,
+      },
+      mcpOAuth: {
+        resourceUrl: "https://machbar.example/api/mcp",
+        requiredScope: "machbar:mcp:household",
+      },
+    });
+    try {
+      const response = await oauthContext.app.inject({
+        method: "POST",
+        url: "/api/mcp",
+        headers: { "content-type": "application/json" },
+        payload: "{",
+      });
+      expect(response.statusCode).toBe(401);
+      expect(response.headers["www-authenticate"]).toContain(
+        'resource_metadata="https://machbar.example/.well-known/oauth-protected-resource/api/mcp"',
+      );
+      expect(response.headers["www-authenticate"]).not.toContain("error=");
+      expect(response.json().error.code).toBe(
+        "integration_authentication_required",
+      );
+    } finally {
+      await closeTestContext(oauthContext);
+    }
+  });
+
   it("applies per-source and per-source-agent rate limits at the MCP route", async () => {
     const member = await createMember();
     const createAgent = async (name: string) => {
