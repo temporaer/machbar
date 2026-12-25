@@ -350,7 +350,7 @@ describe("project workflow (HTTP routes)", () => {
       url: `/api/projects/${project.id}`,
       payload: {
         expectedRevision: project.revision,
-        dueDate: "2099-12-20",
+        dueDate: "2026-12-20",
       },
     });
     expect(response.statusCode).toBe(200);
@@ -546,7 +546,7 @@ describe("project workflow (HTTP routes)", () => {
     const currentProject = (await ctx.app.inject({ method: "GET", url: `/api/projects/${project.id}` })).json();
     const response = await ctx.app.inject({
       method: "PATCH", url: `/api/projects/${project.id}`,
-      payload: { expectedRevision: currentProject.revision, dueDate: "2026-12-20" },
+      payload: { expectedRevision: currentProject.revision, dueDate: "2099-12-20" },
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().status).toBe("backlog");
