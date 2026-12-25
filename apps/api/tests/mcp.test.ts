@@ -383,6 +383,69 @@ describe("MCP integration", () => {
     expect(discovery.json().result.tools.length).toBeGreaterThan(0);
   });
 
+  it("applies per-source and per-source-agent rate limits at the MCP route", async () => {
+    const member = await createMember();
+    const createAgent = async (name: string) => {
+      const response = await ctx.app.inject({
+        method: "POST",
+        url: "/api/integrations/mcp/agents",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+        payload: { name, scope: "household" },
+      });
+      return response.json().token as string;
+    };
+    const firstAuthorization = "Bearer " + await createAgent("Rate test one");
+    const secondAuthorization = "Bearer " + await createAgent("Rate test two");
+    const initialize = (authorization: string, id: number) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/mcp",
+        headers: {
+          authorization,
+          accept: "application/json, text/event-stream",
+        },
+        payload: {
+          jsonrpc: "2.0",
+          id,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "rate-test", version: "1.0.0" },
+          },
+        },
+      });
+
+    for (let id = 1; id <= 60; id += 1) {
+      expect((await initialize(firstAuthorization, id)).statusCode).toBe(200);
+    }
+    const overAgentLimit = await initialize(firstAuthorization, 61);
+    expect(overAgentLimit.statusCode).toBe(429);
+    expect(overAgentLimit.json().error.code).toBe("mcp_rate_limit_exceeded");
+    expect(overAgentLimit.headers["retry-after"]).toBeDefined();
+
+    expect((await initialize(secondAuthorization, 62)).statusCode).toBe(200);
+
+    for (let id = 1; id <= 58; id += 1) {
+      expect(
+        (
+          await ctx.app.inject({
+            method: "POST",
+            url: "/api/mcp",
+            payload: { invalid: true },
+          })
+        ).statusCode,
+      ).toBe(401);
+    }
+    const overSourceLimit = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      payload: { invalid: true },
+    });
+    expect(overSourceLimit.statusCode).toBe(429);
+    expect(overSourceLimit.json().error.code).toBe("mcp_rate_limit_exceeded");
+  });
+
   it("enforces the agent scope for reads, creates, and mutations", async () => {
     const member = await createMember();
     const otherMember = await createMember("Alex");
