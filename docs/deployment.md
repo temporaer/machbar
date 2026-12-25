@@ -256,6 +256,7 @@ With Compose, obtain the generated container name with `docker compose ps`.
 | `OIDC_PUBLIC_URL` | unset | Exact public HTTPS origin |
 | `OIDC_SESSION_TTL_DAYS` | `30` | Local session lifetime, 1–365 days |
 | `MCP_OAUTH_ENABLED` | `false` | Enable delegated Pocket ID OAuth access for `/api/mcp`; requires complete OIDC configuration |
+| `MCP_TRUSTED_PROXY_IPS` | `127.0.0.1,::1` | Exact proxy peer IPs permitted to supply the client address in `X-Forwarded-For` for MCP rate limiting |
 | `VAPID_PUBLIC_KEY` | unset | Public VAPID key exposed to browsers when Web Push is enabled |
 | `VAPID_PRIVATE_KEY` | unset | Private VAPID signing key; keep it only in deployment secrets or the uncommitted `.env` |
 | `VAPID_SUBJECT` | unset | HTTPS URL or `mailto:` contact identifying the Push sender |
@@ -348,31 +349,118 @@ or reassigns a task/project to the member, or when an explicit task
 `reminderAt` becomes due. It does not send due-date digests, workflow-hygiene
 alerts, comments, or mentions.
 
-## Reverse proxy
+## Public MCP ingress
 
 ### Caddy
 
+The internet-facing Caddy site forwards only the MCP endpoint and its
+OAuth-discovery/authorization paths. Caddy obtains and renews the site's TLS
+certificate automatically when public DNS points to this host and ports 80/443
+reach Caddy. Do not add a wildcard `/api/*` or `/` proxy to this site.
+Replace the example hostnames with the transport hostname and the exact
+`OIDC_PUBLIC_URL` hostname; use one hostname when they are the same.
+
 ```caddy
-machbar.example.com {
-    reverse_proxy localhost:3000
+(machbar_backend) {
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Forwarded-For {remote_ip}
+        transport http {
+            dial_timeout 5s
+            response_header_timeout 35s
+            read_timeout 60s
+            write_timeout 60s
+        }
+    }
+}
+
+machbar.example.com mcp.example.net {
+    @private remote_ip private_ranges
+    @mcp path /api/mcp /api/mcp/oauth/authorize /.well-known/oauth-protected-resource/api/mcp /.well-known/oauth-authorization-server
+
+    handle @private {
+        import machbar_backend
+    }
+
+    handle @mcp {
+        import machbar_backend
+    }
+
+    handle {
+        respond "Not Found" 404
+    }
 }
 ```
 
-### nginx
+The public listener exposes only those MCP protocol paths. The MCP request body
+limit is 1 MiB, with a 30-second idle socket timeout. The API applies fixed
+one-minute limits of 120 requests per source address and 60 requests per
+source-address/authenticated-agent pair; invalid credentials count against the
+source limit. A complete MCP request is also capped at 60 seconds. These limits
+are per API process. Pocket ID discovery has a 10-second timeout. If running
+multiple API instances, enforce equivalent shared limits at the ingress or use
+a shared limiter.
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:3000;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-```
+The application trusts `X-Forwarded-For` only when the immediate socket peer
+matches an IP in `MCP_TRUSTED_PROXY_IPS` (default: `127.0.0.1,::1`). Keep that
+list to exact, stable Caddy peer addresses; never trust arbitrary client
+forwarding headers. For a containerized proxy, configure the exact address
+observed by the Machbar container. Caddy must replace the incoming forwarded
+address as in the example above.
 
-Terminate HTTPS at the reverse proxy when the instance is exposed beyond a
-trusted local network.
+The `@private` handler preserves the existing internal UI and all private API
+routes for direct clients on private source networks; narrow `private_ranges`
+to the actual household LAN/VPN CIDRs when appropriate. Public clients reach
+only the exact MCP/OAuth paths and all other paths fail closed with 404. Keep
+Home Assistant itself, the database, and SSH private. Do not bind the Compose
+port to a public interface to make Caddy reach it; use localhost or a private
+container network. Home Assistant can use the public HTTPS MCP URL for its
+client connection or the existing private endpoint.
+
+The OAuth resource identifier remains exactly `${OIDC_PUBLIC_URL}/api/mcp`,
+even when the Caddy transport hostname differs. Do not change the Pocket ID
+resource/audience to the transport hostname. The configured `OIDC_PUBLIC_URL`
+must remain reachable for the protected-resource metadata, authorization
+metadata, and `/api/mcp/oauth/authorize` paths above. Update Pocket ID before
+making this endpoint internet-facing.
+
+### External smoke checklist
+
+Run these checks from a host outside the LAN (for example, a device on mobile
+data) after the OAuth authorization/scope work in
+[issue #387](https://github.com/temporaer/machbar/issues/387) is deployed and
+Pocket ID is up to date. Use disposable credentials and do not paste tokens
+into shell history or logs.
+
+1. Confirm TLS is valid and the MCP protected-resource and authorization-server
+   metadata paths return metadata with the unchanged canonical
+   `${OIDC_PUBLIC_URL}/api/mcp` resource.
+2. Send a valid MCP `initialize` request without `Authorization`; expect `401`
+   and a `WWW-Authenticate` challenge. For example:
+
+   ```bash
+   curl -i --max-time 45 \
+     -H 'Content-Type: application/json' \
+     -H 'Accept: application/json, text/event-stream' \
+     --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"boundary-smoke","version":"1.0.0"}}}' \
+     https://mcp.example.net/api/mcp
+   ```
+
+   Repeat with a deliberately invalid token, an OAuth token expired by more
+   than the configured 60-second clock-skew allowance, and a revoked agent
+   token; each must be rejected.
+3. Use the read-only credential from #387 for an MCP read, then attempt a
+   write; the read must work and the write must be denied without changing
+   stored data.
+4. Confirm a valid authorized client can initialize, list tools, and make an
+   allowed request. Renew/replace its token, verify the old token is rejected,
+   and repeat the MCP request successfully with the new token.
+5. Request `/api/health`, `/api/members`,
+   `/api/integrations/mcp/agents`, `/api/auth/status`, and
+   `/api/mcp/extra` on the public host; each must return `404` and must not
+   expose application data or administration.
+6. Confirm the internal UI and existing Home Assistant operation still work
+   through their intended private path; verify no Home Assistant, database, or
+   SSH port was opened on the public firewall.
 
 ## Sub-path deployment
 

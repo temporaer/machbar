@@ -14,6 +14,12 @@ import {
   type McpAuthentication,
 } from "../integrations/mcp.js";
 import { McpOAuthProvider } from "../integrations/mcpOAuth.js";
+import {
+  MCP_IDLE_TIMEOUT_MS,
+  MCP_REQUEST_TIMEOUT_MS,
+  McpRequestRateLimiter,
+  mcpSourceAddress,
+} from "./mcpRequestBoundary.js";
 
 export const SESSION_COOKIE = "__Host-machbar-session";
 export const OIDC_STATE_COOKIE = "__Host-machbar-oidc-state";
@@ -214,11 +220,99 @@ export function registerAuthentication(
     (env.mcpOAuth && env.oidc
       ? new McpOAuthProvider(env.oidc, env.mcpOAuth)
       : undefined);
+  const mcpRateLimiter = new McpRequestRateLimiter();
 
   app.addHook("onRequest", async (request) => {
     request.authMember = service?.memberForSession(
       request.cookies[SESSION_COOKIE],
     ) ?? null;
+  });
+
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.raw.url?.split("?")[0] !== "/api/mcp") return;
+
+    const socket = request.raw.socket;
+    if (typeof socket?.setTimeout === "function") {
+      socket.setTimeout(MCP_IDLE_TIMEOUT_MS, () => {
+        socket.destroy();
+      });
+      const requestDeadline = setTimeout(
+        () => socket.destroy(),
+        MCP_REQUEST_TIMEOUT_MS,
+      );
+      requestDeadline.unref();
+      const clearRequestDeadline = () => {
+        clearTimeout(requestDeadline);
+      };
+      reply.raw.once("finish", clearRequestDeadline);
+      reply.raw.once("close", clearRequestDeadline);
+    }
+
+    const sourceAddress = mcpSourceAddress(
+      request.raw.socket.remoteAddress,
+      request.headers["x-forwarded-for"],
+      env.mcpTrustedProxyIps,
+    );
+    const sourceRetryAfter = mcpRateLimiter.consumeSource(sourceAddress);
+    if (sourceRetryAfter !== null) {
+      reply.header("Retry-After", String(sourceRetryAfter));
+      request.log.warn(
+        { requestId: request.id, category: "source_rate_limit_exceeded" },
+        "MCP request rejected",
+      );
+      throw new AppError(
+        429,
+        "mcp_rate_limit_exceeded",
+        "Too many MCP requests. Retry after the indicated interval.",
+      );
+    }
+
+    let authenticated: McpAuthentication;
+    try {
+      authenticated = await authenticateMcpRequest(
+        db,
+        request.headers.authorization,
+        mcpOAuthProvider,
+      );
+    } catch (error) {
+      setMcpChallenge(reply, env, error);
+      if (error instanceof AppError) {
+        request.log.warn(
+          { requestId: request.id, category: error.code },
+          "MCP authentication failed",
+        );
+      }
+      throw error;
+    }
+
+    request.mcpAgentId = authenticated.agentId;
+    request.mcpScope = authenticated.scope;
+    request.authMember = authenticated.member;
+
+    const agentIdentity =
+      authenticated.agentId === null
+        ? `oauth:${authenticated.member.id}`
+        : `agent:${authenticated.agentId}`;
+    const agentRetryAfter = mcpRateLimiter.consumeAgent(
+      sourceAddress,
+      agentIdentity,
+    );
+    if (agentRetryAfter !== null) {
+      reply.header("Retry-After", String(agentRetryAfter));
+      request.log.warn(
+        {
+          requestId: request.id,
+          agentId: authenticated.agentId,
+          category: "agent_rate_limit_exceeded",
+        },
+        "MCP request rejected",
+      );
+      throw new AppError(
+        429,
+        "mcp_rate_limit_exceeded",
+        "Too many MCP requests. Retry after the indicated interval.",
+      );
+    }
   });
 
   app.addHook("preHandler", async (request, reply) => {
@@ -234,21 +328,11 @@ export function registerAuthentication(
       return;
     }
     if (policy === "mcp") {
-      try {
-        const authenticated: McpAuthentication = await authenticateMcpRequest(
-          db,
-          request.headers.authorization,
-          mcpOAuthProvider,
+      if (!request.authMember || !request.mcpScope) {
+        throw AppError.unauthorized(
+          "integration_authentication_required",
+          "An MCP credential is required.",
         );
-        request.mcpAgentId = authenticated.agentId;
-        request.mcpScope = authenticated.scope;
-        request.authMember = authenticated.member;
-      } catch (error) {
-        setMcpChallenge(reply, env, error);
-        if (error instanceof AppError) {
-          request.log.warn({ code: error.code }, "MCP authentication failed");
-        }
-        throw error;
       }
       return;
     }

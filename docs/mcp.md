@@ -64,8 +64,10 @@ audience setting is supported.
 5. Ensure the Pocket ID user has signed into Machbar normally at least once so
    the issuer/subject identity is already linked to a Machbar member.
 
-Home Assistant must reach Machbar over the local network or VPN. The cloud
-conversation model does not need direct access. Home Assistant exchanges and
+Home Assistant remains private; only the MCP endpoint and its required OAuth
+discovery/authorization paths are exposed through the HTTPS ingress. See
+[Public MCP ingress](deployment.md#public-mcp-ingress) for the exact Caddy
+allowlist and the outside-LAN smoke checklist. Home Assistant exchanges and
 refreshes tokens directly with Pocket ID; Machbar only validates the resulting
 access token and never receives the Home Assistant client secret or refresh
 token.

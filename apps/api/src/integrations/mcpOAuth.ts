@@ -11,6 +11,7 @@ import { AppError } from "../errors.js";
 import { findOidcMemberByIdentity } from "../auth/repository.js";
 
 const JWT_CLOCK_TOLERANCE_SECONDS = 60;
+const DISCOVERY_TIMEOUT_MS = 10_000;
 const PROVIDER_UNAVAILABLE_JOSE_CODES = new Set([
   "ERR_JOSE_GENERIC",
   "ERR_JWK_INVALID",
@@ -70,7 +71,9 @@ async function discoverPocketId(issuerUrl: string): Promise<McpOAuthMetadata> {
     ".well-known/openid-configuration",
     `${issuerUrl.replace(/\/$/, "")}/`,
   );
-  const response = await fetch(discoveryUrl);
+  const response = await fetch(discoveryUrl, {
+    signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`Pocket ID discovery failed with HTTP ${response.status}.`);
   }

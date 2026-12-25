@@ -885,9 +885,12 @@ discovered JWKS, configured issuer, exact `/api/mcp` audience, expiry, and
 fixed `machbar:mcp:household` scope, then maps the immutable `(issuer, sub)`
 pair to an already-linked member. OAuth is household-only and never provisions
 or updates a member; work access remains limited to explicit agent
-credentials. `apps/api/src/auth/routes.ts` is the common credential boundary,
-while `apps/api/src/mcp/tools.ts` remains independent of the credential
-mechanism.
+credentials. The `onRequest` MCP hook in `apps/api/src/auth/routes.ts`
+authenticates before body parsing; `apps/api/src/auth/mcpRequestBoundary.ts`
+trusts forwarded source addresses only from configured proxy peers and applies
+bounded source and source-agent request limits. The route has a 1 MiB body
+limit, 30-second idle timeout, and 60-second total request deadline.
+`apps/api/src/mcp/tools.ts` remains independent of the credential mechanism.
 
 Protected-resource metadata is permanent resource-server behavior. The
 Machbar authorization-server metadata and `/api/mcp/oauth/authorize` route are

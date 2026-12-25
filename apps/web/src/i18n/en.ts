@@ -1816,6 +1816,8 @@ When the person ends the reflection, provide a concise human-readable summary an
       "The Pocket ID account is not linked to an existing Machbar person.",
     mcp_oauth_provider_unavailable:
       "The MCP OAuth identity provider is temporarily unavailable.",
+    mcp_rate_limit_exceeded:
+      "Too many MCP requests. Please wait briefly and try again.",
     oidc_callback_rejected: "The sign-in was rejected.",
     oidc_browser_mismatch: "The sign-in was started in another browser.",
     oidc_flow_expired: "The sign-in expired. Please try again.",

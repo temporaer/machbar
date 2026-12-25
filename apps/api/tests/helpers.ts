@@ -32,6 +32,7 @@ export function createTestContext(options?: {
   oidc?: OidcConfig;
   mcpOAuth?: McpOAuthConfig | null;
   mcpOAuthProvider?: McpOAuthProvider;
+  mcpTrustedProxyIps?: string[];
   oidcProvider?: OidcProvider;
   basePath?: string;
   changeNotifier?: ChangeNotifier;
@@ -58,6 +59,7 @@ export function createTestContext(options?: {
     webDistDir: path.join(__dirname, "__no_web_dist__"),
     oidc: options?.oidc ?? null,
     mcpOAuth: options?.mcpOAuth ?? null,
+    mcpTrustedProxyIps: options?.mcpTrustedProxyIps ?? ["127.0.0.1", "::1"],
     push: options?.push ?? null,
     paperless: options?.paperless ?? null,
   };

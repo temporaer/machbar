@@ -293,6 +293,96 @@ describe("MCP integration", () => {
     ).toBe(401);
   });
 
+  it("authenticates before parsing MCP bodies and bounds authenticated requests", async () => {
+    const missingCredentialMalformed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: { "content-type": "application/json" },
+      payload: "{",
+    });
+    expect(missingCredentialMalformed.statusCode).toBe(401);
+    expect(missingCredentialMalformed.json().error.code).toBe(
+      "integration_authentication_required",
+    );
+
+    const invalidCredential = "not-a-valid-mcp-token";
+    const invalidCredentialMalformed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization: "Bearer " + invalidCredential,
+        "content-type": "application/json",
+      },
+      payload: "{",
+    });
+    expect(invalidCredentialMalformed.statusCode).toBe(401);
+    expect(JSON.stringify(invalidCredentialMalformed.json())).not.toContain(
+      invalidCredential,
+    );
+
+    const missingCredentialOversized = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: { "content-type": "application/json" },
+      payload: JSON.stringify({ body: "x".repeat(1024 * 1024) }),
+    });
+    expect(missingCredentialOversized.statusCode).toBe(401);
+
+    const member = await createMember();
+    const created = await ctx.app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp/agents",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+      payload: { name: "Boundary test", scope: "household" },
+    });
+    const token = created.json().token as string;
+    const authorization = "Bearer " + token;
+    const authenticatedOversized = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization,
+        accept: "application/json, text/event-stream",
+      },
+      payload: { body: "x".repeat(1024 * 1024) },
+    });
+    expect(authenticatedOversized.statusCode).toBe(413);
+    expect(JSON.stringify(authenticatedOversized.json())).not.toContain(token);
+
+    const initialized = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization,
+        accept: "application/json, text/event-stream",
+      },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "boundary-test", version: "1.0.0" },
+        },
+      },
+    });
+    expect(initialized.statusCode).toBe(200);
+    expect(initialized.json().result.serverInfo.name).toBe("machbar");
+
+    const discovery = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization,
+        accept: "application/json, text/event-stream",
+      },
+      payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    });
+    expect(discovery.statusCode).toBe(200);
+    expect(discovery.json().result.tools.length).toBeGreaterThan(0);
+  });
+
   it("enforces the agent scope for reads, creates, and mutations", async () => {
     const member = await createMember();
     const otherMember = await createMember("Alex");

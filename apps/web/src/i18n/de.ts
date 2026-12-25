@@ -1764,6 +1764,8 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
       "Das Pocket-ID-Konto ist keiner vorhandenen Machbar-Person zugeordnet.",
     mcp_oauth_provider_unavailable:
       "Der MCP-OAuth-Identitätsanbieter ist vorübergehend nicht erreichbar.",
+    mcp_rate_limit_exceeded:
+      "Zu viele MCP-Anfragen. Bitte warte kurz und versuche es erneut.",
     oidc_callback_rejected: "Die Anmeldung wurde abgelehnt.",
     oidc_browser_mismatch:
       "Die Anmeldung wurde in einem anderen Browser begonnen.",
