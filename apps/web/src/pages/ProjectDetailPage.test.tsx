@@ -849,7 +849,10 @@ describe("ProjectDetailPage task explanations", () => {
     for (const [before, after] of [[overview, notes], [notes, outcome], [outcome, section]]) {
       expect(before!.compareDocumentPosition(after!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     }
-    if (kind === "context-rich") expect(within(notes).getByText("Keep the room dimensions and constraints in view.")).toBeVisible();
+    if (kind === "context-rich") {
+      await within(notes).findByText("Keep the room dimensions and constraints in view.");
+      expect(within(notes).getByText("Keep the room dimensions and constraints in view.")).toBeVisible();
+    }
     if (kind === "nested") expect(within(section).getByText("Wände vorbereiten")).toBeVisible();
     expect(within(section).queryByRole("button", { name: strings.detailEditStructure }))
       .not.toBeInTheDocument();
