@@ -358,6 +358,23 @@ machbar.example.com {
 }
 ```
 
+To expose `/api/mcp` on a dedicated public hostname without exposing the rest
+of Machbar's web UI or API, proxy only the exact MCP route:
+
+```caddy
+machbar-mcp.example.com {
+    handle /api/mcp {
+        reverse_proxy localhost:3000
+    }
+    respond 404
+}
+```
+
+This route is bearer-protected by Machbar. It does not create an unauthenticated
+Machbar API surface. Keep `/api/integrations/mcp/agents` and all ordinary web,
+task and project routes private, create the dedicated credential through the
+authenticated web UI, and revoke it independently if it is compromised.
+
 ### nginx
 
 ```nginx

@@ -23,6 +23,30 @@ existing API process; no second service is required.
 The scope is part of the credential and cannot be changed per tool call.
 Create a separate named agent when another scope is needed.
 
+## ChatGPT Sites adapter
+
+Machbar does not need a separate proxy or task model for ChatGPT or dot. The
+owner may create a named MCP agent as above and place a thin Sites-hosted MCP
+adapter in front of Machbar's public `/api/mcp` endpoint.
+
+The adapter must forward MCP initialization, discovery and tool calls to the
+Machbar endpoint and preserve upstream schemas, annotations, structured results
+and errors. Store the fixed upstream URL and the dedicated Machbar bearer token
+in server-side Sites secrets. Do not put the token in source control, frontend
+code or chat.
+
+Named agent credentials may read and write within their fixed household or work
+scope. Use one dedicated credential for the adapter instead of a browser
+session or an all-purpose token. Revoke that credential from **More →
+Administration → Copilot / MCP** when the adapter is decommissioned or a secret
+may have been exposed.
+
+Machbar does not issue or store Google Calendar or Gmail credentials. A
+combined briefing must obtain calendar data through the separately approved
+ChatGPT/dot integration and combine it with live Machbar MCP results. If Machbar
+is unavailable or stale, the briefing must report that rather than silently
+substituting cached task data.
+
 ## Home Assistant with Pocket ID OAuth
 
 Machbar can accept a delegated Pocket ID access token for the existing
