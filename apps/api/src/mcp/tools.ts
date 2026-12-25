@@ -559,8 +559,8 @@ export function createMachbarMcpServer({
           .set({ succeeded: true })
           .where(eq(schema.mcpAgentAudit.id, audit.id))
           .run();
+        if (credentialType === "pocket_id" && !canRead) return result({ ok: true });
         if (credentialType === "pocket_id" && goalTool) {
-          if (!canRead) return result({ ok: true });
           return result(machineGoalProjection(response.structuredContent?.result));
         }
         return response;
@@ -1524,7 +1524,7 @@ export function createMachbarMcpServer({
       .where(eq(schema.interventions.id, id)).get();
     const generated = db.select({ scope: schema.workItems.scope })
       .from(schema.interventionTasks)
-      .innerJoin(schema.workItems, eq(schema.interventionTasks.taskId, schema.workItems.id))
+      .leftJoin(schema.workItems, eq(schema.interventionTasks.taskId, schema.workItems.id))
       .where(eq(schema.interventionTasks.interventionId, id)).all();
     if ((creating && intervention?.area !== "work") ||
         generated.some((task) => task.scope !== agentScope)) {
@@ -1611,6 +1611,12 @@ export function createMachbarMcpServer({
     },
     async ({ goalId: id, expectedRevision: rev }) => {
       assertGoalAccessible(db, id, goalAccess);
+      if (credentialType === "pocket_id") {
+        const interventions = db.select({ id: schema.interventions.id })
+          .from(schema.interventions)
+          .where(eq(schema.interventions.goalId, id)).all();
+        for (const intervention of interventions) assertMachineBackingScope(intervention.id, false);
+      }
       return result(deleteGoal(db, id, rev));
     },
   );
@@ -1764,7 +1770,7 @@ export function createMachbarMcpServer({
     },
     async ({ goalId: id, clarificationRequestId, clarificationAnswer }) => {
       assertGoalAccessible(db, id, goalAccess);
-      const requestId = requestGoalSuggestion(db, id, memberId, undefined, { clarificationRequestId, clarificationAnswer });
+      const requestId = requestGoalSuggestion(db, id, memberId, undefined, { clarificationRequestId, clarificationAnswer }, credentialType === "pocket_id" ? "work" : "all");
       return result(getGoalSuggestion(db, id, requestId, memberId));
     },
   );

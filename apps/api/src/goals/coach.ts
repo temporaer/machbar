@@ -299,6 +299,7 @@ export function requestGoalSuggestion(
   ownerMemberId: number | null,
   signal?: HomeAssistantRequestSignal,
   rawOptions: { locale?: "de" | "en"; clarificationRequestId?: string; clarificationAnswer?: string } = {},
+  scope: "all" | "work" = "all",
 ): string {
   const options = parseOrThrow(requestGoalSuggestionSchema, rawOptions);
   const integration = readyIntegration(db);
@@ -342,7 +343,7 @@ export function requestGoalSuggestion(
       runningCount, running, recentReviews,
       today,
       defaultRevisitDate: addCalendarDays(today, DEFAULT_DURATION_DAYS),
-      aiContext: getHouseholdAiContext(db),
+      aiContext: scope === "work" ? null : getHouseholdAiContext(db),
       clarification,
       validationFeedback,
     }),
@@ -505,7 +506,7 @@ export function requestInterventionAssessment(
         revisitDate: intervention.revisitDate,
       },
       digest, evidence, reflection,
-      aiContext: getHouseholdAiContext(db),
+      aiContext: scope === "work" ? null : getHouseholdAiContext(db),
       backingTaskId: intervention.backingTaskId,
     }),
     windowStart: evidence.window.startDate,

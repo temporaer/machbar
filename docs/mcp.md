@@ -63,7 +63,8 @@ add another MCP endpoint.
    mapping owner; the API does not accept a caller-supplied member ID. An
    issuer/client ID is permanently reserved on registration, including after
    revocation or member deletion. Use a new dedicated client ID for a
-   replacement.
+   replacement. When upgrading, an active mapping with an older duplicate
+   mapping is revoked; register a new client ID to restore access.
 7. Configure the Site to request the same API resource and only the operation
    scopes needed by its mapping. The granted token scopes are intersected with
    Machbar's local read/write grants. Write does not grant read. Discovery
@@ -72,7 +73,7 @@ add another MCP endpoint.
    available only to work-scoped Pocket ID mappings. Machine clients cannot
    create or clean up household tasks through intervention commands. Machine
    evidence is restricted to work, historical evidence and task provenance
-   are omitted, and write-only goal commands return an acknowledgement.
+   are omitted, and write-only commands return an acknowledgement.
 
 Pocket ID v3.4's client-credentials access token has `sub` equal to
 `client-<client_id>`, plus the separate `client_id`, exact API `aud`, `exp`,

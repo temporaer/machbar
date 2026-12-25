@@ -764,6 +764,109 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(ctx.handle.db.select().from(schema.interventionAssessments).all()).toHaveLength(1);
   });
 
+  it("does not return task or project data to a write-only machine", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("write-only-items", member.id, "work", false, true);
+    const auth = oauthAuthorization(await machineToken("write-only-items", [MCP_OPERATION_SCOPES.work.write]));
+    const task = ctx.handle.db.insert(schema.workItems).values({
+      title: "Existing private task", role: "task", status: "captured", scope: "work",
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+    }).returning().get();
+    for (const [id, name, args] of [
+      [1, "machbar_update_task", { taskId: task.id, expectedRevision: task.revision, dueDate: "2027-01-01" }],
+      [2, "machbar_create_project", { title: "Project" }],
+    ] as const) {
+      const response = await mcpRequest(auth, id, "tools/call", { name, arguments: args });
+      expect(response.json().result.isError).not.toBe(true);
+      expect(response.json().result.structuredContent).toEqual({ result: { ok: true } });
+    }
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.dueDate).toBe("2027-01-01");
+  });
+
+  it("does not delete household-backed intervention history through a goal cascade", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("work-goal-delete", member.id, "work", false, true);
+    const auth = oauthAuthorization(await machineToken("work-goal-delete", [MCP_OPERATION_SCOPES.work.write]));
+    const goal = ctx.handle.db.insert(schema.goals).values({
+      title: "Concluded goal", area: "personal", ownerMemberId: member.id, status: "concluded",
+    }).returning().get();
+    const intervention = ctx.handle.db.insert(schema.interventions).values({
+      goalId: goal.id, type: "commitment_stake", commitment: "Test", status: "concluded",
+      startDate: "2026-01-01", revisitDate: "2027-01-01", source: "manual",
+    }).returning().get();
+    const task = ctx.handle.db.insert(schema.workItems).values({
+      title: "Household task", role: "task", status: "captured", scope: "household",
+    }).returning().get();
+    ctx.handle.db.insert(schema.interventionTasks).values({
+      interventionId: intervention.id, key: "one", taskId: task.id,
+      originalTaskId: task.id, title: task.title, input: { key: "one", title: task.title },
+    }).run();
+    const response = await mcpRequest(auth, 1, "tools/call", {
+      name: "machbar_delete_goal", arguments: { goalId: goal.id, expectedRevision: goal.revision },
+    });
+    expect(response.json().result.isError).toBe(true);
+    expect(ctx.handle.db.select().from(schema.goals).where(eq(schema.goals.id, goal.id)).get()).toBeDefined();
+    expect(ctx.handle.db.select().from(schema.interventions).where(eq(schema.interventions.id, intervention.id)).get()).toBeDefined();
+    expect(ctx.handle.db.select().from(schema.interventionTasks).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()).toBeDefined();
+    ctx.handle.db.update(schema.interventionTasks).set({ taskId: null }).where(eq(schema.interventionTasks.interventionId, intervention.id)).run();
+    const unknownScope = await mcpRequest(auth, 2, "tools/call", {
+      name: "machbar_delete_goal", arguments: { goalId: goal.id, expectedRevision: goal.revision },
+    });
+    expect(unknownScope.json().result.isError).toBe(true);
+    ctx.handle.db.update(schema.workItems).set({ scope: "work" }).where(eq(schema.workItems.id, task.id)).run();
+    ctx.handle.db.update(schema.interventionTasks).set({ taskId: task.id }).where(eq(schema.interventionTasks.interventionId, intervention.id)).run();
+    const allowed = await mcpRequest(auth, 3, "tools/call", {
+      name: "machbar_delete_goal", arguments: { goalId: goal.id, expectedRevision: goal.revision },
+    });
+    expect(allowed.json().result.isError).not.toBe(true);
+    expect(ctx.handle.db.select().from(schema.goals).where(eq(schema.goals.id, goal.id)).get()).toBeUndefined();
+  });
+
+  it("omits household AI context from work-machine coach requests", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("work-coach", member.id, "work", true, true);
+    const auth = oauthAuthorization(await machineToken("work-coach", [
+      MCP_OPERATION_SCOPES.work.read, MCP_OPERATION_SCOPES.work.write,
+    ]));
+    ctx.handle.db.insert(schema.homeAssistantIntegrations).values({
+      instanceId: "test-instance", tokenHash: "test-hash", protocolVersion: 3,
+      connectedAt: new Date().toISOString(),
+    }).run();
+    ctx.handle.db.insert(schema.householdAiContext).values({
+      id: 1, householdDescription: "PRIVATE-HOUSEHOLD-CONTEXT",
+    }).run();
+    const goal = ctx.handle.db.insert(schema.goals).values({
+      title: "Work goal", area: "work", ownerMemberId: member.id,
+    }).returning().get();
+    const intervention = ctx.handle.db.insert(schema.interventions).values({
+      goalId: goal.id, type: "commitment_stake", commitment: "Test",
+      startDate: "2026-01-01", revisitDate: "2027-01-01", source: "manual",
+    }).returning().get();
+    for (const [id, name, args] of [
+      [1, "machbar_suggest_intervention", { goalId: goal.id }],
+      [2, "machbar_assess_intervention", { interventionId: intervention.id }],
+    ] as const) {
+      const response = await mcpRequest(auth, id, "tools/call", { name, arguments: args });
+      expect(response.json().result.isError).not.toBe(true);
+    }
+    const requests = ctx.handle.db.select().from(schema.homeAssistantRequests).all();
+    expect(requests).toHaveLength(2);
+    for (const request of requests) expect(request.payloadJson).not.toContain("PRIVATE-HOUSEHOLD-CONTEXT");
+    const legacy = createMcpAgent(ctx.handle.db, "Legacy", member.id, "work", "/api/mcp");
+    const legacyAuth = oauthAuthorization(legacy.token!);
+    for (const [id, name, args] of [
+      [3, "machbar_suggest_intervention", { goalId: goal.id }],
+      [4, "machbar_assess_intervention", { interventionId: intervention.id }],
+    ] as const) {
+      const response = await mcpRequest(legacyAuth, id, "tools/call", { name, arguments: args });
+      expect(response.json().result.isError).not.toBe(true);
+    }
+    const legacyRequests = ctx.handle.db.select().from(schema.homeAssistantRequests).all().slice(2);
+    expect(legacyRequests).toHaveLength(2);
+    for (const request of legacyRequests) expect(request.payloadJson).toContain("PRIVATE-HOUSEHOLD-CONTEXT");
+  });
+
   it("requires a Pocket ID write scope for direct writes and audits mapped attribution", async () => {
     const member = await createLinkedMember();
     const mapping = createMachineMapping(
