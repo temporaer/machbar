@@ -11,6 +11,7 @@ import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
+  closePendingResponsibilityHandoffs,
   recordActivity,
   recordContribution,
 } from "../repo/index.js";
@@ -232,6 +233,7 @@ export function convertTaskToStoryInTransaction(
       ? null
       : ownerMemberId;
 
+    closePendingResponsibilityHandoffs(txDb, "task", taskId, actor(context));
     txDb.update(schema.workItems)
       .set({
         role: "story",
@@ -525,6 +527,7 @@ export function convertStoryToTask(
     const status = mappedStatus;
     const position = project.position;
 
+    closePendingResponsibilityHandoffs(txDb, "project", projectId, actor(context));
     tx.update(schema.workItems)
       .set({
         role: "task",

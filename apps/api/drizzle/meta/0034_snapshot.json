@@ -4614,7 +4614,8 @@
           "columns": [
             "work_item_id"
           ],
-          "isUnique": true
+          "isUnique": true,
+          "where": "status = 'pending'"
         }
       },
       "foreignKeys": {

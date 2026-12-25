@@ -13,8 +13,8 @@ const offerSchema = z.object({
 });
 const decisionSchema = z.object({ decision: z.enum(["accept", "decline", "withdraw"]) });
 
-function member(request: { activityActor?: { id: number } | null; authMember?: { id: number } | null }): number {
-  const id = request.authMember?.id ?? request.activityActor?.id;
+function member(request: { authMember?: { id: number } | null }): number {
+  const id = request.authMember?.id;
   if (id == null) throw AppError.unauthorized("member_required", "A signed-in member is required.");
   return id;
 }

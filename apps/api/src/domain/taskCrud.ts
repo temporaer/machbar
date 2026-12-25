@@ -19,6 +19,7 @@ import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getDirectChildren,
+  getEffectiveOwners,
   neutralizeContribution,
   neutralizeEntityContributions,
   recordActivity,
@@ -938,6 +939,11 @@ export function updateTask(
           : { waitingFor: input.externalWait.waitingFor?.trim() ?? "" };
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
+    const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined
+      ? repoGetDescendantIds(txDb, id)
+      : [];
+    const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
+    const descendantOwnerBefore = new Map(descendantOwnerIds.map((childId) => [childId, ownersBefore?.get(childId)?.ownerId ?? null]));
     const projectHadNextAction =
       currentTask.projectId !== null
         ? projectHasNextAction(txDb, currentTask.projectId)
@@ -1468,6 +1474,13 @@ export function updateTask(
       (patch.ownerMemberId !== undefined && patch.ownerMemberId !== currentTask.ownerMemberId) ||
       (patch.ownerInheritanceMode !== undefined && patch.ownerInheritanceMode !== currentTask.ownerInheritanceMode)) {
       closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));
+    }
+    if (descendantOwnerBefore.size > 0) {
+      const ownerAfter = getEffectiveOwners(txDb);
+      const changedDescendants = [...descendantOwnerBefore]
+        .filter(([childId, before]) => (ownerAfter.get(childId)?.ownerId ?? null) !== before)
+        .map(([childId]) => childId);
+      closePendingResponsibilityHandoffs(txDb, "task", changedDescendants, actor(context));
     }
     if (updated.status !== currentTask.status && (updated.status === "done" || updated.status === "cancelled")) {
       closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));

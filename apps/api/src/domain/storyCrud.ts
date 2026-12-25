@@ -11,6 +11,7 @@ import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getDirectChildren,
+  getEffectiveOwners,
   neutralizeContribution,
   neutralizeEntityContributions,
   recordActivity,
@@ -231,6 +232,14 @@ export function updateProject(
     const txDb = tx as unknown as Db;
     const project = getProjectOrThrow(txDb, id);
     assertExpectedRevision("project", id, project.revision, input.expectedRevision);
+    const descendantIds = input.ownerMemberId !== undefined && input.ownerMemberId !== project.ownerMemberId
+      ? repoGetDescendantIds(txDb, id)
+      : [];
+    const descendantTaskIds = descendantIds.length > 0
+      ? tx.select({ id: schema.workItems.id }).from(schema.workItems)
+        .where(and(inArray(schema.workItems.id, descendantIds), eq(schema.workItems.role, "task"))).all().map((row) => row.id)
+      : [];
+    const ownersBefore = descendantTaskIds.length > 0 ? getEffectiveOwners(txDb) : null;
     if (input.title !== undefined && input.title.trim() === "") {
       throw AppError.badRequest(
         "project_title_required",
@@ -401,6 +410,10 @@ export function updateProject(
     const updated = getProjectOrThrow(txDb, id);
     if (patch.ownerMemberId !== undefined && patch.ownerMemberId !== project.ownerMemberId) {
       closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+      const ownerAfter = getEffectiveOwners(txDb);
+      const changedDescendants = descendantTaskIds.filter((taskId) =>
+        (ownersBefore?.get(taskId)?.ownerId ?? null) !== (ownerAfter.get(taskId)?.ownerId ?? null));
+      closePendingResponsibilityHandoffs(txDb, "task", changedDescendants, actor(context));
     }
     if (changedFields.length > 0) {
       const activityEventId = recordActivity(txDb, {

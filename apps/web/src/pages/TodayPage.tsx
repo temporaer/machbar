@@ -264,7 +264,13 @@ export function TodayPage() {
                         {incomingHandoffs.map((handoff) => {
                           const requester = members.find((member) => member.id === handoff.requesterMemberId)?.name ?? strings.unknownMember;
                           return <div className="card row-between" key={handoff.id}>
-                            <div><strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong><div className="text-muted">{strings.handoffRequestedBy(requester)}</div></div>
+                            <div>
+                              <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
+                              <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {strings.handoffRequestedBy(requester)}</div>
+                              {handoff.item?.currentOwnerMemberId ? <div className="text-muted">{strings.handoffCurrentOwner(members.find((member) => member.id === handoff.item?.currentOwnerMemberId)?.name ?? strings.unknownMember)}</div> : null}
+                              {handoff.item?.inheritedTaskCount ? <div className="text-muted">{strings.handoffInheritedWork(handoff.item.inheritedTaskCount)}</div> : null}
+                              {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
+                            </div>
                             <div className="row">
                               <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "accept").catch(() => undefined); }}>{strings.handoffAccept}</button>
                               <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "decline").catch(() => undefined); }}>{strings.handoffDecline}</button>
@@ -274,7 +280,11 @@ export function TodayPage() {
                         {outgoingHandoffs.map((handoff) => {
                           const recipient = members.find((member) => member.id === handoff.recipientMemberId)?.name ?? strings.unknownMember;
                           return <div className="card row-between" key={handoff.id}>
-                            <div><strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong><div className="text-muted">{handoff.status === "declined" ? strings.handoffDeclinedBy(recipient) : strings.handoffWaitingFor(recipient)}</div></div>
+                            <div>
+                              <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
+                              <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {handoff.status === "declined" ? strings.handoffDeclinedBy(recipient) : strings.handoffWaitingFor(recipient)}</div>
+                              {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
+                            </div>
                             {handoff.status === "pending" ? <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "withdraw").catch(() => undefined); }}>{strings.handoffWithdraw}</button> : null}
                           </div>;
                         })}

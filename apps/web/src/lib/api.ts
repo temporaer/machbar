@@ -521,7 +521,15 @@ export interface ResponsibilityHandoff {
   resolvedAt: string | null;
   status: "pending" | "accepted" | "declined" | "withdrawn" | "superseded" | "stale";
   direction: "incoming" | "outgoing";
-  item: { title: string; status: string } | null;
+  item: {
+    title: string;
+    status: string;
+    dueDate: string | null;
+    scheduledDate: string | null;
+    revisitAt: string | null;
+    currentOwnerMemberId: number | null;
+    inheritedTaskCount: number;
+  } | null;
 }
 
 export type AgendaScope = "mine" | "all" | "work";

@@ -51,6 +51,27 @@ export function enqueueOverdueResponsibilityHandoffs(db: Db, now = new Date()): 
   return queued;
 }
 
+/** Returns the live pending count for a durable handoff batch, or null when
+ * every request covered by that queued event was resolved before dispatch. */
+export function pendingResponsibilityHandoffBatchCount(
+  db: Db,
+  recipientMemberId: number,
+  sourceKey: string,
+): number | null {
+  const prefix = `responsibility-handoff-batch:${recipientMemberId}:`;
+  if (!sourceKey.startsWith(prefix)) return null;
+  const ids = sourceKey.slice(prefix.length).split("-").map(Number);
+  if (ids.length === 0 || ids.some((id) => !Number.isSafeInteger(id) || id < 1)) return null;
+  const liveBatch = db.select({ id: schema.responsibilityHandoffs.id }).from(schema.responsibilityHandoffs)
+    .where(and(inArray(schema.responsibilityHandoffs.id, ids),
+      eq(schema.responsibilityHandoffs.recipientMemberId, recipientMemberId),
+      eq(schema.responsibilityHandoffs.status, "pending"))).all();
+  if (liveBatch.length === 0) return null;
+  return db.select({ count: sql<number>`count(*)` }).from(schema.responsibilityHandoffs)
+    .where(and(eq(schema.responsibilityHandoffs.recipientMemberId, recipientMemberId),
+      eq(schema.responsibilityHandoffs.status, "pending"))).get()?.count ?? liveBatch.length;
+}
+
 export interface NotificationIntent {
   kind: NotificationKind;
   recipientMemberId: number;
