@@ -47,7 +47,7 @@ describe("responsibility handoffs", () => {
   });
 
   it("queues one push batch at 24 hours and durably covers those requests once", () => {
-    const now = new Date("2026-12-25T12:00:00.000Z");
+    const now = new Date("2026-12-25T12:00:02.000Z");
     ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
     ctx.handle.db.insert(schema.responsibilityHandoffs).values([
       { workItemId: 9001, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: 1 },
