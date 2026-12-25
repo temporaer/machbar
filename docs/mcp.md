@@ -60,14 +60,19 @@ add another MCP endpoint.
    **Pocket ID client** mapping while signed in as the member it represents.
    Enter the exact issuer and client ID, select the same fixed household/work
    scope, and choose local read/write grants. The signed-in member is the
-   mapping owner; the API does not accept a caller-supplied member ID. One
-   active mapping is allowed for each issuer/client ID.
+   mapping owner; the API does not accept a caller-supplied member ID. An
+   issuer/client ID is permanently reserved on registration, including after
+   revocation or member deletion. Use a new dedicated client ID for a
+   replacement.
 7. Configure the Site to request the same API resource and only the operation
    scopes needed by its mapping. The granted token scopes are intersected with
    Machbar's local read/write grants. Write does not grant read. Discovery
    omits unauthorized tools, and direct JSON-RPC calls enforce the same policy.
    Goal and intervention tools are member-scoped regardless of area and are
-   available only to work-scoped Pocket ID mappings.
+   available only to work-scoped Pocket ID mappings. Machine clients cannot
+   create or clean up household tasks through intervention commands. Machine
+   evidence is restricted to work, historical evidence and task provenance
+   are omitted, and write-only goal commands return an acknowledgement.
 
 Pocket ID v3.4's client-credentials access token has `sub` equal to
 `client-<client_id>`, plus the separate `client_id`, exact API `aud`, `exp`,

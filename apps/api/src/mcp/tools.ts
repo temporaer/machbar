@@ -231,6 +231,19 @@ function result(value: unknown) {
   };
 }
 
+function machineGoalProjection(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(machineGoalProjection);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      key === "evidence" || key === "backingTaskId" ? null
+        : key === "generatedTasks" || key === "countedItemIds" ? []
+          : machineGoalProjection(item),
+    ]),
+  );
+}
+
 function normalizeMcpTimestamp(
   value: string,
   field: string,
@@ -520,13 +533,15 @@ export function createMachbarMcpServer({
     ) {
       return server;
     }
-    if (readTool) return registerTool(toolName, config, handler);
+    if (readTool && !(credentialType === "pocket_id" && goalTool)) {
+      return registerTool(toolName, config, handler);
+    }
 
     return registerTool(
       toolName,
       config,
       async (...callbackArgs: any[]) => {
-        const audit = db
+        const audit = readTool ? null : db
           .insert(schema.mcpAgentAudit)
           .values({
             memberId,
@@ -540,10 +555,14 @@ export function createMachbarMcpServer({
           .returning({ id: schema.mcpAgentAudit.id })
           .get();
         const response = await handler(...callbackArgs);
-        db.update(schema.mcpAgentAudit)
+        if (audit) db.update(schema.mcpAgentAudit)
           .set({ succeeded: true })
           .where(eq(schema.mcpAgentAudit.id, audit.id))
           .run();
+        if (credentialType === "pocket_id" && goalTool) {
+          if (!canRead) return result({ ok: true });
+          return result(machineGoalProjection(response.structuredContent?.result));
+        }
         return response;
       },
     );
@@ -1461,13 +1480,23 @@ export function createMachbarMcpServer({
   server.registerTool("machbar_intervention_evidence", {
     description: "Read deterministic observation coverage, historical targets and task/activity evidence for your review checkpoint.",
     inputSchema: { interventionId: z.number().int().positive() },
-  }, async ({ interventionId }) => result(buildInterventionEvidence(db, interventionId, { ownerMemberId: memberId })));
+  }, async ({ interventionId }) => result(buildInterventionEvidence(db, interventionId, { ownerMemberId: memberId }, credentialType === "pocket_id" ? { scope: "work" } : {})));
   server.registerTool("machbar_review_intervention", {
     description: "Explicitly record your review and choose continue, adjust or stop. Requires a stable review key and current revision for checkpoint transitions. Never creates duplicate tasks.",
     inputSchema: { interventionId: z.number().int().positive(), ...manualAssessmentSchema.shape },
   }, async ({ interventionId, ...input }) => {
     assertInterventionAccessible(db, interventionId, { ownerMemberId: memberId });
-    return result(createManualAssessment(db, interventionId, input));
+    if (input.decision === "stop" && input.backingCleanup !== "keep") {
+      assertMachineBackingScope(interventionId, false);
+    }
+    const evidence = credentialType === "pocket_id"
+      ? buildInterventionEvidence(db, interventionId, { ownerMemberId: memberId }, {
+          startDate: input.digestWindowStart,
+          endDate: input.digestWindowEnd,
+          scope: "work",
+        })
+      : undefined;
+    return result(createManualAssessment(db, interventionId, { ...input, evidence }));
   });
   server.registerTool("machbar_intervention_observations", {
     description: "Read your intervention's immutable observation plans and report history.",
@@ -1486,6 +1515,22 @@ export function createMachbarMcpServer({
   // Goals are always owner-scoped per-user; a credential sees only its own
   // member's goals, regardless of each goal's `area` (§3/§9).
   const goalAccess = { ownerMemberId: memberId };
+  const assertMachineBackingScope = (id: number, creating: boolean) => {
+    if (credentialType !== "pocket_id") return;
+    const intervention = db.select({
+      area: schema.goals.area,
+    }).from(schema.interventions)
+      .innerJoin(schema.goals, eq(schema.interventions.goalId, schema.goals.id))
+      .where(eq(schema.interventions.id, id)).get();
+    const generated = db.select({ scope: schema.workItems.scope })
+      .from(schema.interventionTasks)
+      .innerJoin(schema.workItems, eq(schema.interventionTasks.taskId, schema.workItems.id))
+      .where(eq(schema.interventionTasks.interventionId, id)).all();
+    if ((creating && intervention?.area !== "work") ||
+        generated.some((task) => task.scope !== agentScope)) {
+      throw AppError.forbidden("mcp_oauth_insufficient_scope", "The intervention affects work outside this agent's scope.");
+    }
+  };
   const goalId = z.number().int().positive();
   const interventionId = z.number().int().positive();
   const interventionTypeSchema = z.enum(interventionTypes);
@@ -1654,6 +1699,7 @@ export function createMachbarMcpServer({
       allowedDeviationDays,
     }) => {
       assertInterventionAccessible(db, id, goalAccess);
+      assertMachineBackingScope(id, true);
       return result(
         backIntervention(
           db,
@@ -1679,6 +1725,7 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, expectedRevision: rev, backingCleanup }) => {
       assertInterventionAccessible(db, id, goalAccess);
+      if (backingCleanup !== "keep") assertMachineBackingScope(id, false);
       return result(
         concludeIntervention(db, id, rev, householdToday(db), {
           backingCleanup,
@@ -1696,6 +1743,7 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, expectedRevision: rev }) => {
       assertInterventionAccessible(db, id, goalAccess);
+      assertMachineBackingScope(id, false);
       return result(deleteIntervention(db, id, rev, { actorMemberId: memberId }));
     },
   );
@@ -1730,7 +1778,8 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, benefit, obstacle }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      const requestId = requestInterventionAssessment(db, id, memberId, undefined, { benefit, obstacle });
+      if (credentialType === "pocket_id") assertMachineBackingScope(id, false);
+      const requestId = requestInterventionAssessment(db, id, memberId, undefined, { benefit, obstacle }, credentialType === "pocket_id" ? "work" : "all");
       return result(getAssessmentProposal(db, id, requestId, memberId));
     },
   );

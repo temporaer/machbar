@@ -87,59 +87,42 @@ export function createPocketIdMcpAgent(
       "An MCP client must have at least one operation permission.",
     );
   }
-  const activeMatches = db
-    .select({ id: schema.mcpAgents.id })
-    .from(schema.mcpAgents)
-    .where(
-      and(
-        eq(schema.mcpAgents.credentialType, "pocket_id"),
-        eq(schema.mcpAgents.issuerUrl, input.issuerUrl),
-        eq(schema.mcpAgents.clientId, input.clientId),
-        isNull(schema.mcpAgents.revokedAt),
-      ),
-    )
-    .all();
-  if (activeMatches.length) {
-    throw AppError.conflict(
-      "mcp_agent_client_already_registered",
-      "This Pocket ID client already has an active Machbar mapping.",
-    );
-  }
-
   let row: typeof schema.mcpAgents.$inferSelect;
   try {
-    row = db
-      .insert(schema.mcpAgents)
-      .values({
-        name: input.name.trim(),
-        memberId: input.memberId,
-        scope: input.scope,
-        credentialType: "pocket_id",
-        tokenHash: null,
-        issuerUrl: input.issuerUrl,
-        clientId: input.clientId,
-        canRead: input.canRead,
-        canWrite: input.canWrite,
-      })
-      .returning()
-      .get();
+    row = db.transaction((tx) => {
+      tx.insert(schema.mcpClientReservations)
+        .values({ issuerUrl: input.issuerUrl, clientId: input.clientId })
+        .run();
+      return tx.insert(schema.mcpAgents)
+        .values({
+          name: input.name.trim(),
+          memberId: input.memberId,
+          scope: input.scope,
+          credentialType: "pocket_id",
+          tokenHash: null,
+          issuerUrl: input.issuerUrl,
+          clientId: input.clientId,
+          canRead: input.canRead,
+          canWrite: input.canWrite,
+        })
+        .returning()
+        .get();
+    });
   } catch (error) {
-    const activeDuplicate = db
-      .select({ id: schema.mcpAgents.id })
-      .from(schema.mcpAgents)
+    const reserved = db
+      .select()
+      .from(schema.mcpClientReservations)
       .where(
         and(
-          eq(schema.mcpAgents.credentialType, "pocket_id"),
-          eq(schema.mcpAgents.issuerUrl, input.issuerUrl),
-          eq(schema.mcpAgents.clientId, input.clientId),
-          isNull(schema.mcpAgents.revokedAt),
+          eq(schema.mcpClientReservations.issuerUrl, input.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, input.clientId),
         ),
       )
       .get();
-    if (!activeDuplicate) throw error;
+    if (!reserved) throw error;
     throw AppError.conflict(
       "mcp_agent_client_already_registered",
-      "This Pocket ID client already has an active Machbar mapping.",
+      "This Pocket ID client has already been registered; use a new client ID.",
     );
   }
   return { agent: publicAgent(row), token: null, endpoint };

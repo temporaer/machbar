@@ -18,6 +18,7 @@ import {
 import { eq } from "drizzle-orm";
 import * as schema from "../src/db/schema.js";
 import { McpOAuthProvider } from "../src/integrations/mcpOAuth.js";
+import { createMcpAgent } from "../src/integrations/mcp.js";
 import type { OidcConfig } from "../src/env.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
@@ -585,6 +586,182 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       },
     });
     expect(revoked.statusCode).toBe(204);
+  });
+
+  it("never revives a revoked machine token through a replacement mapping", async () => {
+    const owner = await createLinkedMember();
+    const other = await createLinkedMember("subject-other", "Alex");
+    const session = (memberId: number) => ({
+      cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, memberId, 30).token}`,
+      origin: oidc.publicUrl,
+    });
+    const payload = {
+      name: "Original", credentialType: "pocket_id", scope: "work",
+      issuerUrl: oidc.issuerUrl, clientId: "permanent-client",
+      canRead: true, canWrite: false,
+    };
+    const create = (memberId: number, body = payload) => ctx.app.inject({
+      method: "POST", url: "/api/integrations/mcp/agents",
+      headers: session(memberId), payload: body,
+    });
+    const created = await create(owner.id);
+    expect(created.statusCode).toBe(201);
+    const jwt = oauthAuthorization(await machineToken(payload.clientId, [MCP_OPERATION_SCOPES.work.read]));
+    expect((await mcpRequest(jwt, 1, "initialize")).statusCode).toBe(200);
+    expect((await ctx.app.inject({
+      method: "DELETE", url: `/api/integrations/mcp/agents/${created.json().agent.id}`,
+      headers: session(owner.id),
+    })).statusCode).toBe(204);
+    expect((await mcpRequest(jwt, 2, "initialize")).statusCode).toBe(401);
+    expect((await create(owner.id)).statusCode).toBe(409);
+    expect((await create(other.id)).statusCode).toBe(409);
+    expect((await mcpRequest(jwt, 3, "initialize")).statusCode).toBe(401);
+    ctx.handle.db.delete(schema.members).where(eq(schema.members.id, owner.id)).run();
+    expect((await create(other.id)).statusCode).toBe(409);
+    expect((await mcpRequest(jwt, 4, "initialize")).statusCode).toBe(401);
+    expect((await create(other.id, { ...payload, clientId: "fresh-client" })).statusCode).toBe(201);
+    const fresh = oauthAuthorization(await machineToken("fresh-client", [MCP_OPERATION_SCOPES.work.read]));
+    expect((await mcpRequest(fresh, 5, "initialize")).statusCode).toBe(200);
+  });
+
+  it("blocks work-only clients from backing personal interventions", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("work-backing", member.id, "work", false, true);
+    const authorization = oauthAuthorization(await machineToken("work-backing", [MCP_OPERATION_SCOPES.work.write]));
+    const createIntervention = (area: "personal" | "work") => {
+      const goal = ctx.handle.db.insert(schema.goals).values({
+        title: `${area} goal`, area, ownerMemberId: member.id,
+      }).returning().get();
+      return ctx.handle.db.insert(schema.interventions).values({
+        goalId: goal.id, type: "commitment_stake", commitment: "Test",
+        startDate: "2026-01-01", revisitDate: "2027-01-01", source: "manual",
+      }).returning().get();
+    };
+    const personal = createIntervention("personal");
+    const work = createIntervention("work");
+    const call = (id: number) => mcpRequest(authorization, id, "tools/call", {
+      name: "machbar_back_intervention",
+      arguments: { interventionId: id === 1 ? personal.id : work.id, expectedRevision: 1, title: `Task ${id}` },
+    });
+    const denied = await call(1);
+    expect(denied.json().result.isError).toBe(true);
+    expect(ctx.handle.db.select().from(schema.interventionTasks).all()).toEqual([]);
+    expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual([]);
+    expect(ctx.handle.db.select().from(schema.interventions).where(eq(schema.interventions.id, personal.id)).get()).toMatchObject({ revision: 1, backingTaskId: null });
+    const allowed = await call(2);
+    expect(allowed.json().result.isError).not.toBe(true);
+    expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual([
+      expect.objectContaining({ title: "Task 2", scope: "work", ownerMemberId: member.id }),
+    ]);
+    const legacy = createMcpAgent(ctx.handle.db, "Legacy", member.id, "work", "/api/mcp");
+    const legacyResult = await mcpRequest(oauthAuthorization(legacy.token!), 3, "tools/call", {
+      name: "machbar_back_intervention",
+      arguments: { interventionId: personal.id, expectedRevision: 1, title: "Legacy personal task" },
+    });
+    expect(legacyResult.json().result.isError).not.toBe(true);
+    expect(ctx.handle.db.select().from(schema.workItems).all()).toContainEqual(
+      expect.objectContaining({ title: "Legacy personal task", scope: "household" }),
+    );
+  });
+
+  it("prevents work-only intervention cleanup from changing household tasks even after a goal changes area", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("work-cleanup", member.id, "work", false, true);
+    const authorization = oauthAuthorization(await machineToken("work-cleanup", [MCP_OPERATION_SCOPES.work.write]));
+    const goal = ctx.handle.db.insert(schema.goals).values({
+      title: "Changed goal", area: "work", ownerMemberId: member.id,
+    }).returning().get();
+    const intervention = ctx.handle.db.insert(schema.interventions).values({
+      goalId: goal.id, type: "commitment_stake", commitment: "Test",
+      startDate: "2026-01-01", revisitDate: "2027-01-01", source: "manual",
+    }).returning().get();
+    const task = ctx.handle.db.insert(schema.workItems).values({
+      title: "Household generated task", role: "task", status: "active", scope: "household",
+    }).returning().get();
+    ctx.handle.db.insert(schema.interventionTasks).values({
+      interventionId: intervention.id, key: "one", taskId: task.id,
+      originalTaskId: task.id, title: task.title, input: { key: "one", title: task.title },
+    }).run();
+    for (const [index, name, args] of [
+      [1, "machbar_conclude_intervention", { expectedRevision: 1 }],
+      [2, "machbar_review_intervention", {
+        expectedRevision: 1, decision: "stop", backingCleanup: "stop", reviewKey: "stop-test",
+        band: "no_evidence", rationaleMd: "Stop", digestWindowStart: "2026-01-01", digestWindowEnd: "2026-01-01",
+      }],
+    ] as const) {
+      const response = await mcpRequest(authorization, index, "tools/call", {
+        name, arguments: { interventionId: intervention.id, ...args },
+      });
+      expect(response.json().result.isError).toBe(true);
+    }
+    ctx.handle.db.update(schema.interventions).set({ status: "concluded" }).where(eq(schema.interventions.id, intervention.id)).run();
+    const deletion = await mcpRequest(authorization, 3, "tools/call", {
+      name: "machbar_delete_intervention", arguments: { interventionId: intervention.id, expectedRevision: 1 },
+    });
+    expect(deletion.json().result.isError).toBe(true);
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.status).toBe("active");
+    expect(ctx.handle.db.select().from(schema.interventionTasks).all()).toHaveLength(1);
+  });
+
+  it("keeps historical household backing and assessment evidence out of work machine projections", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("work-evidence", member.id, "work", true, true);
+    const auth = oauthAuthorization(await machineToken("work-evidence", [
+      MCP_OPERATION_SCOPES.work.read, MCP_OPERATION_SCOPES.work.write,
+    ]));
+    const goal = ctx.handle.db.insert(schema.goals).values({
+      title: "Personal journal", area: "personal", ownerMemberId: member.id,
+    }).returning().get();
+    const intervention = ctx.handle.db.insert(schema.interventions).values({
+      goalId: goal.id, type: "commitment_stake", commitment: "Test",
+      startDate: "2026-12-01", revisitDate: "2027-01-01", source: "manual",
+    }).returning().get();
+    const task = ctx.handle.db.insert(schema.workItems).values({
+      title: "PRIVATE-HOUSEHOLD-TASK", notes: "PRIVATE-HOUSEHOLD-NOTE", role: "task",
+      status: "active", scope: "household",
+    }).returning().get();
+    ctx.handle.db.insert(schema.interventionTasks).values({
+      interventionId: intervention.id, key: "household", taskId: task.id,
+      originalTaskId: task.id, title: task.title, input: { key: "household", title: task.title },
+    }).run();
+    ctx.handle.db.insert(schema.interventionAssessments).values({
+      interventionId: intervention.id, assessedAt: "2026-12-02T00:00:00Z",
+      band: "no_evidence", rationaleMd: "Prior assessment", digestWindowStart: "2026-12-01",
+      digestWindowEnd: "2026-12-01", source: "manual", countedItemIdsJson: "[]",
+      evidence: { activity: { secret: "PRIVATE-HOUSEHOLD-HISTORY" } } as never,
+    }).run();
+    for (const [id, name, args] of [
+      [1, "machbar_list_goals", {}],
+      [2, "machbar_intervention_evidence", { interventionId: intervention.id }],
+    ] as const) {
+      const response = await mcpRequest(auth, id, "tools/call", { name, arguments: args });
+      expect(response.json().result.isError).not.toBe(true);
+      expect(JSON.stringify(response.json())).not.toContain("PRIVATE-HOUSEHOLD");
+    }
+  });
+
+  it("returns no evidence to a write-only machine when recording an intervention review", async () => {
+    const member = await createLinkedMember();
+    createMachineMapping("write-only-review", member.id, "work", false, true);
+    const auth = oauthAuthorization(await machineToken("write-only-review", [MCP_OPERATION_SCOPES.work.write]));
+    const today = new Date().toISOString().slice(0, 10);
+    const goal = ctx.handle.db.insert(schema.goals).values({
+      title: "Work goal", area: "work", ownerMemberId: member.id,
+    }).returning().get();
+    const intervention = ctx.handle.db.insert(schema.interventions).values({
+      goalId: goal.id, type: "commitment_stake", commitment: "Test",
+      startDate: today, revisitDate: today, source: "manual",
+    }).returning().get();
+    const response = await mcpRequest(auth, 1, "tools/call", {
+      name: "machbar_review_intervention", arguments: {
+        interventionId: intervention.id, band: "no_evidence", rationaleMd: "Review",
+        digestWindowStart: today, digestWindowEnd: today,
+      },
+    });
+    expect(response.json().result.isError).not.toBe(true);
+    expect(response.json().result.structuredContent).toEqual({ result: { ok: true } });
+    expect(JSON.stringify(response.json())).not.toContain("activity");
+    expect(ctx.handle.db.select().from(schema.interventionAssessments).all()).toHaveLength(1);
   });
 
   it("requires a Pocket ID write scope for direct writes and audits mapped attribution", async () => {

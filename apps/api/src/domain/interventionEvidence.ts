@@ -16,7 +16,7 @@ export function observationCounts(days: string[], observations: InterventionObse
     noOpportunity: rows.filter((r) => r.answer === "no_opportunity").length, missing: days.length - rows.length };
 }
 /** One deterministic builder for manual and coach review, extending canonical reflection. */
-export function buildInterventionEvidence(db: Db, interventionId: number, access: GoalAccess, options: { startDate?: string; endDate?: string; now?: Date } = {}): InterventionEvidence {
+export function buildInterventionEvidence(db: Db, interventionId: number, access: GoalAccess, options: { startDate?: string; endDate?: string; now?: Date; scope?: "all" | "work" } = {}): InterventionEvidence {
   const history = observationHistory(db, interventionId, access);
   const intervention = db.select().from(schema.interventions).where(eq(schema.interventions.id, interventionId)).get()!;
   const now = options.now ?? new Date(), today = householdToday(db, now);
@@ -53,7 +53,7 @@ export function buildInterventionEvidence(db: Db, interventionId: number, access
   }
   return { interventionId, generatedAt: now.toISOString(), window: { startDate, endDate }, plans: history.plans,
     observations, counts: observationCounts(eligibleDays, observations), periods,
-    generatedTasks: generatedTasksForIntervention(db, interventionId),
-    activity: buildReflectionBriefing(db, { subjectMemberId: access.ownerMemberId, days, scope: "all", now, window: { startDate, endDate } }),
+    generatedTasks: options.scope === "work" ? [] : generatedTasksForIntervention(db, interventionId),
+    activity: buildReflectionBriefing(db, { subjectMemberId: access.ownerMemberId, days, scope: options.scope ?? "all", now, window: { startDate, endDate } }),
   };
 }

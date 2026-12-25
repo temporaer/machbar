@@ -472,6 +472,7 @@ export function requestInterventionAssessment(
   ownerMemberId: number | null,
   signal?: HomeAssistantRequestSignal,
   rawReflection: { locale?: "de" | "en"; benefit?: "helped" | "not_helped" | "uncertain"; obstacle?: string } = {},
+  scope: "all" | "work" = "all",
 ): string {
   const reflection = parseOrThrow(requestAssessmentSchema, rawReflection);
   const integration = readyIntegration(db);
@@ -485,7 +486,7 @@ export function requestInterventionAssessment(
       { goalId: goal.id },
     );
   }
-  const evidence = buildInterventionEvidence(db, interventionId, { ownerMemberId: goal.ownerMemberId });
+  const evidence = buildInterventionEvidence(db, interventionId, { ownerMemberId: goal.ownerMemberId }, { scope });
   const digest = summarizeAssessDigest(evidence.activity);
   const candidateItemIds = assessCandidateItemIds(digest);
   const payload: StoredAssessPayload = {

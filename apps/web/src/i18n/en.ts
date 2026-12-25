@@ -1831,7 +1831,7 @@ When the person ends the reflection, provide a concise human-readable summary an
     mcp_agent_permission_required:
       "Select at least one MCP operation permission.",
     mcp_agent_client_already_registered:
-      "This Pocket ID client already has an active Machbar mapping.",
+      "This Pocket ID client was already registered. Use a new client ID.",
     mcp_oauth_member_unlinked:
       "The Pocket ID account is not linked to an existing Machbar person.",
     mcp_oauth_provider_unavailable:

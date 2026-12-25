@@ -1779,7 +1779,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
     mcp_agent_permission_required:
       "Wähle mindestens eine MCP-Berechtigung aus.",
     mcp_agent_client_already_registered:
-      "Dieser Pocket-ID-Client besitzt bereits eine aktive Machbar-Zuordnung.",
+      "Dieser Pocket-ID-Client wurde bereits registriert. Verwende eine neue Client-ID.",
     mcp_oauth_member_unlinked:
       "Das Pocket-ID-Konto ist keiner vorhandenen Machbar-Person zugeordnet.",
     mcp_oauth_provider_unavailable:

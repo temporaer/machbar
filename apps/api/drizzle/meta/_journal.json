@@ -260,6 +260,13 @@
       "when": 1798234674729,
       "tag": "0036_mcp_active_client_mapping",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1798238697327,
+      "tag": "0037_mcp_client_reservations",
+      "breakpoints": true
     }
   ]
 }

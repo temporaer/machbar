@@ -889,7 +889,8 @@ client subject (`client-<client_id>`), matching `client_id`, exact
 to an existing member and one fixed work/household scope; it never infers a
 human from the machine subject or accepts caller-supplied member IDs. Every
 request rechecks the active mapping, so local revocation applies to still-live
-JWTs. Tool discovery and calls enforce the intersection of token operation
+JWTs. Issuer/client IDs are durably reserved even after revocation or member
+deletion; a replacement requires a different client. Tool discovery and calls enforce the intersection of token operation
 scopes and the mapping's local grants. Goals and interventions are member
 scoped and available to machine mappings only in work scope. Mutations are
 audited against the mapped member and client/agent without storing arguments.

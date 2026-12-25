@@ -436,6 +436,15 @@ export const mcpAgentAudit = sqliteTable(
   ],
 );
 
+export const mcpClientReservations = sqliteTable(
+  "mcp_client_reservations",
+  {
+    issuerUrl: text("issuer_url").notNull(),
+    clientId: text("client_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.issuerUrl, t.clientId] })],
+);
+
 export const pushSubscriptions = sqliteTable(
   "push_subscriptions",
   {

@@ -62,6 +62,13 @@ describe("MCP agent migrations", () => {
       expect(() => insertMapping.run("Duplicate mapping")).toThrow();
       sqlite.exec("UPDATE mcp_agents SET revoked_at = '2026-01-03T00:00:00.000Z' WHERE id = 12");
       expect(() => insertMapping.run("Replacement mapping")).not.toThrow();
+      applyMigration(sqlite, "0037_mcp_client_reservations.sql");
+      expect(sqlite.prepare("SELECT issuer_url, client_id FROM mcp_client_reservations").all()).toEqual([
+        { issuer_url: "https://id.example.test", client_id: "site-client" },
+      ]);
+      expect(sqlite.prepare("SELECT count(*) AS n FROM mcp_agents WHERE credential_type = 'pocket_id' AND revoked_at IS NULL").get()).toEqual({ n: 0 });
+      sqlite.exec("DELETE FROM members WHERE id = 7");
+      expect(sqlite.prepare("SELECT count(*) AS n FROM mcp_client_reservations").get()).toEqual({ n: 1 });
     } finally {
       close();
     }
