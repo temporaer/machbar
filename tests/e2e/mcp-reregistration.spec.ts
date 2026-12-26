@@ -123,3 +123,72 @@ test("Pocket ID duplicate registration and eligible reset are actionable", async
   await expect(page.getByLabel("Zugriffstoken")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Erneut registrieren" })).toHaveCount(0);
 });
+
+test("reset target switching is locked and cancelling restores the creation draft", async ({
+  page,
+  request,
+}) => {
+  const memberResponse = await request.post("/api/members", {
+    data: { name: `MCP ${randomUUID()}` },
+  });
+  expect(memberResponse.status()).toBe(201);
+  const member = await memberResponse.json();
+  await page.addInitScript((memberId: number) => {
+    localStorage.setItem("machbar:identity-member-id", String(memberId));
+    localStorage.setItem("machbar:locale", "de");
+  }, member.id);
+
+  const agent = (id: number, name: string) => ({
+    id,
+    name,
+    memberId: member.id,
+    scope: "work",
+    credentialType: "pocket_id",
+    issuerUrl: "https://id.example",
+    clientId: `reset-${id}`,
+    canRead: true,
+    canWrite: false,
+    canReregister: true,
+    createdAt: "2026-09-15T08:00:00.000Z",
+    lastUsedAt: null,
+    revokedAt: "2026-09-16T08:00:00.000Z",
+  });
+  let mutationRequests = 0;
+  await page.route("**/api/integrations/mcp/agents**", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        json: [
+          agent(51, "First reset target"),
+          agent(52, "Second reset target"),
+        ],
+      });
+      return;
+    }
+    mutationRequests += 1;
+    await route.fulfill({ status: 409, json: { error: { code: "test_error" } } });
+  });
+
+  await page.goto("/#/more/integrations/mcp");
+  await page.getByLabel("Name").fill("Pending creation");
+  await page.getByRole("combobox", { name: "Anmeldetyp" }).selectOption("pocket_id");
+  await page.getByLabel("Pocket-ID-Aussteller").fill("https://pending.example");
+  await page.getByLabel("Pocket-ID-Client-ID").fill("pending-client");
+  await page.getByRole("combobox", { name: "Fester Bereich" }).selectOption("household");
+  await page.getByLabel("Schreiben").check();
+
+  const firstTarget = page.locator("li").filter({ hasText: "First reset target" });
+  const secondTarget = page.locator("li").filter({ hasText: "Second reset target" });
+  await firstTarget.getByRole("button", { name: "Erneut registrieren" }).click();
+  await page.getByLabel("Name").fill("Uncommitted reset edit");
+  await expect(secondTarget.getByRole("button", {
+    name: "Erneut registrieren",
+  })).toBeDisabled();
+  await page.getByRole("button", { name: "Erneute Registrierung abbrechen" }).click();
+
+  await expect(page.getByLabel("Name")).toHaveValue("Pending creation");
+  await expect(page.getByLabel("Pocket-ID-Aussteller")).toHaveValue("https://pending.example");
+  await expect(page.getByLabel("Pocket-ID-Client-ID")).toHaveValue("pending-client");
+  await expect(page.getByRole("combobox", { name: "Fester Bereich" })).toHaveValue("household");
+  await expect(page.getByLabel("Schreiben")).toBeChecked();
+  expect(mutationRequests).toBe(0);
+});

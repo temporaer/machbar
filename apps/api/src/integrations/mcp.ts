@@ -36,6 +36,7 @@ export function listMcpAgents(
   memberId: number,
   expectedIssuer: string | null,
 ): McpAgent[] {
+  const nowSeconds = Math.floor(Date.now() / 1000);
   return db
     .select()
     .from(schema.mcpAgents)
@@ -56,7 +57,9 @@ export function listMcpAgents(
         row.credentialType === "pocket_id" &&
         row.revokedAt !== null &&
         row.issuerUrl === expectedIssuer &&
-        reservation?.ownerMemberId === memberId;
+        reservation?.ownerMemberId === memberId &&
+        reservation.lastObservedAt !== null &&
+        nowSeconds >= reservation.lastObservedAt;
       const activeMapping =
         ownerVerified && row.issuerUrl && row.clientId
           ? db
@@ -133,6 +136,7 @@ export function createPocketIdMcpAgent(
           issuerUrl: input.issuerUrl,
           clientId: input.clientId,
           ownerMemberId: input.memberId,
+          lastObservedAt: Math.floor(Date.now() / 1000),
         })
         .run();
       return tx.insert(schema.mcpAgents)
@@ -227,6 +231,16 @@ export function reregisterPocketIdMcpAgent(
         "This client has no verifiable reservation owner. Provision a new Pocket ID client.",
       );
     }
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (
+      reservation.lastObservedAt === null ||
+      nowSeconds < reservation.lastObservedAt
+    ) {
+      throw AppError.conflict(
+        "mcp_agent_reregistration_not_allowed",
+        "The Pocket ID clock moved backwards or its history is unavailable. Use a new client ID.",
+      );
+    }
     const active = tx
       .select()
       .from(schema.mcpAgents)
@@ -243,8 +257,33 @@ export function reregisterPocketIdMcpAgent(
         "This Pocket ID client already has an active mapping.",
       );
     }
+    const previousCutoffs = tx
+      .select({ iatNotBefore: schema.mcpAgents.iatNotBefore })
+      .from(schema.mcpAgents)
+      .where(and(
+        eq(schema.mcpAgents.credentialType, "pocket_id"),
+        eq(schema.mcpAgents.issuerUrl, original.issuerUrl),
+        eq(schema.mcpAgents.clientId, original.clientId),
+      ))
+      .all()
+      .reduce(
+        (maximum, mapping) =>
+          Math.max(maximum, mapping.iatNotBefore ?? 0),
+        0,
+      );
     const iatNotBefore =
-      Math.floor(Date.now() / 1000) + MCP_OAUTH_CLOCK_TOLERANCE_SECONDS;
+      Math.max(
+        nowSeconds,
+        reservation.lastAcceptedIat ?? 0,
+        previousCutoffs,
+      ) + MCP_OAUTH_CLOCK_TOLERANCE_SECONDS;
+    tx.update(schema.mcpClientReservations)
+      .set({ lastObservedAt: nowSeconds })
+      .where(and(
+        eq(schema.mcpClientReservations.issuerUrl, original.issuerUrl),
+        eq(schema.mcpClientReservations.clientId, original.clientId),
+      ))
+      .run();
     return tx
       .insert(schema.mcpAgents)
       .values({
@@ -411,6 +450,30 @@ export function revokeMcpAgent(
           isNull(schema.mcpAgents.revokedAt),
         ))
         .run();
+    }
+    if (agent.credentialType === "pocket_id" && agent.issuerUrl && agent.clientId) {
+      const reservation = tx
+        .select()
+        .from(schema.mcpClientReservations)
+        .where(and(
+          eq(schema.mcpClientReservations.issuerUrl, agent.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, agent.clientId),
+        ))
+        .get();
+      if (reservation) {
+        tx.update(schema.mcpClientReservations)
+          .set({
+            lastObservedAt: Math.max(
+              reservation.lastObservedAt ?? 0,
+              Math.floor(Date.now() / 1000),
+            ),
+          })
+          .where(and(
+            eq(schema.mcpClientReservations.issuerUrl, agent.issuerUrl),
+            eq(schema.mcpClientReservations.clientId, agent.clientId),
+          ))
+          .run();
+      }
     }
   });
 }

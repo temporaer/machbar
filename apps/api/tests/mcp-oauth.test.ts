@@ -211,6 +211,12 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     canRead = true,
     canWrite = true,
   ) {
+    ctx.handle.db.insert(schema.mcpClientReservations).values({
+      issuerUrl: oidc.issuerUrl,
+      clientId,
+      ownerMemberId: memberId,
+      lastObservedAt: Math.floor(Date.now() / 1000),
+    }).run();
     return ctx.handle.db
       .insert(schema.mcpAgents)
       .values({
@@ -404,13 +410,6 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
               ctx.handle.db.update(schema.mcpAgents)
                 .set({ revokedAt: new Date().toISOString() })
                 .where(eq(schema.mcpAgents.id, mapping.id))
-                .run();
-              ctx.handle.db.insert(schema.mcpClientReservations)
-                .values({
-                  issuerUrl: mapping.issuerUrl!,
-                  clientId: mapping.clientId!,
-                  ownerMemberId: member.id,
-                })
                 .run();
               reregisterPocketIdMcpAgent(
                 ctx.handle.db,
@@ -1114,6 +1113,169 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       ).get("Fresh token write")).toEqual({ count: 1 });
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+
+  it("fails closed on a backward clock and carries live-token issuance into later reset cutoffs", async () => {
+    const owner = await createLinkedMember();
+    const session = createSession(ctx.handle.db, owner.id, 30).token;
+    const headers = {
+      cookie: `${SESSION_COOKIE}=${session}`,
+      origin: oidc.publicUrl,
+    };
+    const clock = vi.spyOn(Date, "now");
+    const resetAt = Math.floor(Date.now() / 1000);
+    clock.mockReturnValue(resetAt * 1000);
+    try {
+      const created = await ctx.app.inject({
+        method: "POST",
+        url: "/api/integrations/mcp/agents",
+        headers,
+        payload: {
+          name: "Original reader",
+          scope: "work",
+          credentialType: "pocket_id",
+          issuerUrl: oidc.issuerUrl,
+          clientId: "rollback-reset",
+          canRead: true,
+          canWrite: false,
+        },
+      });
+      expect(created.statusCode).toBe(201);
+      const originalId = created.json().agent.id as number;
+      expect((await ctx.app.inject({
+        method: "DELETE",
+        url: `/api/integrations/mcp/agents/${originalId}`,
+        headers,
+      })).statusCode).toBe(204);
+
+      const firstReset = await ctx.app.inject({
+        method: "POST",
+        url: `/api/integrations/mcp/agents/${originalId}/reregister`,
+        headers,
+        payload: {
+          name: "First replacement",
+          scope: "household",
+          canRead: true,
+          canWrite: false,
+        },
+      });
+      expect(firstReset.statusCode).toBe(201);
+      const firstReplacement = firstReset.json().agent;
+      const oldTokenIat = resetAt + 61;
+      const oldToken = await machineToken(
+        "rollback-reset",
+        [MCP_OPERATION_SCOPES.household.write],
+        { issuedAt: oldTokenIat },
+      );
+      clock.mockReturnValue((resetAt + 2) * 1000);
+      const acceptedOldToken = await mcpRequest(
+        oauthAuthorization(oldToken),
+        1,
+        "tools/call",
+        {
+          name: "machbar_create_task",
+          arguments: { title: "Accepted before second reset" },
+        },
+      );
+      expect(acceptedOldToken.statusCode).toBe(403);
+      expect(acceptedOldToken.json().error.code).toBe(
+        "mcp_oauth_insufficient_scope",
+      );
+      expect(ctx.handle.db.select()
+        .from(schema.mcpClientReservations)
+        .where(eq(schema.mcpClientReservations.clientId, "rollback-reset"))
+        .get()?.lastAcceptedIat).toBe(oldTokenIat);
+
+      clock.mockReturnValue((resetAt + 3) * 1000);
+      expect((await ctx.app.inject({
+        method: "DELETE",
+        url: `/api/integrations/mcp/agents/${firstReplacement.id}`,
+        headers,
+      })).statusCode).toBe(204);
+      const auditCount = ctx.handle.db.select().from(schema.mcpAgentAudit)
+        .where(eq(schema.mcpAgentAudit.agentId, firstReplacement.id))
+        .all().length;
+
+      clock.mockReturnValue((resetAt - 10) * 1000);
+      const rollbackReset = await ctx.app.inject({
+        method: "POST",
+        url: `/api/integrations/mcp/agents/${firstReplacement.id}/reregister`,
+        headers,
+        payload: {
+          name: "Rollback replacement",
+          scope: "household",
+          canRead: true,
+          canWrite: true,
+        },
+      });
+      expect(rollbackReset.statusCode).toBe(409);
+      expect((await ctx.app.inject({
+        method: "GET",
+        url: "/api/integrations/mcp/agents",
+        headers,
+      })).json()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: firstReplacement.id, canReregister: false }),
+      ]));
+      const rejectedWhileRevoked = await mcpRequest(
+        oauthAuthorization(oldToken),
+        2,
+        "tools/call",
+        {
+          name: "machbar_create_task",
+          arguments: { title: "Must remain denied while revoked" },
+        },
+      );
+      expect(rejectedWhileRevoked.statusCode).toBe(401);
+
+      clock.mockReturnValue((resetAt + 62) * 1000);
+      const secondReset = await ctx.app.inject({
+        method: "POST",
+        url: `/api/integrations/mcp/agents/${firstReplacement.id}/reregister`,
+        headers,
+        payload: {
+          name: "Forward-time replacement",
+          scope: "household",
+          canRead: true,
+          canWrite: true,
+        },
+      });
+      expect(secondReset.statusCode).toBe(201);
+      const finalAgent = ctx.handle.db.select().from(schema.mcpAgents)
+        .where(eq(schema.mcpAgents.id, secondReset.json().agent.id))
+        .get()!;
+      expect(finalAgent.iatNotBefore).toBeGreaterThan(oldTokenIat);
+
+      clock.mockReturnValue((resetAt + 62) * 1000);
+      const staleAfterReset = await mcpRequest(
+        oauthAuthorization(oldToken),
+        3,
+        "tools/call",
+        {
+          name: "machbar_create_task",
+          arguments: { title: "Must not inherit replacement grants" },
+        },
+      );
+      expect(staleAfterReset.statusCode).toBe(401);
+      expect((await mcpRequest(
+        oauthAuthorization(oldToken),
+        4,
+        "tools/list",
+      )).statusCode).toBe(401);
+      expect(ctx.handle.sqlite.prepare(
+        "SELECT count(*) AS count FROM work_items WHERE title IN (?, ?)",
+      ).get(
+        "Accepted before second reset",
+        "Must not inherit replacement grants",
+      )).toEqual({ count: 0 });
+      expect(ctx.handle.db.select().from(schema.mcpAgentAudit)
+        .where(eq(schema.mcpAgentAudit.agentId, firstReplacement.id))
+        .all()).toHaveLength(auditCount);
+      expect(ctx.handle.db.select().from(schema.mcpAgentAudit)
+        .where(eq(schema.mcpAgentAudit.agentId, finalAgent.id))
+        .all()).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
     }
   });
 

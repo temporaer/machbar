@@ -295,23 +295,62 @@ export class McpOAuthProvider {
     const scopes = exactMachineScopes(payload);
     if (!scopes) throw invalidToken();
 
-    const matches = db
-      .select()
-      .from(schema.mcpAgents)
-      .where(
-        and(
-          eq(schema.mcpAgents.credentialType, "pocket_id"),
-          eq(schema.mcpAgents.issuerUrl, this.oidc.issuerUrl),
-          eq(schema.mcpAgents.clientId, clientId),
-          isNull(schema.mcpAgents.revokedAt),
-        ),
-      )
-      .all();
-    if (matches.length !== 1 || !matches[0]) throw invalidToken();
-    const agent = matches[0];
-    if (agent.iatNotBefore !== null && issuedAt <= agent.iatNotBefore) {
-      throw invalidToken();
-    }
+    const agent = db.transaction((tx) => {
+      const matches = tx
+        .select()
+        .from(schema.mcpAgents)
+        .where(
+          and(
+            eq(schema.mcpAgents.credentialType, "pocket_id"),
+            eq(schema.mcpAgents.issuerUrl, this.oidc.issuerUrl),
+            eq(schema.mcpAgents.clientId, clientId),
+            isNull(schema.mcpAgents.revokedAt),
+          ),
+        )
+        .all();
+      if (matches.length !== 1 || !matches[0]) return null;
+      const activeAgent = matches[0];
+      const reservation = tx
+        .select()
+        .from(schema.mcpClientReservations)
+        .where(and(
+          eq(schema.mcpClientReservations.issuerUrl, this.oidc.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, clientId),
+        ))
+        .get();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (
+        !reservation ||
+        reservation.lastObservedAt === null ||
+        nowSeconds < reservation.lastObservedAt ||
+        (activeAgent.iatNotBefore !== null &&
+          issuedAt <= activeAgent.iatNotBefore)
+      ) {
+        return null;
+      }
+      if (!tx.select({ id: schema.members.id })
+        .from(schema.members)
+        .where(eq(schema.members.id, activeAgent.memberId))
+        .get()) {
+        return null;
+      }
+      // A reset must not make a currently ungranted signed scope newly usable.
+      tx.update(schema.mcpClientReservations)
+        .set({
+          lastObservedAt: nowSeconds,
+          lastAcceptedIat: Math.max(
+            reservation.lastAcceptedIat ?? 0,
+            issuedAt,
+          ),
+        })
+        .where(and(
+          eq(schema.mcpClientReservations.issuerUrl, this.oidc.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, clientId),
+        ))
+        .run();
+      return activeAgent;
+    });
+    if (!agent) throw invalidToken();
     const member = listMembers(db).find(
       (candidate: Member) => candidate.id === agent.memberId,
     );

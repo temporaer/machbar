@@ -30,14 +30,15 @@ describe("MCP agent migrations", () => {
         INSERT INTO members (id, name, color)
         VALUES (7, 'Original owner', 'blue'), (8, 'Conflicting owner', 'red');
         INSERT INTO mcp_agents
-          (id, name, member_id, scope, credential_type, issuer_url, client_id, revoked_at)
+          (id, name, member_id, scope, credential_type, issuer_url, client_id, revoked_at, last_used_at)
         VALUES
           (11, 'Revoked Pocket ID', 7, 'work', 'pocket_id',
-            'https://id.example', 'owned-client', '2026-03-01'),
+            'https://id.example', 'owned-client', '2026-03-01',
+            '2026-03-01T00:00:10.000Z'),
           (12, 'First ambiguous owner', 7, 'work', 'pocket_id',
-            'https://id.example', 'ambiguous-client', '2026-03-01'),
+            'https://id.example', 'ambiguous-client', '2026-03-01', NULL),
           (13, 'Second ambiguous owner', 8, 'work', 'pocket_id',
-            'https://id.example', 'ambiguous-client', '2026-03-02');
+            'https://id.example', 'ambiguous-client', '2026-03-02', NULL);
         INSERT INTO mcp_client_reservations (issuer_url, client_id)
         VALUES ('https://id.example', 'ambiguous-client'),
           ('https://id.example', 'owned-client'),
@@ -60,6 +61,15 @@ describe("MCP agent migrations", () => {
       expect(legacy.sqlite.prepare(
         "SELECT owner_member_id FROM mcp_client_reservations WHERE client_id = 'owned-client'",
       ).get()).toEqual({ owner_member_id: 7 });
+      expect(legacy.sqlite.prepare(`
+        SELECT last_observed_at, last_accepted_iat
+        FROM mcp_client_reservations
+        WHERE client_id = 'owned-client'
+      `).get()).toEqual({
+        last_observed_at: expect.any(Number),
+        last_accepted_iat:
+          Math.floor(Date.parse("2026-03-01T00:00:10.000Z") / 1000) + 60,
+      });
       expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
     } finally {
       legacy.close();

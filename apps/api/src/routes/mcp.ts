@@ -38,7 +38,11 @@ function memberId(request: {
 
 export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void {
   app.get(`${INTEGRATION_ROOT}/agents`, async (request) =>
-    listMcpAgents(db, memberId(request), env.oidc?.issuerUrl ?? null),
+    listMcpAgents(
+      db,
+      memberId(request),
+      env.oidc && env.mcpOAuth ? env.oidc.issuerUrl : null,
+    ),
   );
 
   app.post(`${INTEGRATION_ROOT}/agents`, async (request, reply) => {

@@ -319,7 +319,7 @@ export function McpPage() {
                     <button
                       type="button"
                       className="btn"
-                      disabled={busy}
+                      disabled={busy || reregisteringAgent !== null}
                       onClick={() => {
                         setPreReregisterDraft({
                           name,

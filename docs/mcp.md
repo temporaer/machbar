@@ -169,6 +169,16 @@ using the new grants. Missing, malformed, or unverifiable issuance times fail
 closed. Delegated user tokens and named agent credentials keep their existing
 authorization rules.
 
+The permanent client reservation also retains an issuance-time ceiling based
+on the greatest accepted machine-token `iat` (and conservatively from legacy
+usage timestamps), plus the latest observed server time. Each replacement
+cutoff is strictly beyond the current time, every earlier generation cutoff,
+and that recorded issuance ceiling, with the same 60-second skew allowance. Token
+authentication and re-registration fail closed if the server clock is behind
+the reservation's recorded time; reset eligibility is hidden until the clock
+catches up. Keep the host clock synchronized and monotonic. If clock continuity
+cannot be trusted, provision a new Pocket ID client ID rather than re-register.
+
 The upstream contract references are Pocket ID's
 [federated client authentication guide](https://pocket-id.org/docs/guides/client-authentication),
 [API guide](https://pocket-id.org/docs/guides/apis), and the version-pinned

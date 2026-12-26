@@ -898,7 +898,12 @@ revoked row and its audit attribution; unknown or deleted owners cannot reclaim
 the client. The replacement persists an `iat` cutoff that includes the
 60-second JWT clock tolerance. Machine JWTs require a valid integer issuance
 claim no more than that tolerance into the future and must have `iat` strictly
-after the cutoff; otherwise they cannot inherit changed local grants. Tool
+after the cutoff; otherwise they cannot inherit changed local grants. The
+reservation retains an issuance-time ceiling and latest observed server time;
+replacement cutoffs exceed every prior cutoff and the ceiling. Machine
+authentication and replacement fail closed when server time moves behind the
+recorded time, and reset eligibility stays hidden until it catches up. If clock
+continuity cannot be trusted, a new Pocket ID client ID is required. Tool
 discovery and calls enforce the intersection of token operation scopes and the
 mapping's local grants. The shared policy excludes goal, intervention,
 observation, assessment, and Goal Coach tools before both discovery and handler

@@ -227,4 +227,96 @@ describe("McpPage", () => {
     });
     expect(await screen.findByText(/Client-Zuordnung gespeichert/)).toBeInTheDocument();
   });
+
+  it("keeps the creation draft when reset targets cannot be switched", async () => {
+    createMcpAgent.mockClear();
+    reregisterMcpAgent.mockClear();
+    const eligible = (id: number, name: string) => ({
+      id,
+      name,
+      memberId: 1,
+      scope: "work" as const,
+      credentialType: "pocket_id" as const,
+      issuerUrl: "https://id.example",
+      clientId: `client-${id}`,
+      canRead: true,
+      canWrite: false,
+      canReregister: true,
+      createdAt: "2026-09-15T08:00:00.000Z",
+      lastUsedAt: null,
+      revokedAt: "2026-09-16T08:00:00.000Z",
+    });
+    listMcpAgents.mockResolvedValueOnce([
+      eligible(11, "First reset target"),
+      eligible(12, "Second reset target"),
+    ]);
+    renderWithProviders(<McpPage />);
+    await screen.findByText("Second reset target");
+
+    await userEvent.clear(screen.getByLabelText("Name"));
+    await userEvent.type(screen.getByLabelText("Name"), "Pending client");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Anmeldetyp" }),
+      "pocket_id",
+    );
+    await userEvent.clear(screen.getByLabelText("Pocket-ID-Aussteller"));
+    await userEvent.type(
+      screen.getByLabelText("Pocket-ID-Aussteller"),
+      "https://pending.example",
+    );
+    await userEvent.type(screen.getByLabelText("Pocket-ID-Client-ID"), "pending-client");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Fester Bereich" }),
+      "household",
+    );
+    await userEvent.click(screen.getByLabelText("Schreiben"));
+
+    await userEvent.click(within(
+      screen.getByText("First reset target").closest("li")!,
+    ).getByRole("button", { name: "Erneut registrieren" }));
+    await userEvent.clear(screen.getByLabelText("Name"));
+    await userEvent.type(screen.getByLabelText("Name"), "Reset edit");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Fester Bereich" }),
+      "household",
+    );
+
+    const secondTarget = within(
+      screen.getByText("Second reset target").closest("li")!,
+    ).getByRole("button", { name: "Erneut registrieren" });
+    expect(secondTarget).toBeDisabled();
+    await userEvent.click(secondTarget);
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "Erneute Registrierung abbrechen",
+    }));
+    expect(screen.getByLabelText("Name")).toHaveValue("Pending client");
+    expect(screen.getByRole("combobox", { name: "Anmeldetyp" })).toHaveValue("pocket_id");
+    expect(screen.getByLabelText("Pocket-ID-Aussteller")).toHaveValue(
+      "https://pending.example",
+    );
+    expect(screen.getByLabelText("Pocket-ID-Client-ID")).toHaveValue("pending-client");
+    expect(screen.getByRole("combobox", { name: "Fester Bereich" })).toHaveValue(
+      "household",
+    );
+    expect(screen.getByLabelText("Lesen")).toBeChecked();
+    expect(screen.getByLabelText("Schreiben")).toBeChecked();
+    expect(createMcpAgent).not.toHaveBeenCalled();
+    expect(reregisterMcpAgent).not.toHaveBeenCalled();
+
+    reregisterMcpAgent.mockRejectedValueOnce(new Error("temporary failure"));
+    await userEvent.click(within(
+      screen.getByText("First reset target").closest("li")!,
+    ).getByRole("button", { name: "Erneut registrieren" }));
+    await userEvent.clear(screen.getByLabelText("Name"));
+    await userEvent.type(screen.getByLabelText("Name"), "Keep this reset draft");
+    await userEvent.click(screen.getByRole("button", {
+      name: "Ersatz-Zuordnung speichern",
+    }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByLabelText("Name")).toHaveValue("Keep this reset draft");
+    expect(screen.getByRole("status", {
+      name: "Erneut registrieren",
+    })).toBeInTheDocument();
+  });
 });

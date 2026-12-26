@@ -443,6 +443,8 @@ export const mcpClientReservations = sqliteTable(
     issuerUrl: text("issuer_url").notNull(),
     clientId: text("client_id").notNull(),
     ownerMemberId: integer("owner_member_id"),
+    lastObservedAt: integer("last_observed_at"),
+    lastAcceptedIat: integer("last_accepted_iat"),
   },
   (t) => [primaryKey({ columns: [t.issuerUrl, t.clientId] })],
 );
