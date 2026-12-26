@@ -1,1 +1,0 @@
-CREATE UNIQUE INDEX `mcp_agents_active_client_idx` ON `mcp_agents` (`issuer_url`,`client_id`) WHERE credential_type = 'pocket_id' AND revoked_at IS NULL;

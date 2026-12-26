@@ -415,8 +415,17 @@ test("a rejected status write never confirms, and a committed status survives fa
   const task = await createTask(page, `Status retry ${randomUUID()}`, { size: "XL" });
   let reject = true;
   let committed = false;
+  let patches = 0;
+  let releaseProjects!: () => void;
+  const projectsReady = new Promise<void>(resolve => { releaseProjects = resolve; });
+  let holdProjects = true;
+  await page.route("**/api/projects", async route => {
+    if (holdProjects) await projectsReady;
+    await route.continue();
+  });
   await page.route(`**/api/tasks/${task.id}`, async route => {
     if (route.request().method() !== "PATCH") return route.continue();
+    patches++;
     if (reject) return route.fulfill({ status: 503, json: { error: { code: "internal_error", message: "Unavailable" } } });
     const response = await route.fetch();
     committed = response.ok();
@@ -426,11 +435,19 @@ test("a rejected status write never confirms, and a committed status survives fa
   await page.goto("/#/more/review");
   const card = page.locator(".review-item").filter({ hasText: task.title });
   await expect(card).toBeVisible();
-  await card.getByRole("button", { name: "Irgendwann lassen", exact: true }).click();
+  const someday = card.getByRole("button", { name: "Irgendwann lassen", exact: true });
+  await expect(someday).toBeDisabled();
+  expect(patches).toBe(0);
+  holdProjects = false;
+  releaseProjects();
+  await expect(someday).toBeEnabled();
+  await someday.click();
+  await expect.poll(() => patches).toBe(1);
   await expect(card.getByRole("alert")).toBeVisible();
   await expect(page.locator(".view-completion-notice")).toHaveCount(0);
   reject = false;
-  await card.getByRole("button", { name: "Irgendwann lassen", exact: true }).click();
+  await someday.click();
+  await expect.poll(() => patches).toBe(2);
   await expect(page.locator(".view-completion-notice")).toHaveText(`„${task.title}“ auf Irgendwann gesetzt.`);
   await expect(page.locator(".error-state")).toBeVisible();
 });

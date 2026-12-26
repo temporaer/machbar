@@ -146,6 +146,26 @@ describe("ReviewPage", () => {
 
   afterEach(() => { vi.useRealTimers(); });
 
+  it("keeps review actions unavailable until all initial reads establish the command capability", async () => {
+    let resolveProjects!: (projects: typeof project[]) => void;
+    mockedApi.getProjects.mockReturnValue(new Promise(resolve => { resolveProjects = resolve; }));
+    mockedApi.searchTasks.mockResolvedValue([{ ...task, status: "actionable" }]);
+    mockedApi.updateTask.mockRejectedValue(new Error("Write rejected"));
+    renderWithProviders(<ReviewPage />);
+
+    const card = (await screen.findByText(task.title)).closest("article")!;
+    const someday = await within(card).findByRole("button", { name: "Irgendwann lassen" });
+    expect(someday).toBeDisabled();
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+
+    await act(async () => resolveProjects([project, staleProject]));
+    await waitFor(() => expect(someday).toBeEnabled());
+    await userEvent.click(someday);
+    expect(await within(card).findByRole("alert")).toHaveTextContent("Write rejected");
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(document.querySelector(".view-completion-notice")).not.toBeInTheDocument();
+  });
+
   it("offers a status-neutral project review without an automatic lifecycle change", async () => {
     mockedApi.getReviewItems.mockResolvedValue([{
       entityType: "project",
