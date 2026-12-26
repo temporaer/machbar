@@ -1,11 +1,15 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance } from "fastify";
 import type { Db } from "../db/client.js";
-import { createMcpAgentSchema } from "../schemas.js";
+import {
+  createMcpAgentSchema,
+  reregisterMcpAgentSchema,
+} from "../schemas.js";
 import {
   createMcpAgent,
   createPocketIdMcpAgent,
   listMcpAgents,
+  reregisterPocketIdMcpAgent,
   revokeMcpAgent,
 } from "../integrations/mcp.js";
 import { createMachbarMcpServer } from "../mcp/tools.js";
@@ -34,7 +38,7 @@ function memberId(request: {
 
 export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void {
   app.get(`${INTEGRATION_ROOT}/agents`, async (request) =>
-    listMcpAgents(db, memberId(request)),
+    listMcpAgents(db, memberId(request), env.oidc?.issuerUrl ?? null),
   );
 
   app.post(`${INTEGRATION_ROOT}/agents`, async (request, reply) => {
@@ -70,6 +74,37 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void 
       "/api/mcp",
     );
   });
+
+  app.post<{ Params: { id: string } }>(
+    `${INTEGRATION_ROOT}/agents/:id/reregister`,
+    async (request, reply) => {
+      const id = Number.parseInt(request.params.id, 10);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        throw AppError.badRequest(
+          "identifier_invalid",
+          "The MCP agent ID must be a positive integer.",
+        );
+      }
+      if (!env.oidc || !env.mcpOAuth) {
+        throw AppError.conflict(
+          "mcp_oauth_not_configured",
+          "Configure Pocket ID MCP OAuth before re-registering client credentials.",
+        );
+      }
+      const body = parseOrThrow(reregisterMcpAgentSchema, request.body);
+      reply.status(201);
+      return reregisterPocketIdMcpAgent(
+        db,
+        {
+          agentId: id,
+          memberId: memberId(request),
+          expectedIssuer: env.oidc.issuerUrl,
+          ...body,
+        },
+        "/api/mcp",
+      );
+    },
+  );
 
   app.delete<{ Params: { id: string } }>(
     `${INTEGRATION_ROOT}/agents/:id`,

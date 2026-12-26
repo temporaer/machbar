@@ -889,14 +889,22 @@ client subject (`client-<client_id>`), matching `client_id`, exact
 to an existing member and one fixed work/household scope; it never infers a
 human from the machine subject or accepts caller-supplied member IDs. Every
 request rechecks the active mapping, so local revocation applies to still-live
-JWTs. Issuer/client IDs are durably reserved even after revocation or member
-deletion; a replacement requires a different client. Tool discovery and calls
-enforce the intersection of token operation scopes and the mapping's local
-grants. The shared policy excludes goal, intervention, observation, assessment,
-and Goal Coach tools before both discovery and handler dispatch for all machine
-mappings; existing named agents and delegated agents retain their existing
-member-scoped access. Mutations are audited against the mapped member and
-client/agent without storing arguments.
+JWTs. Issuer/client IDs are durably reserved to their original member even
+after revocation or member deletion. `POST
+/api/integrations/mcp/agents/:id/reregister` is the explicit, transactional
+replacement path for a revoked mapping whose reservation still proves the
+requesting member is its owner. It creates a new mapping and retains the
+revoked row and its audit attribution; unknown or deleted owners cannot reclaim
+the client. The replacement persists an `iat` cutoff that includes the
+60-second JWT clock tolerance. Machine JWTs require a valid integer issuance
+claim no more than that tolerance into the future and must have `iat` strictly
+after the cutoff; otherwise they cannot inherit changed local grants. Tool
+discovery and calls enforce the intersection of token operation scopes and the
+mapping's local grants. The shared policy excludes goal, intervention,
+observation, assessment, and Goal Coach tools before both discovery and handler
+dispatch for all machine mappings; existing named agents and delegated agents
+retain their existing member-scoped access. Mutations are audited against the
+mapped member and client/agent without storing arguments.
 `apps/api/src/auth/routes.ts` is the common credential boundary, while
 `apps/api/src/auth/mcpRequestBoundary.ts` trusts forwarded addresses only from
 configured proxy peers and applies bounded source/source-agent request limits.

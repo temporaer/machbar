@@ -1,15 +1,17 @@
 import { useMemo, useState } from "react";
-import type { McpAgentToken, WorkItemScope } from "@machbar/shared";
+import type { McpAgent, McpAgentToken, WorkItemScope } from "@machbar/shared";
 import { Link } from "react-router-dom";
 import { ErrorState, LoadingState } from "../components/AsyncStates";
 import { PageHeader } from "../components/PageHeader";
 import { api } from "../lib/api";
 import { localizedErrorMessage } from "../lib/errorMessage";
 import { useAsync } from "../lib/useAsync";
+import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
 
 export function McpPage() {
   const strings = useStrings();
+  const { members } = useIdentity();
   const { data: agents, loading, error, reload } = useAsync(
     () => api.listMcpAgents(),
     [],
@@ -24,6 +26,18 @@ export function McpPage() {
   const [canRead, setCanRead] = useState(true);
   const [canWrite, setCanWrite] = useState(false);
   const [created, setCreated] = useState<McpAgentToken | null>(null);
+  const [reregisteringAgent, setReregisteringAgent] = useState<McpAgent | null>(
+    null,
+  );
+  const [preReregisterDraft, setPreReregisterDraft] = useState<{
+    name: string;
+    scope: WorkItemScope;
+    credentialType: "bearer" | "pocket_id";
+    issuerUrl: string;
+    clientId: string;
+    canRead: boolean;
+    canWrite: boolean;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const endpoint = useMemo(
@@ -61,6 +75,54 @@ export function McpPage() {
         <section className="card more-setting-card">
           <h2>{strings.mcpCreateAgent}</h2>
           <p className="text-muted">{strings.mcpCreateHint}</p>
+          {reregisteringAgent ? (
+            <div
+              className="stack"
+              role="status"
+              aria-label={strings.mcpReregister}
+            >
+              <p>{strings.mcpReregisterWarning}</p>
+              <p>
+                <strong>{strings.mcpMember}:</strong>{" "}
+                {members.find((member) => member.id === reregisteringAgent.memberId)
+                  ?.name ?? strings.mcpUnknownMember}
+              </p>
+              <p>
+                <strong>{strings.mcpScope}:</strong>{" "}
+                {scope === "work"
+                  ? strings.mcpScopeWork
+                  : strings.mcpScopeHousehold}
+              </p>
+              <p>
+                <strong>{strings.mcpPermissions}:</strong>{" "}
+                {[
+                  canRead ? strings.mcpReadPermission : "",
+                  canWrite ? strings.mcpWritePermission : "",
+                ].filter(Boolean).join(", ")}
+              </p>
+              <p className="text-muted">{strings.mcpFreshTokenRequired}</p>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => {
+                  if (preReregisterDraft) {
+                    setName(preReregisterDraft.name);
+                    setScope(preReregisterDraft.scope);
+                    setCredentialType(preReregisterDraft.credentialType);
+                    setIssuerUrl(preReregisterDraft.issuerUrl);
+                    setClientId(preReregisterDraft.clientId);
+                    setCanRead(preReregisterDraft.canRead);
+                    setCanWrite(preReregisterDraft.canWrite);
+                  }
+                  setReregisteringAgent(null);
+                  setPreReregisterDraft(null);
+                }}
+              >
+                {strings.mcpCancelReregister}
+              </button>
+            </div>
+          ) : null}
           <label className="field">
             <span>{strings.mcpAgentName}</span>
             <input
@@ -73,6 +135,7 @@ export function McpPage() {
             <span>{strings.mcpCredentialType}</span>
             <select
               value={credentialType}
+              disabled={reregisteringAgent !== null}
               onChange={(event) =>
                 setCredentialType(
                   event.target.value as "bearer" | "pocket_id",
@@ -92,6 +155,7 @@ export function McpPage() {
                   value={issuerUrl}
                   onChange={(event) => setIssuerUrl(event.target.value)}
                   autoComplete="url"
+                  readOnly={reregisteringAgent !== null}
                 />
               </label>
               <label className="field">
@@ -100,6 +164,7 @@ export function McpPage() {
                   value={clientId}
                   onChange={(event) => setClientId(event.target.value)}
                   autoComplete="off"
+                  readOnly={reregisteringAgent !== null}
                 />
               </label>
               <label className="field">
@@ -155,25 +220,35 @@ export function McpPage() {
             }
             onClick={() =>
               void run(async () => {
-                setCreated(
-                  await api.createMcpAgent(
-                    name,
-                    scope,
-                    credentialType === "pocket_id"
-                      ? {
-                          credentialType,
-                          issuerUrl: issuerUrl.trim(),
-                          clientId: clientId.trim(),
-                          canRead,
-                          canWrite,
-                        }
-                      : undefined,
-                  ),
-                );
+                const result = reregisteringAgent
+                  ? await api.reregisterMcpAgent(reregisteringAgent.id, {
+                      name,
+                      scope,
+                      canRead,
+                      canWrite,
+                    })
+                  : await api.createMcpAgent(
+                      name,
+                      scope,
+                      credentialType === "pocket_id"
+                        ? {
+                            credentialType,
+                            issuerUrl: issuerUrl.trim(),
+                            clientId: clientId.trim(),
+                            canRead,
+                            canWrite,
+                          }
+                        : undefined,
+                    );
+                setCreated(result);
+                setReregisteringAgent(null);
+                setPreReregisterDraft(null);
               })
             }
           >
-            {credentialType === "bearer"
+            {reregisteringAgent
+              ? strings.mcpReregisterSubmit
+              : credentialType === "bearer"
               ? strings.mcpCreate
               : strings.mcpCreateMapping}
           </button>
@@ -212,6 +287,10 @@ export function McpPage() {
                         ? strings.mcpScopeWork
                         : strings.mcpScopeHousehold}
                       {" · "}
+                      {strings.mcpMember}:{" "}
+                      {members.find((member) => member.id === agent.memberId)
+                        ?.name ?? strings.mcpUnknownMember}
+                      {" · "}
                       {agent.credentialType === "pocket_id"
                         ? strings.mcpPocketIdCredential
                         : strings.mcpBearerCredential}
@@ -235,6 +314,40 @@ export function McpPage() {
                     >
                       {strings.mcpRevoke}
                     </button>
+                  ) : null}
+                  {agent.canReregister ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setPreReregisterDraft({
+                          name,
+                          scope,
+                          credentialType,
+                          issuerUrl,
+                          clientId,
+                          canRead,
+                          canWrite,
+                        });
+                        setName(agent.name);
+                        setScope(agent.scope);
+                        setCredentialType("pocket_id");
+                        setIssuerUrl(agent.issuerUrl ?? "");
+                        setClientId(agent.clientId ?? "");
+                        setCanRead(agent.canRead);
+                        setCanWrite(agent.canWrite);
+                        setCreated(null);
+                        setActionError(null);
+                        setReregisteringAgent(agent);
+                      }}
+                    >
+                      {strings.mcpReregister}
+                    </button>
+                  ) : agent.credentialType === "pocket_id" && agent.revokedAt ? (
+                    <small className="text-muted">
+                      {strings.mcpReregisterUnavailable}
+                    </small>
                   ) : null}
                 </li>
               ))}

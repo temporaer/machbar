@@ -61,9 +61,8 @@ add another MCP endpoint.
    Enter the exact issuer and client ID, select the same fixed household/work
    scope, and choose local read/write grants. The signed-in member is the
    mapping owner; the API does not accept a caller-supplied member ID. An
-   issuer/client ID is permanently reserved on registration, including after
-   revocation or member deletion. Use a new dedicated client ID for a
-   replacement.
+   issuer/client ID is permanently reserved to that original member, including
+   after revocation or member deletion. Another member cannot claim it.
 7. Configure the Site to request the same API resource and only the operation
    scopes needed by its mapping. The granted token scopes are intersected with
    Machbar's local read/write grants. Write does not grant read. Discovery
@@ -143,6 +142,32 @@ continues to cover the machine-token contract without external services.
 Pocket ID API grants stop new token issuance when removed; an already issued
 JWT remains valid until `exp`. Revoking the Machbar mapping blocks that token
 immediately at the next MCP request.
+
+### Revoke and re-register
+
+Revocation immediately blocks every token for that active mapping, even if its
+Pocket ID JWT has not expired. It retains the revoked mapping and its audit
+attribution; it does not release the permanent issuer/client reservation.
+
+To change the scope or local read/write grants for a still-owned client, first
+revoke its active mapping. The **Re-register** action appears only for a
+revoked Pocket ID mapping whose reservation still proves that the signed-in
+member is its original owner and whose issuer is currently configured.
+Re-registration is a separate, explicit operation: it creates a new active
+mapping, preserves the old row and its audits, and never reactivates the old
+mapping. An owner that cannot be verified (including reservations whose old
+mapping was deleted before ownership could be recorded or conflicting
+historical owners) must use a new client ID. The same applies after the
+original member has been deleted.
+
+Re-registration stores a signed-token `iat` cutoff on the new mapping. Machine
+tokens must carry a valid, nonnegative integer `iat`; tokens issued in the
+future beyond the 60-second verification clock tolerance, or with an `iat` at
+or before the cutoff, are rejected. The cutoff includes that 60-second skew
+window, so wait until it has passed and request a fresh Pocket ID token before
+using the new grants. Missing, malformed, or unverifiable issuance times fail
+closed. Delegated user tokens and named agent credentials keep their existing
+authorization rules.
 
 The upstream contract references are Pocket ID's
 [federated client authentication guide](https://pocket-id.org/docs/guides/client-authentication),
