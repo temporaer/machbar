@@ -103,13 +103,47 @@ ACCESS_TOKEN=$(
 `FRESH_SIGNED_CLIENT_ASSERTION` is a short-lived JWT signed by the Site's
 private key, with the configured assertion issuer/subject, Pocket ID issuer
 URL as audience, `exp`, and a fresh `jti`. Do not paste a real token or key in
-documentation, support requests, shell history, or logs. The signed test
-fixture in `apps/api/tests/mcp-oauth.test.ts` exercises the v3.4 machine-token
-claim contract without production credentials; a real version-pinned Pocket ID
-v3.4 exchange has not yet been verified. Pocket ID API grants stop new
-token issuance when removed; an already issued JWT remains valid until `exp`.
-Revoking the Machbar mapping blocks that token immediately at the next MCP
-request.
+documentation, support requests, shell history, or logs.
+
+The v3.4.0 integration contract was exercised against the official
+`ghcr.io/pocket-id/pocket-id:v3.4.0` image
+(`sha256:a8ea109244b62dec1384f70715ba6a9b1a3a155f86c6bcf8792a08915f85611d`),
+using a disposable database, an ephemeral ES256 key, and a loopback-only HTTPS
+test endpoint. A confidential client granted
+`machbar:mcp:household:read` **As itself**, with a five-minute per-client
+access-token lifetime and a registered federated public JWK, exchanged a fresh
+signed assertion for the configured resource. The real token endpoint returned
+HTTP 200 and `expires_in: 299`; its signed claims had `exp - iat = 300`:
+
+```json
+{
+  "iss": "https://<isolated-pocket-id-test-host>",
+  "sub": "client-<test-client-id>",
+  "client_id": "<test-client-id>",
+  "aud": ["https://machbar.example/api/mcp"],
+  "scope": "machbar:mcp:household:read",
+  "scp": ["machbar:mcp:household:read"],
+  "iat": "<omitted>",
+  "exp": "<iat plus 300 seconds>",
+  "jti": "<unique value omitted>"
+}
+```
+
+That token was then validated by Machbar through its normal HTTPS discovery,
+JWKS, signature, audience, issuer, expiration, and member-mapping paths. MCP
+initialize and an authorized task detail read returned HTTP 200; direct task
+creation and goal-tool calls were denied. After revoking the local mapping,
+the same still-live JWT received HTTP 401 (`mcp_oauth_invalid_token`), and the
+fixture task remained unchanged. The loopback test used a disposable local
+certificate trusted only by the test process; it did not use production
+credentials or expose a route. This is isolated v3.4.0 integration evidence,
+not a registration or exchange against a deployed Site or the owner's Pocket
+ID instance. The signed test fixture in `apps/api/tests/mcp-oauth.test.ts`
+continues to cover the machine-token contract without external services.
+
+Pocket ID API grants stop new token issuance when removed; an already issued
+JWT remains valid until `exp`. Revoking the Machbar mapping blocks that token
+immediately at the next MCP request.
 
 The upstream contract references are Pocket ID's
 [federated client authentication guide](https://pocket-id.org/docs/guides/client-authentication),
