@@ -63,8 +63,7 @@ add another MCP endpoint.
    mapping owner; the API does not accept a caller-supplied member ID. An
    issuer/client ID is permanently reserved on registration, including after
    revocation or member deletion. Use a new dedicated client ID for a
-   replacement. When upgrading, an active mapping with an older duplicate
-   mapping is revoked; register a new client ID to restore access.
+   replacement.
 7. Configure the Site to request the same API resource and only the operation
    scopes needed by its mapping. The granted token scopes are intersected with
    Machbar's local read/write grants. Write does not grant read. Discovery
