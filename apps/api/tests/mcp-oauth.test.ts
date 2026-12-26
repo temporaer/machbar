@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import {
   exportJWK,
   generateKeyPair,
@@ -240,6 +240,162 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
   function oauthAuthorization(tokenValue: string): string {
     return ["Bearer", tokenValue].join(" ");
   }
+
+  it.each(["expiry", "unlinked"] as const)("rechecks OAuth %s after a delayed request body", async (change) => {
+    await createLinkedMember();
+    const now = Date.now();
+    const accessToken = await token({ expiration: Math.floor(now / 1000) + 30 });
+    const payload = JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "machbar_create_task", arguments: { title: "Must not exist" } },
+    });
+    let releaseHeaders!: () => void;
+    const headersAccepted = new Promise<void>((resolve) => { releaseHeaders = resolve; });
+    ctx.app.addHook("onRequest", async (incoming) => {
+      if (incoming.routeOptions.url === "/api/mcp") releaseHeaders();
+    });
+    const address = await ctx.app.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const response = await new Promise<{ status: number; challenge: string | undefined }>((resolve, reject) => {
+        const req = request(`${address}/api/mcp`, {
+          method: "POST",
+          headers: {
+            authorization: oauthAuthorization(accessToken),
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "content-length": Buffer.byteLength(payload),
+          },
+        }, (res) => {
+          res.resume();
+          res.on("end", () => resolve({
+            status: res.statusCode!,
+            challenge: res.headers["www-authenticate"],
+          }));
+        });
+        req.on("error", reject);
+        req.write(payload.slice(0, 1));
+        void headersAccepted.then(() => {
+          if (change === "expiry") {
+            vi.setSystemTime(now + 120_000);
+          } else {
+            ctx.handle.db.delete(schema.memberOidcIdentities).run();
+          }
+          req.end(payload.slice(1));
+        });
+      });
+      expect(response.status).toBe(change === "expiry" ? 401 : 403);
+      if (change === "expiry") expect(response.challenge).toContain('error="invalid_token"');
+      expect(ctx.handle.sqlite.prepare("SELECT count(*) AS count FROM work_items").get()).toEqual({ count: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["expiry", "mapping revocation"] as const)(
+    "authenticates machine credentials before parsing and rechecks %s before dispatch",
+    async (change) => {
+      const member = await createLinkedMember();
+      const mapping = createMachineMapping(
+        "delayed-machine",
+        member.id,
+        "household",
+        true,
+        true,
+      );
+      const now = Date.now();
+      const accessToken = await machineToken(
+        mapping.clientId!,
+        [MCP_OPERATION_SCOPES.household.read, MCP_OPERATION_SCOPES.household.write],
+        { expiration: Math.floor(now / 1000) + 30 },
+      );
+      let releaseHeaders: (() => void) | undefined;
+      ctx.app.addHook("onRequest", async (incoming) => {
+        if (incoming.headers["x-gated-test"] === "yes") releaseHeaders?.();
+      });
+      const address = await ctx.app.listen({ host: "127.0.0.1", port: 0 });
+      const post = (
+        body: string,
+        bearer: string,
+        options: { gate?: () => Promise<void>; afterGate?: () => void } = {},
+      ) =>
+        new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const req = request(`${address}/api/mcp`, {
+            method: "POST",
+            headers: {
+              authorization: oauthAuthorization(bearer),
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              "content-length": Buffer.byteLength(body),
+              ...(options.gate ? { "x-gated-test": "yes" } : {}),
+            },
+          }, (res) => {
+            let responseBody = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => { responseBody += chunk; });
+            res.on("end", () => resolve({ status: res.statusCode!, body: responseBody }));
+          });
+          req.on("error", reject);
+          if (!options.gate) {
+            req.end(body);
+            return;
+          }
+          req.write(body.slice(0, 1));
+          void options.gate().then(() => {
+            options.afterGate?.();
+            req.end(body.slice(1));
+          }, reject);
+        });
+
+      try {
+        const initializeBody = JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "machine-http", version: "1.0.0" },
+          },
+        });
+        const initialized = await post(initializeBody, accessToken);
+        expect(initialized.status).toBe(200);
+        expect(JSON.parse(initialized.body).result.serverInfo.name).toBe("machbar");
+
+        const invalid = await post("{", "not-a-machine-token");
+        expect(invalid.status).toBe(401);
+        expect(JSON.parse(invalid.body).error.code).toBe("mcp_oauth_invalid_token");
+
+        const headersAccepted = new Promise<void>((resolve) => { releaseHeaders = resolve; });
+        const mutationBody = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "machbar_create_task",
+            arguments: { title: "Must not exist" },
+          },
+        });
+        const delayed = await post(mutationBody, accessToken, {
+          gate: () => headersAccepted,
+          afterGate: () => {
+            if (change === "expiry") {
+              vi.setSystemTime(now + 120_000);
+            } else {
+              ctx.handle.db.update(schema.mcpAgents)
+                .set({ revokedAt: new Date().toISOString() })
+                .where(eq(schema.mcpAgents.id, mapping.id))
+                .run();
+            }
+          },
+        });
+        expect(delayed.status).toBe(401);
+        expect(JSON.parse(delayed.body).error.code).toBe("mcp_oauth_invalid_token");
+        expect(ctx.handle.sqlite.prepare("SELECT count(*) AS count FROM work_items").get()).toEqual({ count: 0 });
+        expect(ctx.handle.db.select().from(schema.mcpAgentAudit).all()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        await ctx.app.close();
+      }
+    },
+  );
 
   it("publishes protected-resource and compatibility metadata", async () => {
     const protectedMetadata = await ctx.app.inject({

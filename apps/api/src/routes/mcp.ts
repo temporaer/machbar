@@ -11,6 +11,9 @@ import {
 import { createMachbarMcpServer } from "../mcp/tools.js";
 import { parseOrThrow } from "../validation.js";
 import { AppError } from "../errors.js";
+import {
+  MCP_BODY_LIMIT_BYTES,
+} from "../auth/mcpRequestBoundary.js";
 import type { Env } from "../env.js";
 
 const INTEGRATION_ROOT = "/api/integrations/mcp";
@@ -87,6 +90,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void 
   app.route({
     method: ["GET", "POST", "DELETE"],
     url: "/api/mcp",
+    bodyLimit: MCP_BODY_LIMIT_BYTES,
     handler: async (request, reply) => {
       const authenticatedMember = request.authMember;
       if (!authenticatedMember || !request.mcpScope) {

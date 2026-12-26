@@ -898,8 +898,18 @@ mappings; existing named agents and delegated agents retain their existing
 member-scoped access. Mutations are audited against the mapped member and
 client/agent without storing arguments.
 `apps/api/src/auth/routes.ts` is the common credential boundary, while
-`apps/api/src/mcp/tools.ts` keeps tool policy independent of credential
-validation.
+`apps/api/src/auth/mcpRequestBoundary.ts` trusts forwarded addresses only from
+configured proxy peers and applies bounded source/source-agent request limits.
+The early `onRequest` hook authenticates before body parsing; the post-parse
+hook revalidates the credential, member, scope, client mapping and grants before
+dispatch without charging quotas again. The route has a 1 MiB body limit,
+request-local 30-second idle timeout, and 60-second total request deadline.
+Live rate-limit buckets are retained until expiry; new identities are rejected
+when the bounded table is full. `apps/api/src/mcp/tools.ts` keeps tool policy
+independent of credential validation.
+Automatic request logs omit query strings. Unexpected tool-handler errors are
+replaced with a generic tool error; expected client-facing domain errors retain
+their messages, and failed mutation audit records remain attributed.
 
 Protected-resource metadata is permanent resource-server behavior. The
 Machbar authorization-server metadata and `/api/mcp/oauth/authorize` route are

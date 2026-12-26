@@ -155,6 +155,7 @@ export type ApiErrorCode =
   | "mcp_oauth_member_unlinked"
   | "mcp_oauth_not_configured"
   | "mcp_oauth_provider_unavailable"
+  | "mcp_rate_limit_exceeded"
   | "oidc_callback_rejected"
   | "oidc_browser_mismatch"
   | "oidc_flow_expired"

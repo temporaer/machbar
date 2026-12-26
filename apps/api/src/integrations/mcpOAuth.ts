@@ -15,6 +15,7 @@ import type { McpAuthentication } from "./mcp.js";
 import { listMembers } from "../domain/members.js";
 
 const JWT_CLOCK_TOLERANCE_SECONDS = 60;
+const DISCOVERY_TIMEOUT_MS = 10_000;
 const ALLOWED_JWT_ALGORITHMS = [
   "RS256",
   "RS384",
@@ -86,7 +87,9 @@ async function discoverPocketId(issuerUrl: string): Promise<McpOAuthMetadata> {
     ".well-known/openid-configuration",
     `${issuerUrl.replace(/\/$/, "")}/`,
   );
-  const response = await fetch(discoveryUrl);
+  const response = await fetch(discoveryUrl, {
+    signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`Pocket ID discovery failed with HTTP ${response.status}.`);
   }

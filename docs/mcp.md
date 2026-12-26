@@ -152,6 +152,18 @@ v3.4 sources for
 [client-credentials claims](https://github.com/pocket-id/pocket-id/blob/v3.4.0/backend/internal/oidc/token_handler.go),
 and [machine subject](https://github.com/pocket-id/pocket-id/blob/v3.4.0/backend/internal/oidc/session.go).
 
+## ChatGPT Sites adapter
+
+Machbar provides the authenticated MCP endpoint and client-credentials flow,
+not a ChatGPT Sites adapter. A separate adapter must authenticate and authorize
+the Site owner before forwarding requests; a private installation or unshared
+URL is not access control. Use a dedicated member-bound Pocket ID client
+mapping as described above, and keep the adapter configuration and private
+assertion key in server-side secrets. Calendar or Gmail credentials belong to a
+separately approved ChatGPT integration; Machbar neither issues nor stores
+them. This documentation does not verify live Site forwarding, scheduled
+execution, or an outside-LAN deployment.
+
 ## Home Assistant with Pocket ID OAuth
 
 Machbar can accept a delegated Pocket ID access token for the existing
@@ -193,8 +205,10 @@ audience setting is supported.
 5. Ensure the Pocket ID user has signed into Machbar normally at least once so
    the issuer/subject identity is already linked to a Machbar member.
 
-Home Assistant must reach Machbar over the local network or VPN. The cloud
-conversation model does not need direct access. Home Assistant exchanges and
+Home Assistant remains private; only the MCP endpoint and its required OAuth
+discovery/authorization paths are exposed through the HTTPS ingress. See
+[Public MCP ingress](deployment.md#public-mcp-ingress) for the exact Caddy
+allowlist and the outside-LAN smoke checklist. Home Assistant exchanges and
 refreshes tokens directly with Pocket ID; Machbar only validates the resulting
 access token and never receives the Home Assistant client secret or refresh
 token.

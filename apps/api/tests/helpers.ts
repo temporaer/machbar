@@ -32,6 +32,7 @@ export function createTestContext(options?: {
   oidc?: OidcConfig;
   mcpOAuth?: McpOAuthConfig | null;
   mcpOAuthProvider?: McpOAuthProvider;
+  mcpTrustedProxyIps?: string[];
   oidcProvider?: OidcProvider;
   basePath?: string;
   changeNotifier?: ChangeNotifier;
@@ -40,6 +41,7 @@ export function createTestContext(options?: {
   paperless?: PaperlessConfig;
   paperlessClient?: PaperlessClient;
   dataDir?: string;
+  logger?: boolean;
 }): TestContext {
   const handle = options?.databasePath ? openDb(options.databasePath) : createTestDatabase();
   if (options?.databasePath) runMigrations(handle.db);
@@ -58,13 +60,14 @@ export function createTestContext(options?: {
     webDistDir: path.join(__dirname, "__no_web_dist__"),
     oidc: options?.oidc ?? null,
     mcpOAuth: options?.mcpOAuth ?? null,
+    mcpTrustedProxyIps: options?.mcpTrustedProxyIps ?? ["127.0.0.1", "::1"],
     push: options?.push ?? null,
     paperless: options?.paperless ?? null,
   };
   const app = buildApp({
     db: handle.db,
     env,
-    logger: false,
+    logger: options?.logger ?? false,
     oidcProvider: options?.oidcProvider,
     mcpOAuthProvider: options?.mcpOAuthProvider,
     changeNotifier: options?.changeNotifier,
