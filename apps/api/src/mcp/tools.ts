@@ -520,34 +520,35 @@ export function createMachbarMcpServer({
     ) {
       return server;
     }
-    if (readTool) {
-      return registerTool(toolName, config, handler);
-    }
-
     return registerTool(
       toolName,
       config,
       async (...callbackArgs: any[]) => {
-        const audit = readTool ? null : db
-          .insert(schema.mcpAgentAudit)
-          .values({
-            memberId,
-            agentId,
-            clientId,
-            credentialType,
-            scope: agentScope,
-            toolName,
-            succeeded: false,
-          })
-          .returning({ id: schema.mcpAgentAudit.id })
-          .get();
-        const response = await handler(...callbackArgs);
-        if (audit) db.update(schema.mcpAgentAudit)
-          .set({ succeeded: true })
-          .where(eq(schema.mcpAgentAudit.id, audit.id))
-          .run();
-        if (credentialType === "pocket_id" && !canRead) return result({ ok: true });
-        return response;
+        try {
+          const audit = readTool ? null : db
+            .insert(schema.mcpAgentAudit)
+            .values({
+              memberId,
+              agentId,
+              clientId,
+              credentialType,
+              scope: agentScope,
+              toolName,
+              succeeded: false,
+            })
+            .returning({ id: schema.mcpAgentAudit.id })
+            .get();
+          const response = await handler(...callbackArgs);
+          if (audit) db.update(schema.mcpAgentAudit)
+            .set({ succeeded: true })
+            .where(eq(schema.mcpAgentAudit.id, audit.id))
+            .run();
+          if (!readTool && credentialType === "pocket_id" && !canRead) return result({ ok: true });
+          return response;
+        } catch (error) {
+          if (error instanceof AppError && error.statusCode < 500) throw error;
+          throw new Error("An unexpected error occurred.");
+        }
       },
     );
   }) as typeof server.registerTool;

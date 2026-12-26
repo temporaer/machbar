@@ -41,6 +41,7 @@ export function createTestContext(options?: {
   paperless?: PaperlessConfig;
   paperlessClient?: PaperlessClient;
   dataDir?: string;
+  logger?: boolean;
 }): TestContext {
   const handle = options?.databasePath ? openDb(options.databasePath) : createTestDatabase();
   if (options?.databasePath) runMigrations(handle.db);
@@ -66,7 +67,7 @@ export function createTestContext(options?: {
   const app = buildApp({
     db: handle.db,
     env,
-    logger: false,
+    logger: options?.logger ?? false,
     oidcProvider: options?.oidcProvider,
     mcpOAuthProvider: options?.mcpOAuthProvider,
     changeNotifier: options?.changeNotifier,

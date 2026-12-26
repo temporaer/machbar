@@ -907,6 +907,9 @@ request-local 30-second idle timeout, and 60-second total request deadline.
 Live rate-limit buckets are retained until expiry; new identities are rejected
 when the bounded table is full. `apps/api/src/mcp/tools.ts` keeps tool policy
 independent of credential validation.
+Automatic request logs omit query strings. Unexpected tool-handler errors are
+replaced with a generic tool error; expected client-facing domain errors retain
+their messages, and failed mutation audit records remain attributed.
 
 Protected-resource metadata is permanent resource-server behavior. The
 Machbar authorization-server metadata and `/api/mcp/oauth/authorize` route are

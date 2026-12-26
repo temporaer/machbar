@@ -1,4 +1,4 @@
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import type { Db } from "./db/client.js";
 import type { Env } from "./env.js";
 import { AppError } from "./errors.js";
@@ -52,6 +52,18 @@ export function buildApp({
   const app = Fastify({
     logger: logger
       ? {
+          serializers: {
+            req: (request: FastifyRequest) => ({
+              method: request.method,
+              url: request.url.split("?", 1)[0],
+              version: typeof request.headers["accept-version"] === "string"
+                ? request.headers["accept-version"]
+                : undefined,
+              host: request.host,
+              remoteAddress: request.ip,
+              remotePort: request.socket.remotePort,
+            }),
+          },
           redact: {
             paths: [
               "req.headers.authorization",
