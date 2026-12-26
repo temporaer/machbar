@@ -147,10 +147,15 @@ export type ApiErrorCode =
   | "reflection_briefing_query_invalid"
   | "reflection_work_scope_forbidden"
   | "member_oidc_managed"
+  | "mcp_agent_client_already_registered"
+  | "mcp_agent_permission_required"
   | "mcp_oauth_insufficient_scope"
   | "mcp_oauth_invalid_token"
+  | "mcp_oauth_invalid_issuer"
   | "mcp_oauth_member_unlinked"
+  | "mcp_oauth_not_configured"
   | "mcp_oauth_provider_unavailable"
+  | "mcp_rate_limit_exceeded"
   | "oidc_callback_rejected"
   | "oidc_browser_mismatch"
   | "oidc_flow_expired"
@@ -1021,6 +1026,11 @@ export interface McpAgent {
   memberId: number;
   privacyOwnerMemberId?: number | null;
   scope: WorkItemScope;
+  credentialType: "bearer" | "pocket_id";
+  issuerUrl: string | null;
+  clientId: string | null;
+  canRead: boolean;
+  canWrite: boolean;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
@@ -1028,7 +1038,7 @@ export interface McpAgent {
 
 export interface McpAgentToken {
   agent: McpAgent;
-  token: string;
+  token: string | null;
   endpoint: string;
 }
 

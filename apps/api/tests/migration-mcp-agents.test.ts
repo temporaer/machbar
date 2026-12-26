@@ -1,0 +1,78 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import { describe, expect, it } from "vitest";
+import { openDb } from "../src/db/client.js";
+import { runMigrations } from "../src/db/migrate.js";
+import { createPocketIdMcpAgent } from "../src/integrations/mcp.js";
+
+const drizzleDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
+
+describe("MCP agent migrations", () => {
+  it("upgrades the 0033 database without losing legacy agents and matches a fresh database", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "machbar-mcp-migration-"));
+    const oldMigrations = path.join(dir, "drizzle");
+    cpSync(drizzleDir, oldMigrations, { recursive: true });
+    const journalPath = path.join(oldMigrations, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as { entries: Array<{ idx: number }> };
+    journal.entries = journal.entries.filter(entry => entry.idx <= 33);
+    writeFileSync(journalPath, JSON.stringify(journal));
+    const legacy = openDb(path.join(dir, "legacy.sqlite"));
+    const fresh = openDb(":memory:");
+    try {
+      legacy.sqlite.pragma("foreign_keys = OFF");
+      migrate(legacy.db, { migrationsFolder: oldMigrations });
+      legacy.sqlite.pragma("foreign_keys = ON");
+      legacy.sqlite.exec(`
+        INSERT INTO members (id, name, color) VALUES (7, 'Existing member', 'blue'), (8, 'Other member', 'red');
+        INSERT INTO mcp_agents (id, name, member_id, scope, token_hash, created_at, last_used_at, revoked_at)
+        VALUES
+          (11, 'Active', 7, 'work', 'active-hash', '2026-01-01', '2026-01-02', NULL),
+          (12, 'Revoked', 7, 'household', 'revoked-hash', '2026-02-01', '2026-02-02', '2026-02-03');
+      `);
+      runMigrations(legacy.db);
+      runMigrations(fresh.db);
+
+      expect(legacy.sqlite.prepare(`SELECT id, name, member_id, scope, token_hash, created_at, last_used_at,
+        revoked_at, credential_type, issuer_url, client_id, can_read, can_write FROM mcp_agents ORDER BY id`).all()).toEqual([
+        { id: 11, name: "Active", member_id: 7, scope: "work", token_hash: "active-hash",
+          created_at: "2026-01-01", last_used_at: "2026-01-02", revoked_at: null,
+          credential_type: "bearer", issuer_url: null, client_id: null, can_read: 1, can_write: 1 },
+        { id: 12, name: "Revoked", member_id: 7, scope: "household", token_hash: "revoked-hash",
+          created_at: "2026-02-01", last_used_at: "2026-02-02", revoked_at: "2026-02-03",
+          credential_type: "bearer", issuer_url: null, client_id: null, can_read: 1, can_write: 1 },
+      ]);
+      const schema = (sqlite: typeof legacy.sqlite) => sqlite.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE tbl_name IN ('mcp_agents', 'mcp_agent_audit', 'mcp_client_reservations') ORDER BY type, name",
+      ).all();
+      expect(schema(legacy.sqlite)).toEqual(schema(fresh.sqlite));
+      expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
+      expect(fresh.sqlite.pragma("foreign_key_check")).toEqual([]);
+
+      const input = {
+        name: "Machine", memberId: 7, scope: "work" as const,
+        issuerUrl: "https://id.example.test", expectedIssuer: "https://id.example.test",
+        clientId: "dedicated-client", canRead: true, canWrite: false,
+      };
+      createPocketIdMcpAgent(legacy.db, input, "/api/mcp");
+      expect(() => legacy.sqlite.prepare(`INSERT INTO mcp_agents
+        (name, member_id, scope, credential_type, issuer_url, client_id)
+        VALUES ('Duplicate', 8, 'work', 'pocket_id', ?, ?)`).run(input.issuerUrl, input.clientId)).toThrow();
+      legacy.sqlite.exec("UPDATE mcp_agents SET revoked_at = '2026-03-01' WHERE credential_type = 'pocket_id'");
+      expect(() => createPocketIdMcpAgent(legacy.db, input, "/api/mcp")).toThrow();
+      expect(() => createPocketIdMcpAgent(legacy.db, { ...input, memberId: 8 }, "/api/mcp")).toThrow();
+      legacy.sqlite.exec("DELETE FROM members WHERE id = 7");
+      expect(() => createPocketIdMcpAgent(legacy.db, { ...input, memberId: 8 }, "/api/mcp")).toThrow();
+      expect(legacy.sqlite.prepare("SELECT issuer_url, client_id FROM mcp_client_reservations").all())
+        .toEqual([{ issuer_url: input.issuerUrl, client_id: input.clientId }]);
+      expect(() => createPocketIdMcpAgent(legacy.db, { ...input, memberId: 8, clientId: "fresh-client" }, "/api/mcp")).not.toThrow();
+      expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      legacy.close();
+      fresh.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

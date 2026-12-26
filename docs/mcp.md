@@ -23,50 +23,175 @@ existing API process; no second service is required.
 The scope is part of the credential and cannot be changed per tool call.
 Create a separate named agent when another scope is needed.
 
+## Pocket ID client-credentials clients
+
+Use this flow for a private Site or other confidential machine client that
+needs access as one existing Machbar member. It uses the same `/api/mcp`
+resource and named-agent management surface; it does not create a member or
+add another MCP endpoint.
+
+1. Enable `MCP_OAUTH_ENABLED=true` with the complete existing OIDC
+   configuration. The resource/audience remains exactly
+   `${OIDC_PUBLIC_URL}/api/mcp`, even when the Site reaches Machbar at a
+   different public hostname.
+2. In Pocket ID, create the **Machbar MCP** API with that exact resource. Add
+   these custom permissions:
+   - `machbar:mcp:household:read`
+   - `machbar:mcp:household:write`
+   - `machbar:mcp:work:read`
+   - `machbar:mcp:work:write`
+3. Create one **Confidential** Pocket ID client for each Site/member/fixed
+   scope combination, enable the `client_credentials` grant, and set its
+   access-token lifetime to five minutes. Pocket ID v3.4 supports a
+   per-client access-token lifetime; verify the issued `exp` after changing
+   the setting.
+4. Grant the client only its required Machbar MCP permissions **As itself**.
+   Do not rely on permissions delegated by a human user or add identity scopes
+   such as `openid`.
+5. On the client's **Credentials** tab, add a federated client credential.
+   Configure an exact assertion issuer and subject, enable replay protection,
+   and register the client's public JWK (including its `kid`). Keep the
+   corresponding private key in the Site's secret store; never put it in
+   Machbar, source control, or logs. Configure the assertion's `aud` to the
+   Pocket ID issuer URL. Give each client its own key and rotate by registering
+   the replacement public key before switching the Site, then removing the
+   old key.
+6. In Machbar's **More → Administration → Copilot / MCP** page, create a
+   **Pocket ID client** mapping while signed in as the member it represents.
+   Enter the exact issuer and client ID, select the same fixed household/work
+   scope, and choose local read/write grants. The signed-in member is the
+   mapping owner; the API does not accept a caller-supplied member ID. An
+   issuer/client ID is permanently reserved on registration, including after
+   revocation or member deletion. Use a new dedicated client ID for a
+   replacement.
+7. Configure the Site to request the same API resource and only the operation
+   scopes needed by its mapping. The granted token scopes are intersected with
+   Machbar's local read/write grants. Write does not grant read. Discovery
+   omits unauthorized tools, and direct JSON-RPC calls enforce the same policy.
+   Goal, intervention, observation, assessment and Goal Coach tools are never
+   available to client-credentials mappings. Existing named agents and delegated
+   OAuth agents retain their goal access. Write-only machine commands return
+   an acknowledgement rather than read data.
+
+Pocket ID v3.4's client-credentials access token has `sub` equal to
+`client-<client_id>`, plus the separate `client_id`, exact API `aud`, `exp`,
+and granted scopes in `scope` and `scp`. Machbar checks the issuer, signature,
+expiry, claim shape, subject/client pairing, exact audience, operation scopes,
+and active local mapping on every request. It never uses the machine subject
+to look up or infer a person. Tokens with user subjects continue through the
+existing delegated flow instead of matching a machine mapping.
+
+Use this placeholder-only exchange to validate a registered test client; the
+assertion must be newly signed for each request when replay protection is on:
+
+```bash
+MCP_RESOURCE="${OIDC_PUBLIC_URL}/api/mcp"
+ACCESS_TOKEN=$(
+  curl --fail --silent --show-error \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "client_id=${POCKET_ID_CLIENT_ID}" \
+    --data-urlencode 'client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer' \
+    --data-urlencode "client_assertion=${FRESH_SIGNED_CLIENT_ASSERTION}" \
+    --data-urlencode "resource=${MCP_RESOURCE}" \
+    --data-urlencode 'scope=machbar:mcp:household:read' \
+    "${OIDC_ISSUER_URL}/api/oidc/token" |
+    jq -r '.access_token'
+)
+```
+
+`FRESH_SIGNED_CLIENT_ASSERTION` is a short-lived ES256 JWT signed by the Site's
+private key, with the configured assertion issuer/subject, Pocket ID issuer
+URL as audience, `exp`, and a fresh `jti`. Do not paste a real token or key in
+documentation, support requests, shell history, or logs.
+
+The v3.4.0 integration contract was exercised against the official
+`ghcr.io/pocket-id/pocket-id:v3.4.0` image
+(`sha256:a8ea109244b62dec1384f70715ba6a9b1a3a155f86c6bcf8792a08915f85611d`),
+using a disposable database, an ephemeral ES256 key, and a loopback-only HTTPS
+test endpoint. A confidential client granted
+`machbar:mcp:household:read` **As itself**, with a five-minute per-client
+access-token lifetime and a registered federated public JWK, exchanged a fresh
+signed assertion for the configured resource. The real token endpoint returned
+HTTP 200 and `expires_in: 299`; its signed claims had `exp - iat = 300`:
+
+```json
+{
+  "iss": "https://<isolated-pocket-id-test-host>",
+  "sub": "client-<test-client-id>",
+  "client_id": "<test-client-id>",
+  "aud": ["https://machbar.example/api/mcp"],
+  "scope": "machbar:mcp:household:read",
+  "scp": ["machbar:mcp:household:read"],
+  "iat": "<omitted>",
+  "exp": "<iat plus 300 seconds>",
+  "jti": "<unique value omitted>"
+}
+```
+
+That token was then validated by Machbar through its normal HTTPS discovery,
+JWKS, signature, audience, issuer, expiration, and member-mapping paths. MCP
+initialize and an authorized task detail read returned HTTP 200; direct task
+creation and goal-tool calls were denied. After revoking the local mapping,
+the same still-live JWT received HTTP 401 (`mcp_oauth_invalid_token`), and the
+fixture task remained unchanged. The loopback test used a disposable local
+certificate trusted only by the test process; it did not use production
+credentials or expose a route. This is isolated v3.4.0 integration evidence,
+not a registration or exchange against a deployed Site or the owner's Pocket
+ID instance. The signed test fixture in `apps/api/tests/mcp-oauth.test.ts`
+continues to cover the machine-token contract without external services.
+
+Pocket ID API grants stop new token issuance when removed; an already issued
+JWT remains valid until `exp`. Revoking the Machbar mapping blocks that token
+immediately at the next MCP request.
+
+The upstream contract references are Pocket ID's
+[federated client authentication guide](https://pocket-id.org/docs/guides/client-authentication),
+[API guide](https://pocket-id.org/docs/guides/apis), and the version-pinned
+v3.4 sources for
+[assertion verification](https://github.com/pocket-id/pocket-id/blob/v3.4.0/backend/internal/oidc/federated_client_auth.go),
+[client-credentials claims](https://github.com/pocket-id/pocket-id/blob/v3.4.0/backend/internal/oidc/token_handler.go),
+and [machine subject](https://github.com/pocket-id/pocket-id/blob/v3.4.0/backend/internal/oidc/session.go).
+
 ## ChatGPT Sites adapter
 
-**Planned, not yet available:** The Sites integration requires member-bound
-machine OAuth authorization ([#387](https://github.com/temporaer/machbar/issues/387))
-and public-route hardening ([#388](https://github.com/temporaer/machbar/issues/388)).
-Do not expose Machbar for this integration until both are implemented and
-verified. The current OAuth integration below supports delegated household
-access, not the Sites machine-client flow.
+Machbar provides the authenticated MCP endpoint and client-credentials flow,
+not a ChatGPT Sites adapter. A separate adapter must authenticate and authorize
+the Site owner before forwarding requests; a private installation or unshared
+URL is not access control. It forwards initialization, discovery and tool calls
+while preserving schemas, annotations, structured results and errors; it uses
+the existing endpoint, not a second issuer or task model.
 
-The adapter must forward MCP initialization, discovery and tool calls to the
-Machbar endpoint and preserve upstream schemas, annotations, structured results
-and errors. It must authenticate callers and authorize only the owner before
-forwarding any request; a private installation or unshared URL alone is not
-access control. No additional proxy or token issuer is needed.
+Use this order before enabling live forwarding:
 
-The intended setup uses one owner-only Sites adapter and one dedicated Pocket ID
-confidential OAuth client per user and household or work scope. Register the
-client's public JWK in Pocket ID (supported from v2.15); keep its private signing
-key, client settings and fixed upstream URL in server-side Sites secrets, never
-in source control, frontend code, chat or logs. The adapter signs a short-lived
-client assertion and exchanges it directly with Pocket ID using
-`client_credentials` for a short-lived access token. Cache the token only until
-shortly before expiry and renew it; do not use a permanent Machbar agent token
-for Sites.
+1. Configure a dedicated confidential client, registered federated public JWK
+   and member mapping as described above. Grant only the chosen scope's read
+   permission **As itself** and locally; verify Pocket ID issuance independently
+   using the exchange above and a fresh, replay-protected ES256 assertion.
+   Check the five-minute lifetime and exact resource. Do not configure write
+   access until it is deliberately needed and separately verified.
+2. Deploy the merged Machbar version privately and verify the mapping with a
+   read-only token. Keep the upstream URL, OAuth client settings, assertion
+   private key and access tokens in server-side secrets, never source control,
+   browser code, chat or logs. Cache tokens only until shortly before expiry.
+3. Configure and verify TLS, exact allowed paths, trusted proxy normalization
+   and fail-closed paths using the
+   [public ingress and external smoke checklist](deployment.md#public-mcp-ingress).
+   Complete its outside-LAN checks before enabling live Site forwarding.
+4. Verify owner-only authorization on the adapter before forwarding. If any
+   check fails, keep forwarding disabled.
 
-Configure the Pocket ID API resource as `${OIDC_PUBLIC_URL}/api/mcp`, even if
-the public MCP transport uses a different hostname. Once #387 is implemented,
-register the verified issuer and client ID against an existing Machbar member
-and a fixed scope using the named agent model. Start with read-only permissions;
-enable write access deliberately only after it is supported and verified.
-Both Pocket ID's granted permissions and Machbar's local agent policy must
-authorize each operation. Follow #387 for the final permission names and setup.
-Revoke the local mapping if the adapter is retired or compromised; this must
-block already-issued tokens immediately. Also revoke the Pocket ID client to
-stop new issuance and rotate the signing key as appropriate.
+For rollback, disable Site forwarding and revoke the mapping in **More →
+Administration → Copilot / MCP**; the next request rejects even a still-live
+token. Remove the Pocket ID grant or disable its client to stop new issuance,
+and rotate the private key if exposed. A revoked issuer/client identity cannot
+be reused; provision a new dedicated client for recovery.
 
-A Sites ping plugin has been verified in ChatGPT Plus; dot, scheduled execution
-and live Machbar forwarding remain to be verified.
-
-Machbar does not issue or store Google Calendar or Gmail credentials. A
-combined briefing must obtain calendar data through the separately approved
-ChatGPT/dot integration and combine it with live Machbar MCP results. If Machbar
-is unavailable or stale, the briefing must report that rather than silently
-substituting cached task data.
+Calendar or Gmail credentials belong to a separately approved ChatGPT/dot
+integration; Machbar neither issues nor stores them. Report unavailable or
+stale Machbar data rather than silently using cached task data. A standalone
+Sites ping plugin was verified in regular ChatGPT Plus, and the isolated Pocket
+ID exchange above was verified separately. Live Site authentication and
+forwarding, dot, scheduling and outside-LAN smoke remain unverified.
 
 ## Home Assistant with Pocket ID OAuth
 
@@ -109,14 +234,18 @@ audience setting is supported.
 5. Ensure the Pocket ID user has signed into Machbar normally at least once so
    the issuer/subject identity is already linked to a Machbar member.
 
-Home Assistant must reach Machbar over the local network or VPN. The cloud
-conversation model does not need direct access. Home Assistant exchanges and
+Home Assistant remains private; only the MCP endpoint and its required OAuth
+discovery/authorization paths are exposed through the HTTPS ingress. See
+[Public MCP ingress](deployment.md#public-mcp-ingress) for the exact Caddy
+allowlist and the outside-LAN smoke checklist. Home Assistant exchanges and
 refreshes tokens directly with Pocket ID; Machbar only validates the resulting
 access token and never receives the Home Assistant client secret or refresh
 token.
 
-OAuth access is household-only. Existing named agent tokens remain the
-preferred option for scripts, developer CLIs, and work-scoped access.
+Delegated OAuth remains household-only with its existing
+`machbar:mcp:household` permission. Existing credentials remain
+available for scripts and developer CLIs; use a Pocket ID client mapping for
+member-bound machine access with explicit operation permissions.
 
 ## Tools
 
@@ -156,6 +285,10 @@ its fixed scope. Treat it like a password and send it only over HTTPS.
 The token is shown once. Losing it requires creating a replacement. Revoke an
 agent from the same settings page; revocation takes effect on its next request.
 Each client should have its own named token so it can be revoked independently.
+Revoking a Pocket ID mapping also blocks any previously issued, unexpired
+client-credentials token at Machbar. Removing Pocket ID's **As itself** grant
+prevents future tokens but does not invalidate an already issued signed JWT
+before its expiry.
 
 ## Local pull-request reconciler
 
