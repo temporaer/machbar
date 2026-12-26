@@ -1375,6 +1375,18 @@ When the person ends the reflection, provide a concise human-readable summary an
   mcpCreateMapping: "Register Pocket ID client",
   mcpMappingCreated:
     "Client mapping saved. Pocket ID access tokens must carry the selected scope and use this issuer and client ID. No credential was stored or shown.",
+  mcpReregister: "Re-register",
+  mcpReregisterSubmit: "Save replacement mapping",
+  mcpReregisterWarning:
+    "This creates a new active mapping and keeps the revoked history. Revocation remains effective for every token already issued.",
+  mcpFreshTokenRequired:
+    "Use a fresh Pocket ID token issued after the reset cutoff. Wait for the 60-second clock-skew window before requesting it.",
+  mcpCancelReregister: "Cancel re-registration",
+  mcpReregisterUnavailable:
+    "This mapping cannot be safely reset. Provision a new Pocket ID client.",
+  mcpMember: "Member",
+  mcpUnknownMember: "Unknown member",
+  mcpPermissions: "Read/write permissions",
   mcpTokenOnce: "Copy this token now. It will not be shown again.",
   mcpEndpoint: "MCP endpoint",
   mcpToken: "Access token",
@@ -1831,9 +1843,11 @@ When the person ends the reflection, provide a concise human-readable summary an
     mcp_agent_permission_required:
       "Select at least one MCP operation permission.",
     mcp_agent_client_already_registered:
-      "This Pocket ID client was already registered. Use a new client ID.",
+      "This Pocket ID client is already reserved. If it has a revoked mapping owned by this member, use Re-register below; otherwise provision a new client ID.",
     mcp_oauth_member_unlinked:
       "The Pocket ID account is not linked to an existing Machbar person.",
+    mcp_agent_reregistration_not_allowed:
+      "This mapping cannot be safely re-registered. Provision a new Pocket ID client.",
     mcp_oauth_provider_unavailable:
       "The MCP OAuth identity provider is temporarily unavailable.",
     mcp_rate_limit_exceeded:
