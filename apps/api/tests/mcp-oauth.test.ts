@@ -1043,6 +1043,14 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       },
     });
     expect(replacement.id).not.toBe(original.id);
+    expect((await ctx.app.inject({
+      method: "GET",
+      url: "/api/integrations/mcp/agents",
+      headers,
+    })).json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: original.id, canReregister: false }),
+      expect.objectContaining({ id: replacement.id, canReregister: false }),
+    ]));
     const storedReplacement = ctx.handle.db
       .select()
       .from(schema.mcpAgents)

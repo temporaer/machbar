@@ -52,13 +52,27 @@ export function listMcpAgents(
             ))
             .get()
         : undefined;
+      const ownerVerified =
+        row.credentialType === "pocket_id" &&
+        row.revokedAt !== null &&
+        row.issuerUrl === expectedIssuer &&
+        reservation?.ownerMemberId === memberId;
+      const activeMapping =
+        ownerVerified && row.issuerUrl && row.clientId
+          ? db
+              .select({ id: schema.mcpAgents.id })
+              .from(schema.mcpAgents)
+              .where(and(
+                eq(schema.mcpAgents.credentialType, "pocket_id"),
+                eq(schema.mcpAgents.issuerUrl, row.issuerUrl),
+                eq(schema.mcpAgents.clientId, row.clientId),
+                isNull(schema.mcpAgents.revokedAt),
+              ))
+              .get()
+          : undefined;
       return {
         ...publicAgent(row),
-        canReregister:
-          row.credentialType === "pocket_id" &&
-          row.revokedAt !== null &&
-          row.issuerUrl === expectedIssuer &&
-          reservation?.ownerMemberId === memberId,
+        canReregister: ownerVerified && !activeMapping,
       };
     });
 }
