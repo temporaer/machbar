@@ -712,6 +712,10 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       "machbar_conclude_intervention", "machbar_delete_intervention",
       "machbar_suggest_intervention", "machbar_assess_intervention",
     ];
+    const householdContextAllowed = scope === "household" && canRead;
+    if (!householdContextAllowed) {
+      excluded.push("machbar_get_household_ai_context");
+    }
     const member = await createLinkedMember();
     const goal = ctx.handle.db.insert(schema.goals).values({
       title: "Existing goal", ownerMemberId: member.id, area: "work",
@@ -759,6 +763,19 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     for (const name of excluded) expect(discovered).not.toContain(name);
     if (canRead) expect(discovered).toContain("machbar_get_task");
     if (canWrite) expect(discovered).toContain("machbar_create_task");
+    if (householdContextAllowed) {
+      expect(discovered).toContain("machbar_get_household_ai_context");
+      const context = await mcpRequest(auth, 20, "tools/call", {
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      });
+      expect(context.json().result.isError).not.toBe(true);
+      expect(context.json().result.structuredContent.result).toEqual({
+        householdDescription: null,
+        longTermDirection: null,
+        suggestionGuidance: null,
+      });
+    }
     for (const [index, name] of [...excluded, "machbar_unknown_tool"].entries()) {
       const response = await mcpRequest(auth, index + 2, "tools/call", {
         name, arguments: { goalId: goal.id, interventionId: intervention.id, title: "Should not exist", expectedRevision: 1 },
@@ -1629,6 +1646,16 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       "initialize",
     );
     expect(afterRevocation.statusCode).toBe(401);
+    const revokedContextRead = await mcpRequest(
+      oauthAuthorization(valid),
+      4,
+      "tools/call",
+      {
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      },
+    );
+    expect(revokedContextRead.statusCode).toBe(401);
   });
 
   it("rejects insufficient scope, wrong audience, and unlinked subjects", async () => {
