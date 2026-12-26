@@ -255,7 +255,7 @@ With Compose, obtain the generated container name with `docker compose ps`.
 | `OIDC_CLIENT_SECRET` | unset | Pocket ID client secret |
 | `OIDC_PUBLIC_URL` | unset | Exact public HTTPS origin |
 | `OIDC_SESSION_TTL_DAYS` | `30` | Local session lifetime, 1–365 days |
-| `MCP_OAUTH_ENABLED` | `false` | Enable delegated Pocket ID OAuth access for `/api/mcp`; requires complete OIDC configuration |
+| `MCP_OAUTH_ENABLED` | `false` | Enable delegated and client-credentials Pocket ID access for `/api/mcp`; requires complete OIDC configuration |
 | `MCP_TRUSTED_PROXY_IPS` | `127.0.0.1,::1` | Exact proxy peer IPs permitted to supply the client address in `X-Forwarded-For` for MCP rate limiting |
 | `VAPID_PUBLIC_KEY` | unset | Public VAPID key exposed to browsers when Web Push is enabled |
 | `VAPID_PRIVATE_KEY` | unset | Private VAPID signing key; keep it only in deployment secrets or the uncommitted `.env` |
@@ -454,9 +454,9 @@ making this endpoint internet-facing.
 ### External smoke checklist
 
 Run these checks from a host outside the LAN (for example, a device on mobile
-data) after the OAuth authorization/scope work in
-[issue #387](https://github.com/temporaer/machbar/issues/387) is deployed and
-Pocket ID is up to date. Use disposable credentials and do not paste tokens
+data) after deploying the MCP boundary and client-credentials support documented
+in [MCP setup](mcp.md#pocket-id-client-credentials-clients), and configuring a
+supported Pocket ID version. Use disposable credentials and do not paste tokens
 into shell history or logs.
 
 1. Confirm TLS is valid and the MCP protected-resource and authorization-server
@@ -476,9 +476,9 @@ into shell history or logs.
    Repeat with a deliberately invalid token, an OAuth token expired by more
    than the configured 60-second clock-skew allowance, and a revoked agent
    token; each must be rejected.
-3. Use the read-only credential from #387 for an MCP read, then attempt a
-   write; the read must work and the write must be denied without changing
-   stored data.
+3. Use a read-only Pocket ID client-credentials mapping for an MCP read, then
+   attempt a write; the read must work and the write must be denied without
+   changing stored data.
 4. Confirm a valid authorized client can initialize, list tools, and make an
    allowed request. Renew its token and repeat successfully with the new token.
    The previous token may remain valid until expiry: verify it is denied after

@@ -2,7 +2,10 @@ import { buildInterventionEvidence } from "../domain/interventionEvidence.js";
 import { manualAssessmentSchema } from "../schemas.js";
 import { observationHistory, setObservationPlan, recordObservation } from "../domain/interventionObservations.js";
 import { interventionTaskPlanSchema, observationPlanSchema } from "../schemas.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  McpServer,
+} from "@modelcontextprotocol/sdk/server/mcp.js";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type {
   Agenda,
@@ -24,6 +27,7 @@ import {
   goalAreas,
 } from "@machbar/shared";
 import type { Db } from "../db/client.js";
+import * as schema from "../db/schema.js";
 import { buildAgenda } from "../domain/agenda.js";
 import {
   Graph,
@@ -93,7 +97,55 @@ export interface MachbarMcpContext {
   db: Db;
   memberId: number;
   scope: WorkItemScope;
+  agentId?: number | null;
+  clientId?: string | null;
+  credentialType?: "bearer" | "pocket_id" | "delegated";
+  canRead?: boolean;
+  canWrite?: boolean;
 }
+
+const toolPolicies = {
+  machbar_today: "read",
+  machbar_list_members: "read",
+  machbar_review: "read",
+  machbar_waiting: "read",
+  machbar_search: "read",
+  machbar_get_task: "read",
+  machbar_get_project: "read",
+  machbar_list_projects: "read",
+  machbar_create_project: "write",
+  machbar_update_project: "write",
+  machbar_list_contexts: "read",
+  machbar_set_waiting: "write",
+  machbar_append_note: "write",
+  machbar_create_task: "write",
+  machbar_create_reference: "write",
+  machbar_make_action: "write",
+  machbar_complete_task: "write",
+  machbar_cancel_task: "write",
+  machbar_update_task: "write",
+  machbar_manage_reminder: "write",
+  machbar_move_task: "write",
+  machbar_resolve_waiting: "write",
+  machbar_project_lifecycle_command: "write",
+  machbar_intervention_evidence: "goal_read",
+  machbar_review_intervention: "goal_write",
+  machbar_intervention_observations: "goal_read",
+  machbar_set_observation_plan: "goal_write",
+  machbar_record_observation: "goal_write",
+  machbar_list_goals: "goal_read",
+  machbar_create_goal: "goal_write",
+  machbar_update_goal: "goal_write",
+  machbar_conclude_goal: "goal_write",
+  machbar_delete_goal: "goal_write",
+  machbar_start_intervention: "goal_write",
+  machbar_adjust_intervention: "goal_write",
+  machbar_back_intervention: "goal_write",
+  machbar_conclude_intervention: "goal_write",
+  machbar_delete_intervention: "goal_write",
+  machbar_suggest_intervention: "goal_write",
+  machbar_assess_intervention: "goal_write",
+} as const;
 
 const calendarDate = z
   .string()
@@ -443,11 +495,62 @@ export function createMachbarMcpServer({
   db,
   memberId,
   scope: agentScope,
+  agentId = null,
+  clientId = null,
+  credentialType = "bearer",
+  canRead = true,
+  canWrite = true,
 }: MachbarMcpContext): McpServer {
   const server = new McpServer({
     name: "machbar",
     version: "0.1.0",
   });
+  const registerTool = server.registerTool.bind(server);
+  server.registerTool = ((...args: any[]) => {
+    const [toolName, config, handler] = args;
+    const policy = toolPolicies[toolName as keyof typeof toolPolicies];
+    if (!policy) return server;
+
+    const goalTool = policy.startsWith("goal_");
+    const readTool = policy.endsWith("read") || policy === "read";
+    const operationAllowed = readTool ? canRead : canWrite;
+    if (
+      credentialType === "pocket_id" &&
+      (goalTool || !operationAllowed)
+    ) {
+      return server;
+    }
+    if (readTool) {
+      return registerTool(toolName, config, handler);
+    }
+
+    return registerTool(
+      toolName,
+      config,
+      async (...callbackArgs: any[]) => {
+        const audit = readTool ? null : db
+          .insert(schema.mcpAgentAudit)
+          .values({
+            memberId,
+            agentId,
+            clientId,
+            credentialType,
+            scope: agentScope,
+            toolName,
+            succeeded: false,
+          })
+          .returning({ id: schema.mcpAgentAudit.id })
+          .get();
+        const response = await handler(...callbackArgs);
+        if (audit) db.update(schema.mcpAgentAudit)
+          .set({ succeeded: true })
+          .where(eq(schema.mcpAgentAudit.id, audit.id))
+          .run();
+        if (credentialType === "pocket_id" && !canRead) return result({ ok: true });
+        return response;
+      },
+    );
+  }) as typeof server.registerTool;
   const mutationContext = { actorMemberId: memberId };
   const agendaScope = agentScope === "work" ? "work" : "all";
 

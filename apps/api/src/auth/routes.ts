@@ -206,6 +206,10 @@ export function registerAuthentication(
   app.decorateRequest("homeAssistantIntegrationId", null);
   app.decorateRequest("mcpAgentId", null);
   app.decorateRequest("mcpScope", null);
+  app.decorateRequest("mcpClientId", null);
+  app.decorateRequest("mcpCredentialType", null);
+  app.decorateRequest("mcpCanRead", false);
+  app.decorateRequest("mcpCanWrite", false);
 
   const service =
     env.oidc === null
@@ -298,6 +302,10 @@ export function registerAuthentication(
 
     request.mcpAgentId = authenticated.agentId;
     request.mcpScope = authenticated.scope;
+    request.mcpClientId = authenticated.clientId;
+    request.mcpCredentialType = authenticated.credentialType;
+    request.mcpCanRead = authenticated.canRead;
+    request.mcpCanWrite = authenticated.canWrite;
     request.authMember = authenticated.member;
 
     const agentIdentity =
@@ -348,15 +356,25 @@ export function registerAuthentication(
         if (
           !request.authMember ||
           request.authMember.id !== authenticated.member.id ||
-          request.mcpAgentId !== authenticated.agentId
+          request.mcpAgentId !== authenticated.agentId ||
+          request.mcpScope !== authenticated.scope ||
+          request.mcpClientId !== authenticated.clientId ||
+          request.mcpCredentialType !== authenticated.credentialType ||
+          request.mcpCanRead !== authenticated.canRead ||
+          request.mcpCanWrite !== authenticated.canWrite
         ) {
           throw AppError.unauthorized(
             "integration_authentication_required",
-            "The MCP credential identity changed.",
+            "The MCP credential authorization changed.",
           );
         }
-        request.authMember = authenticated.member;
+        request.mcpAgentId = authenticated.agentId;
         request.mcpScope = authenticated.scope;
+        request.mcpClientId = authenticated.clientId;
+        request.mcpCredentialType = authenticated.credentialType;
+        request.mcpCanRead = authenticated.canRead;
+        request.mcpCanWrite = authenticated.canWrite;
+        request.authMember = authenticated.member;
       } catch (error) {
         setMcpChallenge(reply, env, error);
         throw error;

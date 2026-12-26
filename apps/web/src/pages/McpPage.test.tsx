@@ -49,9 +49,62 @@ describe("McpPage", () => {
     await screen.findByText("Noch keine MCP-Agents verbunden.");
     await userEvent.click(screen.getByRole("button", { name: "Token erstellen" }));
 
-    expect(createMcpAgent).toHaveBeenCalledWith("Copilot", "work");
+    expect(createMcpAgent).toHaveBeenCalledWith("Copilot", "work", undefined);
     expect(await screen.findByDisplayValue("mbmcp_secret")).toBeInTheDocument();
     expect(screen.getByDisplayValue("http://localhost:3000/api/mcp"))
       .toBeInTheDocument();
+  });
+
+  it("registers an explicitly scoped Pocket ID client without displaying a credential", async () => {
+    createMcpAgent.mockResolvedValueOnce({
+      agent: {
+        id: 2,
+        name: "Sites reader",
+        memberId: 1,
+        scope: "household",
+        credentialType: "pocket_id",
+        issuerUrl: "https://id.example",
+        clientId: "sites-reader",
+        canRead: true,
+        canWrite: false,
+        createdAt: "2026-09-15T08:00:00.000Z",
+        lastUsedAt: null,
+        revokedAt: null,
+      },
+      token: null,
+      endpoint: "/api/mcp",
+    });
+    renderWithProviders(<McpPage />);
+    await screen.findByText("Noch keine MCP-Agents verbunden.");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Anmeldetyp" }),
+      "pocket_id",
+    );
+    await userEvent.clear(screen.getByLabelText("Pocket-ID-Aussteller"));
+    await userEvent.type(
+      screen.getByLabelText("Pocket-ID-Aussteller"),
+      "https://id.example",
+    );
+    await userEvent.type(
+      screen.getByLabelText("Pocket-ID-Client-ID"),
+      "sites-reader",
+    );
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Fester Bereich" }),
+      "household",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Pocket-ID-Client registrieren" }),
+    );
+
+    expect(createMcpAgent).toHaveBeenCalledWith("Copilot", "household", {
+      credentialType: "pocket_id",
+      issuerUrl: "https://id.example",
+      clientId: "sites-reader",
+      canRead: true,
+      canWrite: false,
+    });
+    expect(await screen.findByText(/Client-Zuordnung gespeichert/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Zugriffstoken")).not.toBeInTheDocument();
   });
 });
