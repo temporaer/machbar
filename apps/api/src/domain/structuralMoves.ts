@@ -17,6 +17,7 @@ import {
 import { getProjectOrThrow } from "./storyCrud.js";
 import { assertParentAcceptsChildren, getTaskOrThrow } from "./taskCrud.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
+import { closePendingResponsibilityHandoffsForOwnerChanges } from "../repo/responsibilityHandoffRepo.js";
 import { Graph } from "./graph.js";
 import {
   MutationContext,
@@ -156,6 +157,8 @@ export function moveTask(
 
     const movingWithinSameGroup =
       newParentTaskId === task.parentTaskId && newProjectId === task.projectId;
+    const affectedTaskIds = movingWithinSameGroup ? [] : [taskId, ...repoGetDescendantIds(txDb, taskId)];
+    const ownersBefore = affectedTaskIds.length ? getEffectiveOwners(txDb) : null;
 
     assertPrivateHierarchy(task, newParentTaskId !== null ? getTaskOrThrow(txDb, newParentTaskId) : newProjectId !== null ? getProjectOrThrow(txDb, newProjectId) : null);
 
@@ -187,6 +190,11 @@ export function moveTask(
         txDb,
         sourceSiblings.map((t) => t.id),
         taskId,
+      );
+    }
+    if (ownersBefore) {
+      closePendingResponsibilityHandoffsForOwnerChanges(
+        txDb, affectedTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
       );
     }
 

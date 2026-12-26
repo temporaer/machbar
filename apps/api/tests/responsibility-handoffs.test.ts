@@ -10,6 +10,7 @@ import { updateTask } from "../src/domain/taskCrud.js";
 import { updateProject } from "../src/domain/storyCrud.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
 import { activateProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
+import { moveTask } from "../src/domain/structuralMoves.js";
 
 describe("responsibility handoffs", () => {
   let ctx: TestContext;
@@ -83,6 +84,21 @@ describe("responsibility handoffs", () => {
     const offer = offerResponsibility(ctx.handle.db, "task", child.id, recipient, child.revision, { actorMemberId: sender });
     updateTask(ctx.handle.db, parent.id, { ownerMemberId: recipient, ownerInheritanceMode: "explicit", expectedRevision: parent.revision }, { actorMemberId: sender, viewerMemberId: sender });
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.status).toBe("stale");
+  });
+
+  it("retires inherited offers when a subtree moves away and does not revive them when it returns", () => {
+    const alice = insertTestTask(ctx.handle.db, { title: "Alice", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const bob = insertTestTask(ctx.handle.db, { title: "Bob", ownerMemberId: recipient, ownerInheritanceMode: "explicit" });
+    const root = insertTestTask(ctx.handle.db, { title: "Moving", parentTaskId: alice.id, ownerInheritanceMode: "inherit" });
+    const child = insertTestTask(ctx.handle.db, { title: "Inherited", parentTaskId: root.id, ownerInheritanceMode: "inherit" });
+    const explicit = insertTestTask(ctx.handle.db, { title: "Explicit", parentTaskId: root.id, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const inheritedOffer = offerResponsibility(ctx.handle.db, "task", child.id, recipient, child.revision, { actorMemberId: sender });
+    const explicitOffer = offerResponsibility(ctx.handle.db, "task", explicit.id, recipient, explicit.revision, { actorMemberId: sender });
+    const moved = moveTask(ctx.handle.db, root.id, { parentTaskId: bob.id, expectedRevision: root.revision }, { actorMemberId: sender });
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, inheritedOffer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, explicitOffer.id)).get()?.status).toBe("pending");
+    moveTask(ctx.handle.db, root.id, { parentTaskId: alice.id, expectedRevision: moved.revision }, { actorMemberId: sender });
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, inheritedOffer.id)).get()?.status).toBe("stale");
   });
 
   it("counts inherited project-root tasks and their inherited descendants", () => {
