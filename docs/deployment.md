@@ -255,7 +255,8 @@ With Compose, obtain the generated container name with `docker compose ps`.
 | `OIDC_CLIENT_SECRET` | unset | Pocket ID client secret |
 | `OIDC_PUBLIC_URL` | unset | Exact public HTTPS origin |
 | `OIDC_SESSION_TTL_DAYS` | `30` | Local session lifetime, 1–365 days |
-| `MCP_OAUTH_ENABLED` | `false` | Enable delegated Pocket ID OAuth access for `/api/mcp`; requires complete OIDC configuration |
+| `MCP_OAUTH_ENABLED` | `false` | Enable delegated and client-credentials Pocket ID access for `/api/mcp`; requires complete OIDC configuration |
+| `MCP_TRUSTED_PROXY_IPS` | `127.0.0.1,::1` | Exact proxy peer IPs permitted to supply the client address in `X-Forwarded-For` for MCP rate limiting |
 | `VAPID_PUBLIC_KEY` | unset | Public VAPID key exposed to browsers when Web Push is enabled |
 | `VAPID_PRIVATE_KEY` | unset | Private VAPID signing key; keep it only in deployment secrets or the uncommitted `.env` |
 | `VAPID_SUBJECT` | unset | HTTPS URL or `mailto:` contact identifying the Push sender |
@@ -350,7 +351,11 @@ alerts, comments, or mentions.
 
 ## Reverse proxy
 
-### Caddy
+For a private LAN or VPN deployment, the existing full-application proxy can
+serve the UI and API. Restrict its listener and network access to that private
+network; do not make these examples public.
+
+### Internal Caddy
 
 ```caddy
 machbar.example.com {
@@ -358,7 +363,7 @@ machbar.example.com {
 }
 ```
 
-### nginx
+### Internal nginx
 
 ```nginx
 location / {
@@ -373,6 +378,118 @@ location / {
 
 Terminate HTTPS at the reverse proxy when the instance is exposed beyond a
 trusted local network.
+
+## Public MCP ingress
+
+### Caddy
+
+The internet-facing Caddy site forwards only the MCP endpoint and its
+OAuth-discovery/authorization paths. Caddy obtains and renews the site's TLS
+certificate automatically when public DNS points to this host and ports 80/443
+reach Caddy. Do not add a wildcard `/api/*` or `/` proxy to this site.
+Replace the example hostnames with the transport hostname and the exact
+`OIDC_PUBLIC_URL` hostname; use one hostname when they are the same. Both
+public sites have the same restricted boundary regardless of client address.
+If the UI uses the canonical hostname, serve it separately on an explicitly
+private listener with split-horizon DNS or a private proxy, not by adding a
+private-address exception to this public site.
+
+```caddy
+(machbar_backend) {
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Forwarded-For {remote_ip}
+        transport http {
+            dial_timeout 5s
+            response_header_timeout 35s
+            read_timeout 60s
+            write_timeout 60s
+        }
+    }
+}
+
+machbar.example.com mcp.example.net {
+    @mcp path /api/mcp /api/mcp/oauth/authorize /.well-known/oauth-protected-resource/api/mcp /.well-known/oauth-authorization-server
+
+    handle @mcp {
+        import machbar_backend
+    }
+
+    handle {
+        respond "Not Found" 404
+    }
+}
+```
+
+The public listener exposes only those MCP protocol paths. The MCP request body
+limit is 1 MiB, with a 30-second idle socket timeout. The API applies fixed
+one-minute limits of 120 requests per source address and 60 requests per
+source-address/authenticated-agent pair; invalid credentials count against the
+source limit. A complete MCP request is also capped at 60 seconds. These limits
+are per API process. Pocket ID discovery has a 10-second timeout. If running
+multiple API instances, enforce equivalent shared limits at the ingress or use
+a shared limiter.
+
+The application trusts `X-Forwarded-For` only when the immediate socket peer
+matches an IP in `MCP_TRUSTED_PROXY_IPS` (default: `127.0.0.1,::1`). Keep that
+list to exact, stable Caddy peer addresses; never trust arbitrary client
+forwarding headers. For a containerized proxy, configure the exact address
+observed by the Machbar container. Caddy must replace the incoming forwarded
+address as in the example above.
+
+The public hostnames expose only the exact MCP/OAuth paths and all other paths
+fail closed with 404, including for LAN clients and requests through private
+intermediaries. Use the private proxy above for the UI and private API. Keep
+Home Assistant itself, the database, and SSH private. Do not bind the Compose
+port to a public interface to make Caddy reach it; use localhost or a private
+container network. Home Assistant can use the public HTTPS MCP URL for its
+client connection or the existing private endpoint.
+
+The OAuth resource identifier remains exactly `${OIDC_PUBLIC_URL}/api/mcp`,
+even when the Caddy transport hostname differs. Do not change the Pocket ID
+resource/audience to the transport hostname. The configured `OIDC_PUBLIC_URL`
+must remain reachable for the protected-resource metadata, authorization
+metadata, and `/api/mcp/oauth/authorize` paths above. Update Pocket ID before
+making this endpoint internet-facing.
+
+### External smoke checklist
+
+Run these checks from a host outside the LAN (for example, a device on mobile
+data) after deploying the MCP boundary and client-credentials support documented
+in [MCP setup](mcp.md#pocket-id-client-credentials-clients), and configuring a
+supported Pocket ID version. Use disposable credentials and do not paste tokens
+into shell history or logs.
+
+1. Confirm TLS is valid and the MCP protected-resource and authorization-server
+   metadata paths return metadata with the unchanged canonical
+   `${OIDC_PUBLIC_URL}/api/mcp` resource.
+2. Send a valid MCP `initialize` request without `Authorization`; expect `401`
+   and a `WWW-Authenticate` challenge. For example:
+
+   ```bash
+   curl -i --max-time 45 \
+     -H 'Content-Type: application/json' \
+     -H 'Accept: application/json, text/event-stream' \
+     --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"boundary-smoke","version":"1.0.0"}}}' \
+     https://mcp.example.net/api/mcp
+   ```
+
+   Repeat with a deliberately invalid token, an OAuth token expired by more
+   than the configured 60-second clock-skew allowance, and a revoked agent
+   token; each must be rejected.
+3. Use a read-only Pocket ID client-credentials mapping for an MCP read, then
+   attempt a write; the read must work and the write must be denied without
+   changing stored data.
+4. Confirm a valid authorized client can initialize, list tools, and make an
+   allowed request. Renew its token and repeat successfully with the new token.
+   The previous token may remain valid until expiry: verify it is denied after
+   its expiry and clock-skew allowance, or after local mapping revocation.
+5. Request `/api/health`, `/api/members`,
+   `/api/integrations/mcp/agents`, `/api/auth/status`, and
+   `/api/mcp/extra`, and `/` on the dedicated public host from both LAN and WAN;
+   each must return `404` and must not expose application data or administration.
+6. Confirm the internal UI and existing Home Assistant operation still work
+   through their intended private path; verify no Home Assistant, database, or
+   SSH port was opened on the public firewall.
 
 ## Sub-path deployment
 

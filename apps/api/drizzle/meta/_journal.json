@@ -243,8 +243,15 @@
     {
       "idx": 34,
       "version": "6",
-      "when": 1798220000000,
-      "tag": "0034_responsibility_handoffs",
+      "when": 1798277075893,
+      "tag": "0034_mcp_pocket_id_clients",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1798304405587,
+      "tag": "0035_responsibility_handoffs",
       "breakpoints": true
     }
   ]

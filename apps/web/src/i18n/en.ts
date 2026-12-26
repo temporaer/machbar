@@ -1371,7 +1371,16 @@ When the person ends the reflection, provide a concise human-readable summary an
   mcpLinkHint: "Connect Copilot securely to Machbar",
   mcpCreateAgent: "Connect agent",
   mcpCreateHint:
-    "Create a revocable access token for an MCP client. The token is shown only once.",
+    "Connect an MCP client with a revocable Machbar credential or a Pocket ID client-credentials mapping.",
+  mcpCredentialType: "Credential type",
+  mcpBearerCredential: "Machbar credential",
+  mcpPocketIdCredential: "Pocket ID client",
+  mcpIssuer: "Pocket ID issuer",
+  mcpClientId: "Pocket ID client ID",
+  mcpReadPermission: "Read",
+  mcpWritePermission: "Write",
+  mcpPocketIdMappingHint:
+    "The issuer must match Machbar's configured Pocket ID issuer. Create a confidential client in Pocket ID, register a public JWK for federated client authentication, and grant this client As itself only the matching MCP operation scopes.",
   mcpAgentName: "Name",
   mcpScope: "Fixed scope",
   mcpScopeWork: "Work",
@@ -1381,6 +1390,9 @@ When the person ends the reflection, provide a concise human-readable summary an
   mcpScopeHouseholdHint:
     "The agent can only see and change tasks and projects in the Household scope.",
   mcpCreate: "Create token",
+  mcpCreateMapping: "Register Pocket ID client",
+  mcpMappingCreated:
+    "Client mapping saved. Pocket ID access tokens must carry the selected scope and use this issuer and client ID. No credential was stored or shown.",
   mcpTokenOnce: "Copy this token now. It will not be shown again.",
   mcpEndpoint: "MCP endpoint",
   mcpToken: "Access token",
@@ -1836,10 +1848,20 @@ When the person ends the reflection, provide a concise human-readable summary an
     mcp_oauth_insufficient_scope:
       "The MCP OAuth token does not grant household access.",
     mcp_oauth_invalid_token: "The MCP OAuth token is invalid.",
+    mcp_oauth_invalid_issuer:
+      "The MCP client issuer does not match Machbar's configured Pocket ID issuer.",
+    mcp_oauth_not_configured:
+      "Configure Pocket ID MCP OAuth before registering a client.",
+    mcp_agent_permission_required:
+      "Select at least one MCP operation permission.",
+    mcp_agent_client_already_registered:
+      "This Pocket ID client was already registered. Use a new client ID.",
     mcp_oauth_member_unlinked:
       "The Pocket ID account is not linked to an existing Machbar person.",
     mcp_oauth_provider_unavailable:
       "The MCP OAuth identity provider is temporarily unavailable.",
+    mcp_rate_limit_exceeded:
+      "Too many MCP requests. Please wait briefly and try again.",
     oidc_callback_rejected: "The sign-in was rejected.",
     oidc_browser_mismatch: "The sign-in was started in another browser.",
     oidc_flow_expired: "The sign-in expired. Please try again.",

@@ -982,10 +982,20 @@ export const api = {
     ),
   listMcpAgents: () =>
     request<McpAgent[]>("/integrations/mcp/agents"),
-  createMcpAgent: (name: string, scope: "household" | "work") =>
+  createMcpAgent: (
+    name: string,
+    scope: "household" | "work",
+    mapping?: {
+      credentialType: "pocket_id";
+      issuerUrl: string;
+      clientId: string;
+      canRead: boolean;
+      canWrite: boolean;
+    },
+  ) =>
     request<McpAgentToken>("/integrations/mcp/agents", {
       method: "POST",
-      body: JSON.stringify({ name, scope }),
+      body: JSON.stringify({ name, scope, ...mapping }),
     }),
   revokeMcpAgent: (id: number) =>
     request<void>(`/integrations/mcp/agents/${id}`, {

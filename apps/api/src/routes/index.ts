@@ -56,5 +56,5 @@ export function registerRoutes(
   registerGoalRoutes(app, db, homeAssistantRequestSignal);
   registerAiContextRoutes(app, db);
   registerMcpOAuthRoutes(app, env, mcpOAuthProvider);
-  registerMcpRoutes(app, db);
+  registerMcpRoutes(app, db, env);
 }
