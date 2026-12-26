@@ -313,47 +313,66 @@ describe("MCP integration", () => {
     ).toBe(401);
   });
 
-  it("does not advertise client reset when Pocket ID MCP OAuth is disabled", async () => {
-    await closeTestContext(ctx);
-    ctx = createTestContext({
-      oidc: {
+  it("advertises client reset only when Pocket ID MCP OAuth is enabled", async () => {
+    const listEligibleMapping = async (
+      mcpOAuth: {
+        resourceUrl: string;
+        requiredScope: string;
+      } | null,
+    ) => {
+      await closeTestContext(ctx);
+      ctx = createTestContext({
+        oidc: {
+          issuerUrl: "https://id.example",
+          clientId: "machbar",
+          clientSecret: "test-secret",
+          publicUrl: "https://machbar.example",
+          sessionTtlDays: 30,
+        },
+        mcpOAuth,
+      });
+      const member = ctx.handle.db.insert(schema.members)
+        .values({ name: "OAuth eligibility member", color: "" })
+        .returning()
+        .get();
+      ctx.handle.db.insert(schema.mcpClientReservations).values({
         issuerUrl: "https://id.example",
-        clientId: "machbar",
-        clientSecret: "test-secret",
-        publicUrl: "https://machbar.example",
-        sessionTtlDays: 30,
-      },
-      mcpOAuth: null,
-    });
-    const member = ctx.handle.db.insert(schema.members)
-      .values({ name: "OAuth-disabled member", color: "" })
-      .returning()
-      .get();
-    ctx.handle.db.insert(schema.mcpClientReservations).values({
-      issuerUrl: "https://id.example",
-      clientId: "oauth-disabled-client",
-      ownerMemberId: member.id,
-    }).run();
-    ctx.handle.db.insert(schema.mcpAgents).values({
-      name: "Revoked Pocket ID",
-      memberId: member.id,
-      scope: "work",
-      credentialType: "pocket_id",
-      issuerUrl: "https://id.example",
-      clientId: "oauth-disabled-client",
-      revokedAt: "2026-09-16T08:00:00.000Z",
-    }).run();
+        clientId: "oauth-eligibility-client",
+        ownerMemberId: member.id,
+        lastObservedAt: Math.floor(Date.now() / 1000) - 1,
+      }).run();
+      ctx.handle.db.insert(schema.mcpAgents).values({
+        name: "Revoked Pocket ID",
+        memberId: member.id,
+        scope: "work",
+        credentialType: "pocket_id",
+        issuerUrl: "https://id.example",
+        clientId: "oauth-eligibility-client",
+        revokedAt: "2026-09-16T08:00:00.000Z",
+      }).run();
 
-    const listed = await ctx.app.inject({
-      method: "GET",
-      url: "/api/integrations/mcp/agents",
-      headers: {
-        cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, member.id, 30).token}`,
-        origin: "https://machbar.example",
-      },
+      const listed = await ctx.app.inject({
+        method: "GET",
+        url: "/api/integrations/mcp/agents",
+        headers: {
+          cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, member.id, 30).token}`,
+          origin: "https://machbar.example",
+        },
+      });
+      expect(listed.statusCode).toBe(200);
+      return listed.json();
+    };
+
+    const oauthEnabled = await listEligibleMapping({
+      resourceUrl: "https://machbar.example/api/mcp",
+      requiredScope: "machbar:mcp:household",
     });
-    expect(listed.statusCode).toBe(200);
-    expect(listed.json()).toEqual([
+    expect(oauthEnabled).toEqual([
+      expect.objectContaining({ canReregister: true }),
+    ]);
+
+    const oauthDisabled = await listEligibleMapping(null);
+    expect(oauthDisabled).toEqual([
       expect.objectContaining({ canReregister: false }),
     ]);
     const body = { token: "unissued" };
