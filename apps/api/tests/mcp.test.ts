@@ -224,6 +224,24 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it("keeps every supported tool available to legacy agents", async () => {
+    const member = await createMember();
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const tools = await client.listTools();
+      expect(tools.tools).toHaveLength(40);
+      expect(tools.tools.map(({ name }) => name)).toContain(
+        "machbar_project_lifecycle_command",
+      );
+      expect(tools.tools.map(({ name }) => name)).toContain(
+        "machbar_assess_intervention",
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("creates a scoped token, stores only its hash, and revokes it", async () => {
     const member = await createMember();
     const created = await ctx.app.inject({

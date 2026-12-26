@@ -6,6 +6,10 @@ declare module "fastify" {
     homeAssistantIntegrationId: number | null;
     mcpAgentId: number | null;
     mcpScope: WorkItemScope | null;
+    mcpClientId: string | null;
+    mcpCredentialType: "bearer" | "pocket_id" | "delegated" | null;
+    mcpCanRead: boolean;
+    mcpCanWrite: boolean;
     activityActor: ActivityActor | null;
   }
 }

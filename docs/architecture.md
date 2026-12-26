@@ -879,15 +879,27 @@ shown once and then sent as an `Authorization: Bearer` header. Every credential
 is permanently bound to its creator and to either the `household` or `work`
 scope. Tool handlers enforce that boundary before reads and mutations.
 
-When `MCP_OAUTH_ENABLED=true`, the same endpoint also accepts delegated Pocket
-ID API access tokens. Machbar validates the JWT signature through the
-discovered JWKS, configured issuer, exact `/api/mcp` audience, expiry, and
-fixed `machbar:mcp:household` scope, then maps the immutable `(issuer, sub)`
-pair to an already-linked member. OAuth is household-only and never provisions
-or updates a member; work access remains limited to explicit agent
-credentials. `apps/api/src/auth/routes.ts` is the common credential boundary,
-while `apps/api/src/mcp/tools.ts` remains independent of the credential
-mechanism.
+When `MCP_OAUTH_ENABLED=true`, the same endpoint accepts both delegated Pocket
+ID API access tokens and client-credentials tokens. Delegated tokens retain
+the fixed `machbar:mcp:household` scope and map the immutable `(issuer, sub)`
+pair to an already-linked member. A machine token must have Pocket ID v3.4's
+client subject (`client-<client_id>`), matching `client_id`, exact
+`${OIDC_PUBLIC_URL}/api/mcp` audience, a valid signature/expiry, and matching
+`scope`/`scp` operation grants. Machbar maps the configured issuer/client ID
+to an existing member and one fixed work/household scope; it never infers a
+human from the machine subject or accepts caller-supplied member IDs. Every
+request rechecks the active mapping, so local revocation applies to still-live
+JWTs. Issuer/client IDs are durably reserved even after revocation or member
+deletion; a replacement requires a different client. Tool discovery and calls
+enforce the intersection of token operation scopes and the mapping's local
+grants. The shared policy excludes goal, intervention, observation, assessment,
+and Goal Coach tools before both discovery and handler dispatch for all machine
+mappings; existing named agents and delegated agents retain their existing
+member-scoped access. Mutations are audited against the mapped member and
+client/agent without storing arguments.
+`apps/api/src/auth/routes.ts` is the common credential boundary, while
+`apps/api/src/mcp/tools.ts` keeps tool policy independent of credential
+validation.
 
 Protected-resource metadata is permanent resource-server behavior. The
 Machbar authorization-server metadata and `/api/mcp/oauth/authorize` route are

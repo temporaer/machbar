@@ -16,6 +16,16 @@ export interface Env {
 }
 
 export const MCP_HOUSEHOLD_SCOPE = "machbar:mcp:household" as const;
+export const MCP_OPERATION_SCOPES = {
+  household: {
+    read: "machbar:mcp:household:read",
+    write: "machbar:mcp:household:write",
+  },
+  work: {
+    read: "machbar:mcp:work:read",
+    write: "machbar:mcp:work:write",
+  },
+} as const;
 
 export interface McpOAuthConfig {
   resourceUrl: string;

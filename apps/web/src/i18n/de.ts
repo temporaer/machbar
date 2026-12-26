@@ -1298,7 +1298,16 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   mcpLinkHint: "Copilot sicher mit Machbar verbinden",
   mcpCreateAgent: "Agent verbinden",
   mcpCreateHint:
-    "Erstelle ein widerrufbares Zugriffstoken für einen MCP-Client. Das Token wird nur einmal angezeigt.",
+    "Verbinde einen MCP-Client mit einem widerrufbaren Bearer-Token oder einer Pocket-ID-Client-Credentials-Zuordnung.",
+  mcpCredentialType: "Anmeldetyp",
+  mcpBearerCredential: "Machbar-Bearer-Token",
+  mcpPocketIdCredential: "Pocket-ID-Client",
+  mcpIssuer: "Pocket-ID-Aussteller",
+  mcpClientId: "Pocket-ID-Client-ID",
+  mcpReadPermission: "Lesen",
+  mcpWritePermission: "Schreiben",
+  mcpPocketIdMappingHint:
+    "Der Aussteller muss mit dem in Machbar konfigurierten Pocket-ID-Aussteller übereinstimmen. Erstelle dort einen vertraulichen Client, registriere einen öffentlichen JWK für die föderierte Client-Authentifizierung und gewähre dem Client unter „As itself“ nur die passenden MCP-Berechtigungen.",
   mcpAgentName: "Name",
   mcpScope: "Fester Bereich",
   mcpScopeWork: "Arbeit",
@@ -1308,6 +1317,9 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   mcpScopeHouseholdHint:
     "Der Agent kann ausschließlich Aufgaben und Projekte im Bereich Haushalt sehen und ändern.",
   mcpCreate: "Token erstellen",
+  mcpCreateMapping: "Pocket-ID-Client registrieren",
+  mcpMappingCreated:
+    "Client-Zuordnung gespeichert. Pocket-ID-Zugriffstoken müssen den ausgewählten Berechtigungsumfang sowie diesen Aussteller und diese Client-ID enthalten. Es wurde kein Zugangsschlüssel gespeichert oder angezeigt.",
   mcpTokenOnce: "Kopiere dieses Token jetzt. Es wird nicht erneut angezeigt.",
   mcpEndpoint: "MCP-Endpunkt",
   mcpToken: "Zugriffstoken",
@@ -1760,6 +1772,14 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
     mcp_oauth_insufficient_scope:
       "Das MCP-OAuth-Token gewährt keinen Haushaltszugriff.",
     mcp_oauth_invalid_token: "Das MCP-OAuth-Token ist ungültig.",
+    mcp_oauth_invalid_issuer:
+      "Der MCP-Client-Aussteller stimmt nicht mit dem konfigurierten Pocket-ID-Aussteller überein.",
+    mcp_oauth_not_configured:
+      "Konfiguriere Pocket-ID-MCP-OAuth, bevor du einen Client registrierst.",
+    mcp_agent_permission_required:
+      "Wähle mindestens eine MCP-Berechtigung aus.",
+    mcp_agent_client_already_registered:
+      "Dieser Pocket-ID-Client wurde bereits registriert. Verwende eine neue Client-ID.",
     mcp_oauth_member_unlinked:
       "Das Pocket-ID-Konto ist keiner vorhandenen Machbar-Person zugeordnet.",
     mcp_oauth_provider_unavailable:

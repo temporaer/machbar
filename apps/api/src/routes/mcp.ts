@@ -4,12 +4,14 @@ import type { Db } from "../db/client.js";
 import { createMcpAgentSchema } from "../schemas.js";
 import {
   createMcpAgent,
+  createPocketIdMcpAgent,
   listMcpAgents,
   revokeMcpAgent,
 } from "../integrations/mcp.js";
 import { createMachbarMcpServer } from "../mcp/tools.js";
 import { parseOrThrow } from "../validation.js";
 import { AppError } from "../errors.js";
+import type { Env } from "../env.js";
 
 const INTEGRATION_ROOT = "/api/integrations/mcp";
 
@@ -27,7 +29,7 @@ function memberId(request: {
   return id;
 }
 
-export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
+export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void {
   app.get(`${INTEGRATION_ROOT}/agents`, async (request) =>
     listMcpAgents(db, memberId(request)),
   );
@@ -35,6 +37,28 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
   app.post(`${INTEGRATION_ROOT}/agents`, async (request, reply) => {
     const body = parseOrThrow(createMcpAgentSchema, request.body);
     reply.status(201);
+    if (body.credentialType === "pocket_id") {
+      if (!env.oidc || !env.mcpOAuth) {
+        throw AppError.conflict(
+          "mcp_oauth_not_configured",
+          "Configure delegated Pocket ID OAuth before registering client credentials.",
+        );
+      }
+      return createPocketIdMcpAgent(
+        db,
+        {
+          name: body.name,
+          memberId: memberId(request),
+          scope: body.scope,
+          issuerUrl: body.issuerUrl!,
+          expectedIssuer: env.oidc.issuerUrl,
+          clientId: body.clientId!,
+          canRead: body.canRead!,
+          canWrite: body.canWrite!,
+        },
+        "/api/mcp",
+      );
+    }
     return createMcpAgent(
       db,
       body.name,
@@ -75,6 +99,11 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
         db,
         memberId: authenticatedMember.id,
         scope: request.mcpScope,
+        agentId: request.mcpAgentId,
+        clientId: request.mcpClientId,
+        credentialType: request.mcpCredentialType!,
+        canRead: request.mcpCanRead,
+        canWrite: request.mcpCanWrite,
       });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,

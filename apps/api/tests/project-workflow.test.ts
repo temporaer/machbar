@@ -49,6 +49,7 @@ describe("project workflow (HTTP routes)", () => {
   });
 
   afterEach(async () => {
+    if (vi.getMockedSystemTime()) vi.useRealTimers();
     await closeTestContext(ctx);
   });
 
@@ -533,6 +534,7 @@ describe("project workflow (HTTP routes)", () => {
   });
 
   it("explicitly activates a dated project without resolving its healthy external wait", async () => {
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
     const member = await createMemberRoute("Kim");
     const project = await createProjectRoute({ title: "Versicherung", ownerMemberId: member.id });
     const task = (await ctx.app.inject({
@@ -558,6 +560,76 @@ describe("project workflow (HTTP routes)", () => {
     expect(activation.json().status).toBe("active");
     expect((await ctx.app.inject({ method: "GET", url: `/api/tasks/${task.id}` })).json())
       .toMatchObject({ status: "actionable", externalWait: expect.objectContaining({ waitingFor: "Versicherung" }) });
+  });
+
+  it("rejects activation when the only external wait has expired", async () => {
+    vi.setSystemTime(new Date("2026-12-11T00:00:00.000Z"));
+    const member = await createMemberRoute("Kim");
+    const project = await createProjectRoute({ title: "Versicherung", ownerMemberId: member.id });
+    const task = (await ctx.app.inject({
+      method: "POST",
+      url: "/api/tasks",
+      payload: {
+        projectId: project.id,
+        title: "Rückmeldung abwarten",
+        status: "actionable",
+      },
+    })).json();
+    const waiting = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/tasks/${task.id}`,
+      payload: {
+        expectedRevision: task.revision,
+        externalWait: { waitingFor: "Versicherung" },
+        revisitAt: "2026-12-10T09:00:00.000Z",
+      },
+    });
+    expect(waiting.statusCode).toBe(200);
+    const currentProject = (await ctx.app.inject({
+      method: "GET",
+      url: `/api/projects/${project.id}`,
+    })).json();
+    const dated = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/projects/${project.id}`,
+      payload: {
+        expectedRevision: currentProject.revision,
+        dueDate: "2026-12-20",
+      },
+    });
+    expect(dated.statusCode).toBe(200);
+
+    const activation = await ctx.app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/activate`,
+      payload: {
+        expectedRevision: dated.json().revision,
+        ownerMemberId: member.id,
+      },
+    });
+    expect(activation.statusCode).toBe(409);
+    expect(activation.json().error).toMatchObject({
+      code: "project_activation_not_ready",
+      details: {
+        hasViableProgressPath: false,
+        hasHealthyFutureWaiting: false,
+      },
+    });
+    expect((await ctx.app.inject({
+      method: "GET",
+      url: `/api/projects/${project.id}`,
+    })).json()).toMatchObject({ status: "backlog" });
+    expect((await ctx.app.inject({
+      method: "GET",
+      url: `/api/tasks/${task.id}`,
+    })).json()).toMatchObject({
+      status: "actionable",
+      externalWait: expect.objectContaining({ waitingFor: "Versicherung" }),
+    });
+  });
+
+  it("restores the real clock after activation date scenarios", () => {
+    expect(vi.getMockedSystemTime()).toBeNull();
   });
 
   it("creates nested stories and exposes child stories plus breadcrumbs", async () => {
@@ -1352,7 +1424,6 @@ describe("project progress projections on GET", () => {
       },
     },
   ])("$label ordinary leaf revisit has consistent project progress", async ({ revisitAt, expected }) => {
-    const originalNow = Date.now();
     vi.setSystemTime(new Date("2026-11-08T22:39:00.000Z"));
     try {
       const project = createActiveProject(`Revisit ${revisitAt}`);
@@ -1368,8 +1439,12 @@ describe("project progress projections on GET", () => {
         ...(expected.deferredNextAction ? { deferredNextAction: { id: task.id } } : {}),
       });
     } finally {
-      vi.setSystemTime(originalNow);
+      vi.useRealTimers();
     }
+  });
+
+  it("restores the real clock after ordinary leaf revisit scenarios", () => {
+    expect(vi.getMockedSystemTime()).toBeNull();
   });
 
   it.each(["captured", "someday", "nested-someday", "embedded-captured"] as const)(

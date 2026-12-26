@@ -16,6 +16,13 @@ export function McpPage() {
   );
   const [name, setName] = useState("Copilot");
   const [scope, setScope] = useState<WorkItemScope>("work");
+  const [credentialType, setCredentialType] = useState<"bearer" | "pocket_id">(
+    "bearer",
+  );
+  const [issuerUrl, setIssuerUrl] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [canRead, setCanRead] = useState(true);
+  const [canWrite, setCanWrite] = useState(false);
   const [created, setCreated] = useState<McpAgentToken | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -63,6 +70,62 @@ export function McpPage() {
             />
           </label>
           <label className="field">
+            <span>{strings.mcpCredentialType}</span>
+            <select
+              value={credentialType}
+              onChange={(event) =>
+                setCredentialType(
+                  event.target.value as "bearer" | "pocket_id",
+                )
+              }
+            >
+              <option value="bearer">{strings.mcpBearerCredential}</option>
+              <option value="pocket_id">{strings.mcpPocketIdCredential}</option>
+            </select>
+          </label>
+          {credentialType === "pocket_id" ? (
+            <>
+              <label className="field">
+                <span>{strings.mcpIssuer}</span>
+                <input
+                  type="url"
+                  value={issuerUrl}
+                  onChange={(event) => setIssuerUrl(event.target.value)}
+                  autoComplete="url"
+                />
+              </label>
+              <label className="field">
+                <span>{strings.mcpClientId}</span>
+                <input
+                  value={clientId}
+                  onChange={(event) => setClientId(event.target.value)}
+                  autoComplete="off"
+                />
+              </label>
+              <label className="field">
+                <span>
+                  <input
+                    type="checkbox"
+                    checked={canRead}
+                    onChange={(event) => setCanRead(event.target.checked)}
+                  />
+                  {" "}{strings.mcpReadPermission}
+                </span>
+              </label>
+              <label className="field">
+                <span>
+                  <input
+                    type="checkbox"
+                    checked={canWrite}
+                    onChange={(event) => setCanWrite(event.target.checked)}
+                  />
+                  {" "}{strings.mcpWritePermission}
+                </span>
+              </label>
+              <p className="text-muted">{strings.mcpPocketIdMappingHint}</p>
+            </>
+          ) : null}
+          <label className="field">
             <span>{strings.mcpScope}</span>
             <select
               value={scope}
@@ -82,17 +145,40 @@ export function McpPage() {
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy || name.trim() === ""}
+            disabled={
+              busy ||
+              name.trim() === "" ||
+              (credentialType === "pocket_id" &&
+                (!issuerUrl.trim() ||
+                  !clientId.trim() ||
+                  (!canRead && !canWrite)))
+            }
             onClick={() =>
               void run(async () => {
-                setCreated(await api.createMcpAgent(name, scope));
+                setCreated(
+                  await api.createMcpAgent(
+                    name,
+                    scope,
+                    credentialType === "pocket_id"
+                      ? {
+                          credentialType,
+                          issuerUrl: issuerUrl.trim(),
+                          clientId: clientId.trim(),
+                          canRead,
+                          canWrite,
+                        }
+                      : undefined,
+                  ),
+                );
               })
             }
           >
-            {strings.mcpCreate}
+            {credentialType === "bearer"
+              ? strings.mcpCreate
+              : strings.mcpCreateMapping}
           </button>
 
-          {created ? (
+          {created?.token ? (
             <div className="stack" role="status">
               <strong>{strings.mcpTokenOnce}</strong>
               <label className="field">
@@ -105,6 +191,11 @@ export function McpPage() {
               </label>
               <p className="text-muted">{strings.mcpConfigureHint}</p>
             </div>
+          ) : null}
+          {created?.agent.credentialType === "pocket_id" ? (
+            <p className="text-muted" role="status">
+              {strings.mcpMappingCreated}
+            </p>
           ) : null}
         </section>
 
@@ -120,6 +211,13 @@ export function McpPage() {
                       {agent.scope === "work"
                         ? strings.mcpScopeWork
                         : strings.mcpScopeHousehold}
+                      {" · "}
+                      {agent.credentialType === "pocket_id"
+                        ? strings.mcpPocketIdCredential
+                        : strings.mcpBearerCredential}
+                      {agent.credentialType === "pocket_id"
+                        ? ` · ${agent.canRead ? strings.mcpReadPermission : ""}${agent.canRead && agent.canWrite ? ", " : ""}${agent.canWrite ? strings.mcpWritePermission : ""}`
+                        : ""}
                       {agent.revokedAt ? ` · ${strings.mcpRevoked}` : ""}
                     </small>
                   </span>

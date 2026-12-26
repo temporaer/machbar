@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
+import { seedDatabase } from "../src/db/seed.js";
+import * as schema from "../src/db/schema.js";
 
 describe("seed data", () => {
   let ctx: TestContext;
@@ -10,6 +12,45 @@ describe("seed data", () => {
 
   afterEach(async () => {
     await closeTestContext(ctx);
+  });
+
+  describe("seed dates at household midnight", () => {
+    let ctx: TestContext;
+
+    afterEach(async () => {
+      try {
+        await closeTestContext(ctx);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["Europe/Berlin", "2026-12-25T22:30:00Z", "2026-12-25", "2026-12-27"],
+      ["Europe/Berlin", "2026-12-25T23:30:00Z", "2026-12-26", "2026-12-28"],
+      ["America/New_York", "2026-12-26T00:30:00Z", "2026-12-25", "2026-12-27"],
+      ["Europe/Berlin", "2026-03-28T23:30:00Z", "2026-03-29", "2026-03-31"],
+    ])("seeds Today in %s at %s", async (timezone, instant, today, dueDate) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(instant));
+      ctx = createTestContext();
+      ctx.handle.db.insert(schema.householdSettings).values({ key: "timezone", value: timezone })
+        .onConflictDoUpdate({ target: schema.householdSettings.key, set: { value: timezone } }).run();
+      seedDatabase(ctx.handle.db);
+
+      const response = await ctx.app.inject({ method: "GET", url: "/api/agenda/today" });
+      expect(response.statusCode).toBe(200);
+      const agenda = response.json();
+      expect(agenda.planned).toContainEqual(expect.objectContaining({
+        title: "Kartons besorgen", scheduledDate: today, dueDate,
+      }));
+      expect(agenda.revisit).toContainEqual(expect.objectContaining({
+        title: "Leiter zurückbringen", blocked: true,
+      }));
+      const sections = ["planned", "overdue", "dueToday", "dueSoon", "shared", "revisit"] as const;
+      const ids = sections.flatMap((section) => agenda[section].map((task: { id: number }) => task.id));
+      expect(new Set(ids).size).toBe(ids.length);
+    });
   });
 
   it("seeds three members and the standard tag catalogue", async () => {
