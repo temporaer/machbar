@@ -69,11 +69,10 @@ add another MCP endpoint.
    scopes needed by its mapping. The granted token scopes are intersected with
    Machbar's local read/write grants. Write does not grant read. Discovery
    omits unauthorized tools, and direct JSON-RPC calls enforce the same policy.
-   Goal and intervention tools are member-scoped regardless of area and are
-   available only to work-scoped Pocket ID mappings. Machine clients cannot
-   create or clean up household tasks through intervention commands. Machine
-   evidence is restricted to work, historical evidence and task provenance
-   are omitted, and write-only commands return an acknowledgement.
+   Goal, intervention, observation, assessment and Goal Coach tools are never
+   available to client-credentials mappings. Existing named agents and delegated
+   OAuth agents retain their goal access. Write-only machine commands return
+   an acknowledgement rather than read data.
 
 Pocket ID v3.4's client-credentials access token has `sub` equal to
 `client-<client_id>`, plus the separate `client_id`, exact API `aud`, `exp`,
@@ -106,7 +105,8 @@ private key, with the configured assertion issuer/subject, Pocket ID issuer
 URL as audience, `exp`, and a fresh `jti`. Do not paste a real token or key in
 documentation, support requests, shell history, or logs. The signed test
 fixture in `apps/api/tests/mcp-oauth.test.ts` exercises the v3.4 machine-token
-claim contract without production credentials. Pocket ID API grants stop new
+claim contract without production credentials; a real version-pinned Pocket ID
+v3.4 exchange has not yet been verified. Pocket ID API grants stop new
 token issuance when removed; an already issued JWT remains valid until `exp`.
 Revoking the Machbar mapping blocks that token immediately at the next MCP
 request.

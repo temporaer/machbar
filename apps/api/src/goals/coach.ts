@@ -299,7 +299,6 @@ export function requestGoalSuggestion(
   ownerMemberId: number | null,
   signal?: HomeAssistantRequestSignal,
   rawOptions: { locale?: "de" | "en"; clarificationRequestId?: string; clarificationAnswer?: string } = {},
-  scope: "all" | "work" = "all",
 ): string {
   const options = parseOrThrow(requestGoalSuggestionSchema, rawOptions);
   const integration = readyIntegration(db);
@@ -343,7 +342,7 @@ export function requestGoalSuggestion(
       runningCount, running, recentReviews,
       today,
       defaultRevisitDate: addCalendarDays(today, DEFAULT_DURATION_DAYS),
-      aiContext: scope === "work" ? null : getHouseholdAiContext(db),
+      aiContext: getHouseholdAiContext(db),
       clarification,
       validationFeedback,
     }),
@@ -473,7 +472,6 @@ export function requestInterventionAssessment(
   ownerMemberId: number | null,
   signal?: HomeAssistantRequestSignal,
   rawReflection: { locale?: "de" | "en"; benefit?: "helped" | "not_helped" | "uncertain"; obstacle?: string } = {},
-  scope: "all" | "work" = "all",
 ): string {
   const reflection = parseOrThrow(requestAssessmentSchema, rawReflection);
   const integration = readyIntegration(db);
@@ -487,7 +485,7 @@ export function requestInterventionAssessment(
       { goalId: goal.id },
     );
   }
-  const evidence = buildInterventionEvidence(db, interventionId, { ownerMemberId: goal.ownerMemberId }, { scope });
+  const evidence = buildInterventionEvidence(db, interventionId, { ownerMemberId: goal.ownerMemberId });
   const digest = summarizeAssessDigest(evidence.activity);
   const candidateItemIds = assessCandidateItemIds(digest);
   const payload: StoredAssessPayload = {
@@ -506,7 +504,7 @@ export function requestInterventionAssessment(
         revisitDate: intervention.revisitDate,
       },
       digest, evidence, reflection,
-      aiContext: scope === "work" ? null : getHouseholdAiContext(db),
+      aiContext: getHouseholdAiContext(db),
       backingTaskId: intervention.backingTaskId,
     }),
     windowStart: evidence.window.startDate,

@@ -50,9 +50,6 @@ import { makeTaskAction } from "../domain/roleConversion.js";
 import { buildWaitingEntries } from "../domain/waiting.js";
 import { isIsoCalendarDate } from "../domain/calendarDate.js";
 import { householdToday } from "../domain/householdCalendar.js";
-import { workItemVisibleToViewer } from "../domain/workItemVisibility.js";
-import { getEffectiveOwners } from "../repo/effectiveRepo.js";
-import { getDescendantIds } from "../repo/treeRepo.js";
 import {
   adjustIntervention,
   assertGoalAccessible,
@@ -232,19 +229,6 @@ function result(value: unknown) {
     content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
     structuredContent: { result: value },
   };
-}
-
-function machineGoalProjection(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(machineGoalProjection);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [
-      key,
-      key === "evidence" || key === "backingTaskId" ? null
-        : key === "generatedTasks" || key === "countedItemIds" ? []
-          : machineGoalProjection(item),
-    ]),
-  );
 }
 
 function normalizeMcpTimestamp(
@@ -532,11 +516,11 @@ export function createMachbarMcpServer({
     const operationAllowed = readTool ? canRead : canWrite;
     if (
       credentialType === "pocket_id" &&
-      ((goalTool && agentScope !== "work") || !operationAllowed)
+      (goalTool || !operationAllowed)
     ) {
       return server;
     }
-    if (readTool && !(credentialType === "pocket_id" && goalTool)) {
+    if (readTool) {
       return registerTool(toolName, config, handler);
     }
 
@@ -563,9 +547,6 @@ export function createMachbarMcpServer({
           .where(eq(schema.mcpAgentAudit.id, audit.id))
           .run();
         if (credentialType === "pocket_id" && !canRead) return result({ ok: true });
-        if (credentialType === "pocket_id" && goalTool) {
-          return result(machineGoalProjection(response.structuredContent?.result));
-        }
         return response;
       },
     );
@@ -1483,17 +1464,13 @@ export function createMachbarMcpServer({
   server.registerTool("machbar_intervention_evidence", {
     description: "Read deterministic observation coverage, historical targets and task/activity evidence for your review checkpoint.",
     inputSchema: { interventionId: z.number().int().positive() },
-  }, async ({ interventionId }) => result(buildInterventionEvidence(db, interventionId, { ownerMemberId: memberId }, credentialType === "pocket_id" ? { scope: "work" } : {})));
+  }, async ({ interventionId }) => result(buildInterventionEvidence(db, interventionId, { ownerMemberId: memberId })));
   server.registerTool("machbar_review_intervention", {
     description: "Explicitly record your review and choose continue, adjust or stop. Requires a stable review key and current revision for checkpoint transitions. Never creates duplicate tasks.",
     inputSchema: { interventionId: z.number().int().positive(), ...manualAssessmentSchema.shape },
   }, async ({ interventionId, ...input }) => {
     assertInterventionAccessible(db, interventionId, { ownerMemberId: memberId });
-    return result(createManualAssessment(db, interventionId, input, credentialType === "pocket_id" ? {
-      evidenceScope: "work",
-      beforeDecision: input.decision === "stop" && input.backingCleanup !== "keep"
-        ? (tx) => assertMachineBackingScope(interventionId, false, tx) : undefined,
-    } : {}));
+    return result(createManualAssessment(db, interventionId, input));
   });
   server.registerTool("machbar_intervention_observations", {
     description: "Read your intervention's immutable observation plans and report history.",
@@ -1512,29 +1489,6 @@ export function createMachbarMcpServer({
   // Goals are always owner-scoped per-user; a credential sees only its own
   // member's goals, regardless of each goal's `area` (§3/§9).
   const goalAccess = { ownerMemberId: memberId };
-  const assertMachineBackingScope = (id: number, creating: boolean, source = db) => {
-    if (credentialType !== "pocket_id") return;
-    const intervention = source.select({
-      area: schema.goals.area,
-    }).from(schema.interventions)
-      .innerJoin(schema.goals, eq(schema.interventions.goalId, schema.goals.id))
-      .where(eq(schema.interventions.id, id)).get();
-    const generated = source.select({ taskId: schema.interventionTasks.taskId })
-      .from(schema.interventionTasks)
-      .where(eq(schema.interventionTasks.interventionId, id)).all();
-    const owners = getEffectiveOwners(source);
-    const allowed = generated.every(({ taskId }) => {
-      if (taskId === null) return false;
-      return [taskId, ...getDescendantIds(source, taskId, true)].every((itemId) => {
-        const row = source.select().from(schema.workItems).where(eq(schema.workItems.id, itemId)).get();
-        return row !== undefined && row.scope === agentScope &&
-          workItemVisibleToViewer(row, memberId, owners.get(itemId)?.ownerId ?? null);
-      });
-    });
-    if ((creating && intervention?.area !== "work") || !allowed) {
-      throw AppError.forbidden("mcp_oauth_insufficient_scope", "The intervention affects work outside this agent's scope.");
-    }
-  };
   const goalId = z.number().int().positive();
   const interventionId = z.number().int().positive();
   const interventionTypeSchema = z.enum(interventionTypes);
@@ -1615,16 +1569,7 @@ export function createMachbarMcpServer({
     },
     async ({ goalId: id, expectedRevision: rev }) => {
       assertGoalAccessible(db, id, goalAccess);
-      return result(db.transaction((tx) => {
-        const source = tx as unknown as Db;
-        if (credentialType === "pocket_id") {
-          const interventions = source.select({ id: schema.interventions.id })
-            .from(schema.interventions)
-            .where(eq(schema.interventions.goalId, id)).all();
-          for (const intervention of interventions) assertMachineBackingScope(intervention.id, false, source);
-        }
-        return deleteGoal(source, id, rev);
-      }));
+      return result(deleteGoal(db, id, rev));
     },
   );
 
@@ -1712,17 +1657,15 @@ export function createMachbarMcpServer({
       allowedDeviationDays,
     }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      return result(db.transaction((tx) => {
-        const source = tx as unknown as Db;
-        assertMachineBackingScope(id, true, source);
-        return backIntervention(
-          source,
+      return result(
+        backIntervention(
+          db,
           id,
           { tasks, title, scheduledDate, repeatAfterDays, allowedDeviationDays, expectedRevision: rev },
-          householdToday(source),
+          householdToday(db),
           { actorMemberId: memberId },
-        );
-      }));
+        ),
+      );
     },
   );
 
@@ -1739,14 +1682,12 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, expectedRevision: rev, backingCleanup }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      return result(db.transaction((tx) => {
-        const source = tx as unknown as Db;
-        if (backingCleanup !== "keep") assertMachineBackingScope(id, false, source);
-        return concludeIntervention(source, id, rev, householdToday(source), {
+      return result(
+        concludeIntervention(db, id, rev, householdToday(db), {
           backingCleanup,
           context: { actorMemberId: memberId },
-        });
-      }));
+        }),
+      );
     },
   );
 
@@ -1758,11 +1699,7 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, expectedRevision: rev }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      return result(db.transaction((tx) => {
-        const source = tx as unknown as Db;
-        assertMachineBackingScope(id, false, source);
-        return deleteIntervention(source, id, rev, { actorMemberId: memberId });
-      }));
+      return result(deleteIntervention(db, id, rev, { actorMemberId: memberId }));
     },
   );
 
@@ -1782,7 +1719,7 @@ export function createMachbarMcpServer({
     },
     async ({ goalId: id, clarificationRequestId, clarificationAnswer }) => {
       assertGoalAccessible(db, id, goalAccess);
-      const requestId = requestGoalSuggestion(db, id, memberId, undefined, { clarificationRequestId, clarificationAnswer }, credentialType === "pocket_id" ? "work" : "all");
+      const requestId = requestGoalSuggestion(db, id, memberId, undefined, { clarificationRequestId, clarificationAnswer });
       return result(getGoalSuggestion(db, id, requestId, memberId));
     },
   );
@@ -1796,8 +1733,7 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, benefit, obstacle }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      if (credentialType === "pocket_id") assertMachineBackingScope(id, false);
-      const requestId = requestInterventionAssessment(db, id, memberId, undefined, { benefit, obstacle }, credentialType === "pocket_id" ? "work" : "all");
+      const requestId = requestInterventionAssessment(db, id, memberId, undefined, { benefit, obstacle });
       return result(getAssessmentProposal(db, id, requestId, memberId));
     },
   );

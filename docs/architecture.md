@@ -890,9 +890,11 @@ to an existing member and one fixed work/household scope; it never infers a
 human from the machine subject or accepts caller-supplied member IDs. Every
 request rechecks the active mapping, so local revocation applies to still-live
 JWTs. Issuer/client IDs are durably reserved even after revocation or member
-deletion; a replacement requires a different client. Tool discovery and calls enforce the intersection of token operation
-scopes and the mapping's local grants. Goals and interventions are member
-scoped and available to machine mappings only in work scope. Mutations are
+deletion; a replacement requires a different client. Tool discovery and calls
+enforce the intersection of token operation scopes and the mapping's local
+grants. Goal, intervention, observation, assessment and Goal Coach tools are
+excluded for all machine mappings; existing named agents and delegated agents retain
+their existing member-scoped access. Mutations are
 audited against the mapped member and client/agent without storing arguments.
 `apps/api/src/auth/routes.ts` is the common credential boundary, while
 `apps/api/src/mcp/tools.ts` keeps tool policy independent of credential
