@@ -11,15 +11,16 @@ import { createPocketIdMcpAgent } from "../src/integrations/mcp.js";
 const drizzleDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
 
 describe("MCP agent migrations", () => {
-  it("adds responsibility handoffs to a 0034 database without losing MCP agents", () => {
+  it("adds responsibility handoffs to a 0036 database without losing MCP agents", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "machbar-handoff-migration-"));
     const oldMigrations = path.join(dir, "drizzle");
     cpSync(drizzleDir, oldMigrations, { recursive: true });
     const journalPath = path.join(oldMigrations, "meta", "_journal.json");
     const journal = JSON.parse(readFileSync(journalPath, "utf8")) as { entries: Array<{ idx: number }> };
-    journal.entries = journal.entries.filter(entry => entry.idx <= 34);
+    journal.entries = journal.entries.filter(entry => entry.idx <= 36);
     writeFileSync(journalPath, JSON.stringify(journal));
     const legacy = openDb(path.join(dir, "legacy.sqlite"));
+    const fresh = openDb(":memory:");
     try {
       legacy.sqlite.pragma("foreign_keys = OFF");
       migrate(legacy.db, { migrationsFolder: oldMigrations });
@@ -31,9 +32,82 @@ describe("MCP agent migrations", () => {
       `);
       runMigrations(legacy.db);
       runMigrations(legacy.db);
+      runMigrations(fresh.db);
       expect(legacy.sqlite.prepare("SELECT id, name, token_hash FROM mcp_agents").all())
         .toEqual([{ id: 11, name: "Existing agent", token_hash: "existing-hash" }]);
       expect(legacy.sqlite.prepare("SELECT count(*) AS n FROM responsibility_handoffs").get()).toEqual({ n: 0 });
+      const schema = (sqlite: typeof legacy.sqlite) => sqlite.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE tbl_name IN ('mcp_agents', 'mcp_agent_audit', 'mcp_client_reservations', 'responsibility_handoffs') ORDER BY type, name",
+      ).all();
+      expect(schema(legacy.sqlite)).toEqual(schema(fresh.sqlite));
+      expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
+      expect(fresh.sqlite.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      legacy.close();
+      fresh.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("backfills verifiable client owners and leaves deleted or unknown owners ineligible", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "machbar-mcp-owner-migration-"));
+    const oldMigrations = path.join(dir, "drizzle");
+    cpSync(drizzleDir, oldMigrations, { recursive: true });
+    const journalPath = path.join(oldMigrations, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+      entries: Array<{ idx: number }>;
+    };
+    journal.entries = journal.entries.filter((entry) => entry.idx <= 34);
+    writeFileSync(journalPath, JSON.stringify(journal));
+    const legacy = openDb(path.join(dir, "legacy.sqlite"));
+    try {
+      legacy.sqlite.pragma("foreign_keys = OFF");
+      migrate(legacy.db, { migrationsFolder: oldMigrations });
+      legacy.sqlite.pragma("foreign_keys = ON");
+      legacy.sqlite.exec(`
+        INSERT INTO members (id, name, color)
+        VALUES (7, 'Original owner', 'blue'), (8, 'Conflicting owner', 'red');
+        INSERT INTO mcp_agents
+          (id, name, member_id, scope, credential_type, issuer_url, client_id, revoked_at, last_used_at)
+        VALUES
+          (11, 'Revoked Pocket ID', 7, 'work', 'pocket_id',
+            'https://id.example', 'owned-client', '2026-03-01',
+            '2026-03-01T00:00:10.000Z'),
+          (12, 'First ambiguous owner', 7, 'work', 'pocket_id',
+            'https://id.example', 'ambiguous-client', '2026-03-01', NULL),
+          (13, 'Second ambiguous owner', 8, 'work', 'pocket_id',
+            'https://id.example', 'ambiguous-client', '2026-03-02', NULL);
+        INSERT INTO mcp_client_reservations (issuer_url, client_id)
+        VALUES ('https://id.example', 'ambiguous-client'),
+          ('https://id.example', 'owned-client'),
+          ('https://id.example', 'deleted-owner-client');
+      `);
+      runMigrations(legacy.db);
+
+      expect(legacy.sqlite.prepare(`
+        SELECT client_id, owner_member_id FROM mcp_client_reservations
+        ORDER BY client_id
+      `).all()).toEqual([
+        { client_id: "ambiguous-client", owner_member_id: null },
+        { client_id: "deleted-owner-client", owner_member_id: null },
+        { client_id: "owned-client", owner_member_id: 7 },
+      ]);
+      expect(legacy.sqlite.prepare(
+        "SELECT iat_not_before FROM mcp_agents WHERE id = 11",
+      ).get()).toEqual({ iat_not_before: null });
+      legacy.sqlite.prepare("DELETE FROM members WHERE id = 7").run();
+      expect(legacy.sqlite.prepare(
+        "SELECT owner_member_id FROM mcp_client_reservations WHERE client_id = 'owned-client'",
+      ).get()).toEqual({ owner_member_id: 7 });
+      expect(legacy.sqlite.prepare(`
+        SELECT last_observed_at, last_accepted_iat
+        FROM mcp_client_reservations
+        WHERE client_id = 'owned-client'
+      `).get()).toEqual({
+        last_observed_at: expect.any(Number),
+        last_accepted_iat:
+          Math.floor(Date.parse("2026-03-01T00:00:10.000Z") / 1000) + 60,
+      });
       expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
     } finally {
       legacy.close();

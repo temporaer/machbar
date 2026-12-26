@@ -680,6 +680,16 @@ export const createMcpAgentSchema = z.object({
   }
 });
 
+export const reregisterMcpAgentSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  scope: z.enum(workItemScopes),
+  canRead: z.boolean(),
+  canWrite: z.boolean(),
+}).refine((value) => value.canRead || value.canWrite, {
+  path: ["canRead"],
+  message: "Select at least one operation permission.",
+});
+
 export const createMemberSchema = z.object({
   name: z.string().min(1, "Member name must not be empty."),
 });

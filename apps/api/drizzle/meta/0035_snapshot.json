@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "decfbe70-33a1-48fe-89e2-cff569138df7",
+  "id": "fdf35307-afd8-4723-8821-32b8f443aa87",
   "prevId": "b0a8e61e-b6d9-46e3-abc2-65b5a9295164",
   "tables": {
     "activity_events": {
@@ -2896,6 +2896,13 @@
           "autoincrement": false,
           "default": true
         },
+        "iat_not_before": {
+          "name": "iat_not_before",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "text",
@@ -2985,6 +2992,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "owner_member_id": {
+          "name": "owner_member_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         }
       },
@@ -3669,160 +3683,6 @@
             "id"
           ],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "responsibility_handoffs": {
-      "name": "responsibility_handoffs",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": true
-        },
-        "work_item_id": {
-          "name": "work_item_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "entity_type": {
-          "name": "entity_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "requester_member_id": {
-          "name": "requester_member_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "recipient_member_id": {
-          "name": "recipient_member_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "requested_at": {
-          "name": "requested_at",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "resolved_at": {
-          "name": "resolved_at",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "resolved_by_member_id": {
-          "name": "resolved_by_member_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "revision_at_request": {
-          "name": "revision_at_request",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "overdue_push_covered_at": {
-          "name": "overdue_push_covered_at",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "responsibility_handoffs_recipient_idx": {
-          "name": "responsibility_handoffs_recipient_idx",
-          "columns": [
-            "recipient_member_id",
-            "status",
-            "requested_at"
-          ],
-          "isUnique": false
-        },
-        "responsibility_handoffs_requester_idx": {
-          "name": "responsibility_handoffs_requester_idx",
-          "columns": [
-            "requester_member_id",
-            "status",
-            "requested_at"
-          ],
-          "isUnique": false
-        },
-        "responsibility_handoffs_one_pending_per_item": {
-          "name": "responsibility_handoffs_one_pending_per_item",
-          "columns": [
-            "work_item_id"
-          ],
-          "isUnique": true,
-          "where": "\"responsibility_handoffs\".\"status\" = 'pending'"
-        }
-      },
-      "foreignKeys": {
-        "responsibility_handoffs_requester_member_id_members_id_fk": {
-          "name": "responsibility_handoffs_requester_member_id_members_id_fk",
-          "tableFrom": "responsibility_handoffs",
-          "tableTo": "members",
-          "columnsFrom": [
-            "requester_member_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "responsibility_handoffs_recipient_member_id_members_id_fk": {
-          "name": "responsibility_handoffs_recipient_member_id_members_id_fk",
-          "tableFrom": "responsibility_handoffs",
-          "tableTo": "members",
-          "columnsFrom": [
-            "recipient_member_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "responsibility_handoffs_resolved_by_member_id_members_id_fk": {
-          "name": "responsibility_handoffs_resolved_by_member_id_members_id_fk",
-          "tableFrom": "responsibility_handoffs",
-          "tableTo": "members",
-          "columnsFrom": [
-            "resolved_by_member_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },

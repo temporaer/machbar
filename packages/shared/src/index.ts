@@ -158,6 +158,7 @@ export type ApiErrorCode =
   | "member_oidc_managed"
   | "mcp_agent_client_already_registered"
   | "mcp_agent_permission_required"
+  | "mcp_agent_reregistration_not_allowed"
   | "mcp_oauth_insufficient_scope"
   | "mcp_oauth_invalid_token"
   | "mcp_oauth_invalid_issuer"
@@ -1040,6 +1041,7 @@ export interface McpAgent {
   clientId: string | null;
   canRead: boolean;
   canWrite: boolean;
+  canReregister?: boolean;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
