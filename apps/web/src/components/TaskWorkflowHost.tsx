@@ -79,7 +79,7 @@ function TaskWorkflowContent({ state, openingId }: {
 }) {
   const workflow = useTaskWorkflow();
   const strings = useStrings();
-  const { members, currentMemberId } = useIdentity();
+  const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const taskActions = useTaskActions();
   const taskDetail = useTaskDetail();
   const location = useLocation();
@@ -208,7 +208,12 @@ function TaskWorkflowContent({ state, openingId }: {
                 ? "parent"
                 : "project"
           }
+          canOffer={authEnabled && authenticated && task.effectiveOwnerId === currentMemberId}
+          excludeMemberId={currentMemberId}
           onClose={close}
+          onOffer={async (recipientMemberId) => {
+            await run(() => taskActions.offerResponsibility(task, recipientMemberId));
+          }}
           onSelect={async ({ ownerMemberId, ownerInheritanceMode }, cleanedTitle) => {
             await run(() => taskActions.assignOwner(
               task,

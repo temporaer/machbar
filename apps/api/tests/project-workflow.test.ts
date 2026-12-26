@@ -542,13 +542,13 @@ describe("project workflow (HTTP routes)", () => {
     })).json();
     const waiting = await ctx.app.inject({
       method: "PATCH", url: `/api/tasks/${task.id}`,
-      payload: { expectedRevision: task.revision, externalWait: { waitingFor: "Versicherung" }, revisitAt: "2026-12-10T09:00:00.000Z" },
+      payload: { expectedRevision: task.revision, externalWait: { waitingFor: "Versicherung" }, revisitAt: "2099-12-10T09:00:00.000Z" },
     });
     expect(waiting.statusCode).toBe(200);
     const currentProject = (await ctx.app.inject({ method: "GET", url: `/api/projects/${project.id}` })).json();
     const response = await ctx.app.inject({
       method: "PATCH", url: `/api/projects/${project.id}`,
-      payload: { expectedRevision: currentProject.revision, dueDate: "2026-12-20" },
+      payload: { expectedRevision: currentProject.revision, dueDate: "2099-12-20" },
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().status).toBe("backlog");

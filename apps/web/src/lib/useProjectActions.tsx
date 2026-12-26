@@ -36,6 +36,10 @@ function useProjectActionsState() {
     run({ id: story.id, mutate: () => api.appendProjectNotes(story.id, content), throwOnError: true }), [run]);
   const assignDriver = useCallback((story: ProjectWithActions, ownerMemberId: number | null) =>
     update(story, { ownerMemberId }, true), [update]);
+  const offerResponsibility = useCallback((story: ProjectWithActions, recipientMemberId: number) => run({
+    id: story.id, throwOnError: true,
+    mutate: () => api.offerResponsibility({ entityType: "project", workItemId: story.id, recipientMemberId, expectedRevision: story.revision }),
+  }), [run]);
   const schedule = useCallback((story: ProjectWithActions, patch: UpdateProjectInput) => update(story, patch, true), [update]);
   const returnToBacklog = useCallback((
     story: ProjectWithActions, revisitAt: string | null,
@@ -49,7 +53,7 @@ function useProjectActionsState() {
     update(story, { contextIds }, true), [update]);
   const acknowledgeReview = useCallback((story: ProjectWithActions) =>
     run({ id: story.id, mutate: () => api.acknowledgeProjectReview(story.id, { expectedRevision: story.revision }) }), [run]);
-  return { ...feedback, runAction, activate, archive, update, appendNotes, assignDriver, schedule, returnToBacklog, setContexts, acknowledgeReview };
+  return { ...feedback, runAction, activate, archive, update, appendNotes, assignDriver, offerResponsibility, schedule, returnToBacklog, setContexts, acknowledgeReview };
 }
 
 type ProjectActionsValue = ReturnType<typeof useProjectActionsState>;

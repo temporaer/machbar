@@ -11,10 +11,13 @@ import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getDirectChildren,
+  getEffectiveOwners,
   neutralizeContribution,
   neutralizeEntityContributions,
   recordActivity,
   recordContribution,
+  closePendingResponsibilityHandoffs,
+  closePendingResponsibilityHandoffsForOwnerChanges,
 } from "../repo/index.js";
 import {
   MutationContext,
@@ -230,6 +233,17 @@ export function updateProject(
     const txDb = tx as unknown as Db;
     const project = getProjectOrThrow(txDb, id);
     assertExpectedRevision("project", id, project.revision, input.expectedRevision);
+    const mayChangeEffectiveOwners =
+      (input.ownerMemberId !== undefined && input.ownerMemberId !== project.ownerMemberId) ||
+      (input.scope !== undefined && input.scope !== project.scope);
+    const descendantIds = mayChangeEffectiveOwners
+      ? repoGetDescendantIds(txDb, id)
+      : [];
+    const descendantTaskIds = descendantIds.length > 0
+      ? tx.select({ id: schema.workItems.id }).from(schema.workItems)
+        .where(and(inArray(schema.workItems.id, descendantIds), eq(schema.workItems.role, "task"))).all().map((row) => row.id)
+      : [];
+    const ownersBefore = descendantTaskIds.length > 0 ? getEffectiveOwners(txDb) : null;
     if (input.title !== undefined && input.title.trim() === "") {
       throw AppError.badRequest(
         "project_title_required",
@@ -398,6 +412,15 @@ export function updateProject(
       touchProject(txDb, id);
     }
     const updated = getProjectOrThrow(txDb, id);
+    if (patch.ownerMemberId !== undefined && patch.ownerMemberId !== project.ownerMemberId) {
+      closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+      const ownerAfter = getEffectiveOwners(txDb);
+      if (ownersBefore) {
+        closePendingResponsibilityHandoffsForOwnerChanges(
+          txDb, descendantTaskIds, ownersBefore, ownerAfter, actor(context),
+        );
+      }
+    }
     if (changedFields.length > 0) {
       const activityEventId = recordActivity(txDb, {
         actorMemberId: actor(context),
@@ -524,6 +547,7 @@ export function deleteProject(
     const project = getProjectOrThrow(txDb, id);
 
     if (!options.deleteTasks) {
+      const detachedIds = repoGetDescendantIds(txDb, id);
       const activityEventId = recordActivity(txDb, {
         actorMemberId: actor(context),
         kind: "project_deleted",
@@ -548,6 +572,12 @@ export function deleteProject(
         })
         .where(eq(schema.workItems.parentId, id))
         .run();
+      closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+      closePendingResponsibilityHandoffs(txDb, "task", detachedIds, actor(context));
+      closePendingResponsibilityHandoffs(txDb, "project", detachedIds.filter((workItemId) => {
+        const row = txDb.select({ role: schema.workItems.role }).from(schema.workItems).where(eq(schema.workItems.id, workItemId)).get();
+        return row?.role === "story";
+      }), actor(context));
       tx.delete(schema.workItems).where(eq(schema.workItems.id, id)).run();
       neutralizeEntityContributions(txDb, {
         activityEventId,
@@ -584,6 +614,14 @@ export function deleteProject(
           : {}),
       },
     });
+    closePendingResponsibilityHandoffs(txDb, "project", [id, ...descendantIds].filter((workItemId) => {
+      const row = txDb.select({ role: schema.workItems.role }).from(schema.workItems).where(eq(schema.workItems.id, workItemId)).get();
+      return row?.role === "story";
+    }), actor(context));
+    closePendingResponsibilityHandoffs(txDb, "task", descendantIds.filter((workItemId) => {
+      const row = txDb.select({ role: schema.workItems.role }).from(schema.workItems).where(eq(schema.workItems.id, workItemId)).get();
+      return row?.role === "task";
+    }), actor(context));
     tx.delete(schema.workItems)
       .where(inArray(schema.workItems.id, [id, ...descendantIds]))
       .run();

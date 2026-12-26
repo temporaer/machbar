@@ -12,6 +12,7 @@ import {
   neutralizeContribution,
   recordActivity,
   recordContribution,
+  closePendingResponsibilityHandoffs,
 } from "../repo/index.js";
 import { getTaskOrThrow, listDescendants, updateTask } from "./taskCrud.js";
 import { assertActionTask } from "./taskKindGuard.js";
@@ -199,6 +200,7 @@ export function completeTask(
       }
     }
     const updated = getTaskOrThrow(txDb, id);
+    closePendingResponsibilityHandoffs(txDb, "task", [id, ...(descendantsPolicy && descendantsPolicy !== "leave_open" ? openChildren.map((child) => child.id) : [])], actor(context));
     const graphAfter = Graph.load(txDb);
     const newlyExecutable = dependentTaskIds
       .map((taskId) => ({
@@ -355,6 +357,7 @@ export function cancelTask(
       }
     }
     const updated = getTaskOrThrow(txDb, id);
+    closePendingResponsibilityHandoffs(txDb, "task", [id, ...(descendantsPolicy && descendantsPolicy !== "leave_open" ? openChildren.map((child) => child.id) : [])], actor(context));
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: descendantsOnly

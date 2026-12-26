@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../test/testUtils";
 import { TodayPage } from "./TodayPage";
 import { IdentitySelector } from "../components/IdentitySelector";
-import { api } from "../lib/api";
+import { api, type ResponsibilityHandoff } from "../lib/api";
 import { makeMember, makeProject, makeTag, makeTask } from "../test/fixtures";
 import {
   calendarDateForInstant,
@@ -17,7 +17,10 @@ import { TIMED_ELIGIBILITY_REFRESH_MS, useRefresh } from "../lib/refresh";
 vi.mock("../lib/api", () => ({
   api: {
     getMembers: vi.fn(),
+    getAuthStatus: vi.fn(),
     getAgenda: vi.fn(),
+    getResponsibilityHandoffs: vi.fn(),
+    resolveResponsibilityHandoff: vi.fn(),
     getActivityDigest: vi.fn(),
     getContributionSummary: vi.fn(),
     getHomeAssistantStatus: vi.fn(),
@@ -53,6 +56,8 @@ describe("TodayPage", () => {
     window.sessionStorage.clear();
     vi.clearAllMocks();
     mockedApi.getMembers.mockResolvedValue([makeMember({ id: 1 })]);
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: false, authenticated: false, member: null });
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([]);
     mockedApi.getContributionSummary.mockResolvedValue({
       windowStartedAt: "2026-08-21T10:00:00.000Z",
       windowEndedAt: "2026-08-28T10:00:00.000Z",
@@ -522,6 +527,53 @@ describe("TodayPage", () => {
         name: "Nur eigene Arbeitsaufgaben anzeigen",
       }),
     ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps only the latest decline actionable and surfaces a committed stale acceptance", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const handoff = (
+      id: number,
+      workItemId: number,
+      requestedAt: string,
+      status: ResponsibilityHandoff["status"],
+      direction: ResponsibilityHandoff["direction"],
+      requesterMemberId = requester.id,
+      recipientMemberId = recipient.id,
+      title = "Shared task",
+    ): ResponsibilityHandoff => ({
+      id, entityType: "task", workItemId, requesterMemberId, recipientMemberId,
+      requestedAt, resolvedAt: status === "pending" ? null : requestedAt,
+      status, direction, item: {
+        title, status: "actionable", dueDate: null, scheduledDate: null,
+        revisitAt: null, currentOwnerMemberId: requester.id, inheritedTaskCount: 0,
+      },
+    });
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([
+      handoff(1, 77, "2026-01-01T10:00:00.000Z", "declined", "outgoing"),
+      handoff(2, 77, "2026-01-02T10:00:00.000Z", "accepted", "outgoing"),
+      handoff(3, 78, "2026-01-03T10:00:00.000Z", "declined", "outgoing", requester.id, recipient.id, "Latest decline"),
+      handoff(4, 99, "2026-01-04T10:00:00.000Z", "pending", "incoming", recipient.id, requester.id, "Changed task"),
+    ]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue(
+      handoff(4, 99, "2026-01-04T10:00:00.000Z", "stale", "incoming", recipient.id, requester.id, "Changed task"),
+    );
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText(/Jonas hat abgelehnt/)).toBeVisible();
+    await userEvent.click(screen.getByText("Letzte Übergaben"));
+    expect(screen.getByText("Status: abgelehnt")).toBeVisible();
+    expect(screen.getByText("Status: übernommen")).toBeVisible();
+    expect(screen.getAllByText(/Jonas hat abgelehnt/)).toHaveLength(1);
+
+    const staleCard = screen.getByText("Changed task").closest<HTMLElement>(".card")!;
+    await userEvent.click(within(staleCard).getByRole("button", { name: "Übernehmen" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Die Aufgabe hat sich geändert. Bitte frage eine neue Übergabe an.");
+    expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(4, "accept");
   });
 
   it("never labels stale personal data as the household view after a failed switch", async () => {

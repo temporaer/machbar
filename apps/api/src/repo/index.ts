@@ -7,3 +7,4 @@ export * from "./refinementRepo.js";
 export * from "./activityRepo.js";
 export * from "./contributionRepo.js";
 export * from "./recurrenceRepo.js";
+export * from "./responsibilityHandoffRepo.js";

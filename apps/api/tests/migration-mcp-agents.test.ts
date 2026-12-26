@@ -11,6 +11,36 @@ import { createPocketIdMcpAgent } from "../src/integrations/mcp.js";
 const drizzleDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
 
 describe("MCP agent migrations", () => {
+  it("adds responsibility handoffs to a 0034 database without losing MCP agents", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "machbar-handoff-migration-"));
+    const oldMigrations = path.join(dir, "drizzle");
+    cpSync(drizzleDir, oldMigrations, { recursive: true });
+    const journalPath = path.join(oldMigrations, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as { entries: Array<{ idx: number }> };
+    journal.entries = journal.entries.filter(entry => entry.idx <= 34);
+    writeFileSync(journalPath, JSON.stringify(journal));
+    const legacy = openDb(path.join(dir, "legacy.sqlite"));
+    try {
+      legacy.sqlite.pragma("foreign_keys = OFF");
+      migrate(legacy.db, { migrationsFolder: oldMigrations });
+      legacy.sqlite.pragma("foreign_keys = ON");
+      legacy.sqlite.exec(`
+        INSERT INTO members (id, name, color) VALUES (7, 'Existing member', 'blue');
+        INSERT INTO mcp_agents (id, name, member_id, scope, token_hash)
+        VALUES (11, 'Existing agent', 7, 'work', 'existing-hash');
+      `);
+      runMigrations(legacy.db);
+      runMigrations(legacy.db);
+      expect(legacy.sqlite.prepare("SELECT id, name, token_hash FROM mcp_agents").all())
+        .toEqual([{ id: 11, name: "Existing agent", token_hash: "existing-hash" }]);
+      expect(legacy.sqlite.prepare("SELECT count(*) AS n FROM responsibility_handoffs").get()).toEqual({ n: 0 });
+      expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      legacy.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("upgrades the 0033 database without losing legacy agents and matches a fresh database", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "machbar-mcp-migration-"));
     const oldMigrations = path.join(dir, "drizzle");

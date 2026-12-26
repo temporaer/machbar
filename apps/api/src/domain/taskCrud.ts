@@ -19,10 +19,13 @@ import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getDirectChildren,
+  getEffectiveOwners,
   neutralizeContribution,
   neutralizeEntityContributions,
   recordActivity,
   recordContribution,
+  closePendingResponsibilityHandoffs,
+  closePendingResponsibilityHandoffsForOwnerChanges,
 } from "../repo/index.js";
 import { addCalendarDays, isIsoCalendarDate } from "./calendarDate.js";
 import { Graph } from "./graph.js";
@@ -937,6 +940,10 @@ export function updateTask(
           : { waitingFor: input.externalWait.waitingFor?.trim() ?? "" };
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
+    const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined
+      ? repoGetDescendantIds(txDb, id)
+      : [];
+    const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
     const projectHadNextAction =
       currentTask.projectId !== null
         ? projectHasNextAction(txDb, currentTask.projectId)
@@ -1463,6 +1470,24 @@ export function updateTask(
       touchTask(txDb, id);
     }
     const updated = getTaskOrThrow(txDb, id);
+    if (effectiveOwnerBefore !== effectiveOwnerId(txDb, id) ||
+      (patch.ownerMemberId !== undefined && patch.ownerMemberId !== currentTask.ownerMemberId) ||
+      (patch.ownerInheritanceMode !== undefined && patch.ownerInheritanceMode !== currentTask.ownerInheritanceMode)) {
+      closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));
+    }
+    if (descendantOwnerIds.length > 0 && ownersBefore) {
+      const ownerAfter = getEffectiveOwners(txDb);
+      closePendingResponsibilityHandoffsForOwnerChanges(
+        txDb,
+        descendantOwnerIds,
+        ownersBefore,
+        ownerAfter,
+        actor(context),
+      );
+    }
+    if (updated.status !== currentTask.status && (updated.status === "done" || updated.status === "cancelled")) {
+      closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));
+    }
     const effectiveOwnerAfter = effectiveOwnerId(txDb, id);
     // Editing reminders, a deadline (which changes relative occurrences), or
     // an effective-ownership change (which changes who the current/future
@@ -1912,6 +1937,7 @@ export function deleteTask(db: Db, id: number, context?: MutationContext) {
         },
       },
     });
+    closePendingResponsibilityHandoffs(txDb, "task", [id, ...descendantIds], actor(context));
     tx.delete(schema.workItems)
       .where(inArray(schema.workItems.id, [id, ...descendantIds]))
       .run();

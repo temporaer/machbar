@@ -89,6 +89,7 @@ const notificationKinds = [
   "project_assigned",
   "task_reminder",
   "context_entered",
+  "responsibility_handoff_batch",
 ] as const satisfies readonly NotificationKind[];
 
 const notificationEntityTypes = [
@@ -806,6 +807,29 @@ export const notificationEvents = sqliteTable(
   (t) => [
     index("notification_events_pending_idx").on(t.processedAt, t.id),
     index("notification_events_recipient_idx").on(t.recipientMemberId, t.id),
+  ],
+);
+
+/** Durable, privacy-scoped responsibility offers and their resolution history. */
+export const responsibilityHandoffs = sqliteTable(
+  "responsibility_handoffs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    workItemId: integer("work_item_id").notNull(),
+    entityType: text("entity_type", { enum: ["task", "project"] }).notNull(),
+    requesterMemberId: integer("requester_member_id").notNull().references(() => members.id, { onDelete: "cascade" }),
+    recipientMemberId: integer("recipient_member_id").notNull().references(() => members.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["pending", "accepted", "declined", "withdrawn", "superseded", "stale"] }).notNull(),
+    requestedAt: text("requested_at").notNull(),
+    resolvedAt: text("resolved_at"),
+    resolvedByMemberId: integer("resolved_by_member_id").references(() => members.id, { onDelete: "set null" }),
+    revisionAtRequest: integer("revision_at_request").notNull(),
+    overduePushCoveredAt: text("overdue_push_covered_at"),
+  },
+  (t) => [
+    index("responsibility_handoffs_recipient_idx").on(t.recipientMemberId, t.status, t.requestedAt),
+    index("responsibility_handoffs_requester_idx").on(t.requesterMemberId, t.status, t.requestedAt),
+    uniqueIndex("responsibility_handoffs_one_pending_per_item").on(t.workItemId).where(sql`${t.status} = 'pending'`),
   ],
 );
 

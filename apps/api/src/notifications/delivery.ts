@@ -7,7 +7,7 @@ import webpush from "web-push";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { VapidConfig } from "../env.js";
-import { hasOpenDescendants } from "./outbox.js";
+import { hasOpenDescendants, pendingResponsibilityHandoffBatchCount } from "./outbox.js";
 import { notificationCatalog } from "./locales.js";
 
 export interface PushSendOptions {
@@ -56,6 +56,9 @@ function tagFor(
   }
   if (event.kind === "context_entered") {
     return `task:${event.entityId}:context`;
+  }
+  if (event.kind === "responsibility_handoff_batch") {
+    return `responsibility-handoff:${event.recipientMemberId}`;
   }
   return `${event.entityType}:${event.entityId}:assigned`;
 }
@@ -125,7 +128,7 @@ export function buildNotificationPayload(
     title: copy.title,
     body: copy.body(actorName, event.entityTitle),
     tag: tagFor(event),
-    entity: { type: event.entityType, id: event.entityId },
+    entity: event.kind === "responsibility_handoff_batch" ? null : { type: event.entityType, id: event.entityId },
     recipientMemberId: event.recipientMemberId,
     actions: actionKinds.map((action) => ({
       action,
@@ -181,6 +184,7 @@ export async function dispatchNotificationEvents(
     .all();
 
   for (const event of events) {
+    let deliveryEvent = event;
     if (event.kind === "project_assigned" || event.kind === "task_assigned") {
       db.update(schema.notificationEvents)
         .set({ processedAt: now.toISOString() })
@@ -219,20 +223,31 @@ export async function dispatchNotificationEvents(
         continue;
       }
     }
+    if (event.kind === "responsibility_handoff_batch") {
+      const count = pendingResponsibilityHandoffBatchCount(db, event.recipientMemberId, event.sourceKey);
+      if (count === null) {
+        db.update(schema.notificationEvents)
+          .set({ processedAt: now.toISOString() })
+          .where(eq(schema.notificationEvents.id, event.id))
+          .run();
+        continue;
+      }
+      deliveryEvent = { ...event, entityTitle: String(count) };
+    }
     const preferences = db
       .select()
       .from(schema.pushNotificationPreferences)
       .where(
         eq(
           schema.pushNotificationPreferences.memberId,
-          event.recipientMemberId,
+          deliveryEvent.recipientMemberId,
         ),
       )
       .get();
     const disabled =
-      (event.kind === "task_reminder" &&
+      (deliveryEvent.kind === "task_reminder" &&
         preferences?.taskReminder === false) ||
-      (event.kind === "context_entered" &&
+      (deliveryEvent.kind === "context_entered" &&
         preferences?.contextEntered === false);
     // The recipient opted out: also not a delivery failure, so mark
     // processed immediately rather than retrying.
@@ -246,7 +261,7 @@ export async function dispatchNotificationEvents(
     const subscriptions = db
       .select()
       .from(schema.pushSubscriptions)
-      .where(eq(schema.pushSubscriptions.memberId, event.recipientMemberId))
+      .where(eq(schema.pushSubscriptions.memberId, deliveryEvent.recipientMemberId))
       .all();
     const alreadyDelivered = new Set(
       db
@@ -265,7 +280,7 @@ export async function dispatchNotificationEvents(
       // even though the event as a whole is still pending because a
       // different subscription is still failing.
       if (alreadyDelivered.has(subscription.id)) continue;
-      const payload = buildNotificationPayload(db, event, subscription.locale);
+      const payload = buildNotificationPayload(db, deliveryEvent, subscription.locale);
       try {
         await transport.send(
           {

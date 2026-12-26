@@ -16,6 +16,7 @@ interface ItemMutation<TResult> {
   pendingMessage?: string | undefined;
   refreshOptions?: () => ItemMutationRefreshOptions | undefined;
   onCommitted?: (result: TResult) => void;
+  committedError?: (result: TResult) => string | undefined;
 }
 
 /** Pending/error feedback only: server reads own every domain value and row. */
@@ -41,7 +42,7 @@ export function useItemMutations() {
   }, []);
 
   const run = useCallback(async <TResult,>({
-    id, mutate, throwOnError = false, pendingMessage, refreshOptions, onCommitted,
+    id, mutate, throwOnError = false, pendingMessage, refreshOptions, onCommitted, committedError,
   }: ItemMutation<TResult>): Promise<TResult | undefined> => {
     if (!mounted.current) return undefined;
     if (inFlight.current.has(id)) {
@@ -74,6 +75,12 @@ export function useItemMutations() {
         : bump()).catch(() => undefined);
       if (mounted.current) {
         setPendingMessages(current => new Map(current).set(id, undefined));
+        try {
+          const message = committedError?.(result);
+          if (message) setErrors(current => ({ ...current, [id]: message }));
+        } catch {
+          // Presentation feedback must not change the outcome of a committed write.
+        }
         try {
           onCommitted?.(result);
         } catch {
