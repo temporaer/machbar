@@ -163,16 +163,20 @@ the existing endpoint, not a second issuer or task model.
 
 Use this order before enabling live forwarding:
 
-1. Configure a dedicated confidential client, registered federated public JWK
-   and member mapping as described above. Grant only the chosen scope's read
-   permission **As itself** and locally; verify Pocket ID issuance independently
-   using the exchange above and a fresh, replay-protected ES256 assertion.
-   Check the five-minute lifetime and exact resource. Do not configure write
-   access until it is deliberately needed and separately verified.
-2. Deploy the merged Machbar version privately and verify the mapping with a
-   read-only token. Keep the upstream URL, OAuth client settings, assertion
-   private key and access tokens in server-side secrets, never source control,
-   browser code, chat or logs. Cache tokens only until shortly before expiry.
+1. Configure a dedicated Pocket ID confidential client and federated public
+   JWK as described above. Grant only the chosen scope's read permission
+   **As itself**; verify issuance independently using the exchange above and a
+   fresh, replay-protected ES256 assertion. Check the five-minute lifetime and
+   exact resource. This requires neither a Machbar mapping nor public MCP
+   access. Do not configure write access until it is deliberately needed and
+   separately verified.
+2. Deploy the merged Machbar version privately, apply its pending migrations
+   and enable `MCP_OAUTH_ENABLED=true` with the complete OIDC configuration.
+   Then create the local member mapping described above with read-only grants
+   and verify the token on the private MCP endpoint. Keep the upstream URL,
+   OAuth client settings, assertion private key and access tokens in
+   server-side secrets, never source control, browser code, chat or logs.
+   Cache tokens only until shortly before expiry.
 3. Configure and verify TLS, exact allowed paths, trusted proxy normalization
    and fail-closed paths using the
    [public ingress and external smoke checklist](deployment.md#public-mcp-ingress).
