@@ -878,6 +878,10 @@ web UI. Only the SHA-256 token hash is stored in `mcp_agents`; the raw token is
 shown once and then sent as an `Authorization: Bearer` header. Every credential
 is permanently bound to its creator and to either the `household` or `work`
 scope. Tool handlers enforce that boundary before reads and mutations.
+ChatGPT Sites can use the same MCP tool contract through a member-bound Pocket
+ID machine client; no separate Machbar-side proxy, task model or write
+abstraction is needed. The Site adapter and its caller authorization remain
+separate from Machbar.
 
 When `MCP_OAUTH_ENABLED=true`, the same endpoint accepts both delegated Pocket
 ID API access tokens and client-credentials tokens. Delegated tokens retain

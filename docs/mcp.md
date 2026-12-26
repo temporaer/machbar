@@ -99,7 +99,7 @@ ACCESS_TOKEN=$(
 )
 ```
 
-`FRESH_SIGNED_CLIENT_ASSERTION` is a short-lived JWT signed by the Site's
+`FRESH_SIGNED_CLIENT_ASSERTION` is a short-lived ES256 JWT signed by the Site's
 private key, with the configured assertion issuer/subject, Pocket ID issuer
 URL as audience, `exp`, and a fresh `jti`. Do not paste a real token or key in
 documentation, support requests, shell history, or logs.
@@ -157,12 +157,45 @@ and [machine subject](https://github.com/pocket-id/pocket-id/blob/v3.4.0/backend
 Machbar provides the authenticated MCP endpoint and client-credentials flow,
 not a ChatGPT Sites adapter. A separate adapter must authenticate and authorize
 the Site owner before forwarding requests; a private installation or unshared
-URL is not access control. Use a dedicated member-bound Pocket ID client
-mapping as described above, and keep the adapter configuration and private
-assertion key in server-side secrets. Calendar or Gmail credentials belong to a
-separately approved ChatGPT integration; Machbar neither issues nor stores
-them. This documentation does not verify live Site forwarding, scheduled
-execution, or an outside-LAN deployment.
+URL is not access control. It forwards initialization, discovery and tool calls
+while preserving schemas, annotations, structured results and errors; it uses
+the existing endpoint, not a second issuer or task model.
+
+Use this order before enabling live forwarding:
+
+1. Configure a dedicated Pocket ID confidential client and federated public
+   JWK as described above. Grant only the chosen scope's read permission
+   **As itself**; verify issuance independently using the exchange above and a
+   fresh, replay-protected ES256 assertion. Check the five-minute lifetime and
+   exact resource. This requires neither a Machbar mapping nor public MCP
+   access. Do not configure write access until it is deliberately needed and
+   separately verified.
+2. Deploy the merged Machbar version privately, apply its pending migrations
+   and enable `MCP_OAUTH_ENABLED=true` with the complete OIDC configuration.
+   Then create the local member mapping described above with read-only grants
+   and verify the token on the private MCP endpoint. Keep the upstream URL,
+   OAuth client settings, assertion private key and access tokens in
+   server-side secrets, never source control, browser code, chat or logs.
+   Cache tokens only until shortly before expiry.
+3. Configure and verify TLS, exact allowed paths, trusted proxy normalization
+   and fail-closed paths using the
+   [public ingress and external smoke checklist](deployment.md#public-mcp-ingress).
+   Complete its outside-LAN checks before enabling live Site forwarding.
+4. Verify owner-only authorization on the adapter before forwarding. If any
+   check fails, keep forwarding disabled.
+
+For rollback, disable Site forwarding and revoke the mapping in **More →
+Administration → Copilot / MCP**; the next request rejects even a still-live
+token. Remove the Pocket ID grant or disable its client to stop new issuance,
+and rotate the private key if exposed. A revoked issuer/client identity cannot
+be reused; provision a new dedicated client for recovery.
+
+Calendar or Gmail credentials belong to a separately approved ChatGPT/dot
+integration; Machbar neither issues nor stores them. Report unavailable or
+stale Machbar data rather than silently using cached task data. A standalone
+Sites ping plugin was verified in regular ChatGPT Plus, and the isolated Pocket
+ID exchange above was verified separately. Live Site authentication and
+forwarding, dot, scheduling and outside-LAN smoke remain unverified.
 
 ## Home Assistant with Pocket ID OAuth
 
