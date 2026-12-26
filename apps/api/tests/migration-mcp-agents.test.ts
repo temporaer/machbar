@@ -11,6 +11,54 @@ import { createPocketIdMcpAgent } from "../src/integrations/mcp.js";
 const drizzleDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
 
 describe("MCP agent migrations", () => {
+  it("backfills verifiable client owners and leaves deleted or unknown owners ineligible", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "machbar-mcp-owner-migration-"));
+    const oldMigrations = path.join(dir, "drizzle");
+    cpSync(drizzleDir, oldMigrations, { recursive: true });
+    const journalPath = path.join(oldMigrations, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+      entries: Array<{ idx: number }>;
+    };
+    journal.entries = journal.entries.filter((entry) => entry.idx <= 34);
+    writeFileSync(journalPath, JSON.stringify(journal));
+    const legacy = openDb(path.join(dir, "legacy.sqlite"));
+    try {
+      legacy.sqlite.pragma("foreign_keys = OFF");
+      migrate(legacy.db, { migrationsFolder: oldMigrations });
+      legacy.sqlite.pragma("foreign_keys = ON");
+      legacy.sqlite.exec(`
+        INSERT INTO members (id, name, color) VALUES (7, 'Original owner', 'blue');
+        INSERT INTO mcp_agents
+          (id, name, member_id, scope, credential_type, issuer_url, client_id)
+        VALUES (11, 'Revoked Pocket ID', 7, 'work', 'pocket_id',
+          'https://id.example', 'owned-client');
+        INSERT INTO mcp_client_reservations (issuer_url, client_id)
+        VALUES ('https://id.example', 'owned-client'),
+          ('https://id.example', 'deleted-owner-client');
+      `);
+      runMigrations(legacy.db);
+
+      expect(legacy.sqlite.prepare(`
+        SELECT client_id, owner_member_id FROM mcp_client_reservations
+        ORDER BY client_id
+      `).all()).toEqual([
+        { client_id: "deleted-owner-client", owner_member_id: null },
+        { client_id: "owned-client", owner_member_id: 7 },
+      ]);
+      expect(legacy.sqlite.prepare(
+        "SELECT iat_not_before FROM mcp_agents WHERE id = 11",
+      ).get()).toEqual({ iat_not_before: null });
+      legacy.sqlite.prepare("DELETE FROM members WHERE id = 7").run();
+      expect(legacy.sqlite.prepare(
+        "SELECT owner_member_id FROM mcp_client_reservations WHERE client_id = 'owned-client'",
+      ).get()).toEqual({ owner_member_id: 7 });
+      expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      legacy.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("upgrades the 0033 database without losing legacy agents and matches a fresh database", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "machbar-mcp-migration-"));
     const oldMigrations = path.join(dir, "drizzle");

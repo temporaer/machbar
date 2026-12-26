@@ -14,7 +14,7 @@ import * as schema from "../db/schema.js";
 import type { McpAuthentication } from "./mcp.js";
 import { listMembers } from "../domain/members.js";
 
-const JWT_CLOCK_TOLERANCE_SECONDS = 60;
+export const MCP_OAUTH_CLOCK_TOLERANCE_SECONDS = 60;
 const DISCOVERY_TIMEOUT_MS = 10_000;
 const ALLOWED_JWT_ALGORITHMS = [
   "RS256",
@@ -205,7 +205,7 @@ export class McpOAuthProvider {
         issuer: this.oidc.issuerUrl,
         audience: this.oauth.resourceUrl,
         requiredClaims: ["exp"],
-        clockTolerance: JWT_CLOCK_TOLERANCE_SECONDS,
+        clockTolerance: MCP_OAUTH_CLOCK_TOLERANCE_SECONDS,
         algorithms: [...ALLOWED_JWT_ALGORITHMS],
       });
       payload = verified.payload;
@@ -264,6 +264,7 @@ export class McpOAuthProvider {
     payload: JWTPayload,
   ): McpAuthentication {
     const clientId = payload.client_id;
+    const issuedAt = payload.iat;
     const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     const supportedClaims = new Set([
       "iss",
@@ -279,6 +280,11 @@ export class McpOAuthProvider {
     if (
       typeof clientId !== "string" ||
       !clientId.trim() ||
+      typeof issuedAt !== "number" ||
+      !Number.isSafeInteger(issuedAt) ||
+      issuedAt < 0 ||
+      issuedAt >
+        Math.floor(Date.now() / 1000) + MCP_OAUTH_CLOCK_TOLERANCE_SECONDS ||
       payload.sub !== `client-${clientId}` ||
       audiences.length !== 1 ||
       audiences[0] !== this.oauth.resourceUrl ||
@@ -303,6 +309,9 @@ export class McpOAuthProvider {
       .all();
     if (matches.length !== 1 || !matches[0]) throw invalidToken();
     const agent = matches[0];
+    if (agent.iatNotBefore !== null && issuedAt <= agent.iatNotBefore) {
+      throw invalidToken();
+    }
     const member = listMembers(db).find(
       (candidate: Member) => candidate.id === agent.memberId,
     );

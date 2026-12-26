@@ -18,7 +18,10 @@ import {
 import { eq } from "drizzle-orm";
 import * as schema from "../src/db/schema.js";
 import { McpOAuthProvider } from "../src/integrations/mcpOAuth.js";
-import { createMcpAgent } from "../src/integrations/mcp.js";
+import {
+  createMcpAgent,
+  reregisterPocketIdMcpAgent,
+} from "../src/integrations/mcp.js";
 import type { OidcConfig } from "../src/env.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
@@ -402,7 +405,6 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
                 .set({ revokedAt: new Date().toISOString() })
                 .where(eq(schema.mcpAgents.id, mapping.id))
                 .run();
-              expect(mapping.memberId).toBe(member.id);
               ctx.handle.db.insert(schema.mcpClientReservations)
                 .values({
                   issuerUrl: mapping.issuerUrl!,
@@ -410,6 +412,19 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
                   ownerMemberId: member.id,
                 })
                 .run();
+              reregisterPocketIdMcpAgent(
+                ctx.handle.db,
+                {
+                  agentId: mapping.id,
+                  memberId: member.id,
+                  expectedIssuer: oidc.issuerUrl,
+                  name: "Replacement",
+                  scope: "household",
+                  canRead: true,
+                  canWrite: false,
+                },
+                "/api/mcp",
+              );
             }
           },
         });
@@ -1050,8 +1065,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       "initialize",
     )).statusCode).toBe(401);
 
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date((cutoff + 1) * 1000));
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue((cutoff + 1) * 1000);
     try {
       const fresh = await machineToken(
         payload.clientId,
@@ -1076,7 +1090,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
         "SELECT count(*) AS count FROM work_items WHERE title = ?",
       ).get("Fresh token write")).toEqual({ count: 1 });
     } finally {
-      vi.useRealTimers();
+      nowSpy.mockRestore();
     }
   });
 

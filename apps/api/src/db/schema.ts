@@ -397,6 +397,7 @@ export const mcpAgents = sqliteTable(
     clientId: text("client_id"),
     canRead: integer("can_read", { mode: "boolean" }).notNull().default(true),
     canWrite: integer("can_write", { mode: "boolean" }).notNull().default(true),
+    iatNotBefore: integer("iat_not_before"),
     createdAt: text("created_at")
       .notNull()
       .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
@@ -441,6 +442,7 @@ export const mcpClientReservations = sqliteTable(
   {
     issuerUrl: text("issuer_url").notNull(),
     clientId: text("client_id").notNull(),
+    ownerMemberId: integer("owner_member_id"),
   },
   (t) => [primaryKey({ columns: [t.issuerUrl, t.clientId] })],
 );
