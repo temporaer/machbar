@@ -317,7 +317,7 @@ describe("MCP integration", () => {
     const listEligibleMapping = async (
       mcpOAuth: {
         resourceUrl: string;
-        requiredScope: string;
+        requiredScope: "machbar:mcp:household";
       } | null,
     ) => {
       await closeTestContext(ctx);
