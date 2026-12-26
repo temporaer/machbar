@@ -161,7 +161,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       extraClaims?: Record<string, unknown>;
       arrayScopes?: string[];
       issuedAt?: number | null;
-      invalidIssuedAt?: unknown;
+      invalidIssuedAt?: string;
     } = {},
   ) {
     const invalidIssuedAt = Object.prototype.hasOwnProperty.call(
@@ -174,7 +174,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       scp: overrides.arrayScopes ?? scopes,
       ...overrides.extraClaims,
       ...(invalidIssuedAt ? { iat: overrides.invalidIssuedAt } : {}),
-    })
+    } as never)
       .setProtectedHeader({ alg: "RS256", kid: "mcp-test" })
       .setIssuer(overrides.issuer ?? oidc.issuerUrl)
       .setSubject(overrides.subject ?? `client-${clientId}`)
@@ -976,6 +976,13 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     });
     expect(created.statusCode).toBe(201);
     const original = created.json().agent;
+    expect((await ctx.app.inject({
+      method: "GET",
+      url: "/api/integrations/mcp/agents",
+      headers,
+    })).json()).toEqual([
+      expect.objectContaining({ id: original.id, canReregister: false }),
+    ]);
     const issuedAt = Math.floor(Date.now() / 1000) - 5;
     const oldToken = await machineToken(
       payload.clientId,
@@ -999,11 +1006,19 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
         .where(eq(schema.mcpAgentAudit.agentId, original.id)).all(),
     ).toHaveLength(1);
 
-    expect((await ctx.app.inject({
+    const revoked = await ctx.app.inject({
       method: "DELETE",
       url: `/api/integrations/mcp/agents/${original.id}`,
       headers,
-    })).statusCode).toBe(204);
+    });
+    expect(revoked.statusCode).toBe(204);
+    expect((await ctx.app.inject({
+      method: "GET",
+      url: "/api/integrations/mcp/agents",
+      headers,
+    })).json()).toEqual([
+      expect.objectContaining({ id: original.id, canReregister: true }),
+    ]);
     const reset = await ctx.app.inject({
       method: "POST",
       url: `/api/integrations/mcp/agents/${original.id}/reregister`,
@@ -1160,6 +1175,55 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
         canWrite: false,
       },
     })).statusCode).toBe(409);
+  });
+
+  it("serializes a revoke racing explicit re-registration without multiple active mappings", async () => {
+    const owner = await createLinkedMember();
+    const headers = {
+      cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, owner.id, 30).token}`,
+      origin: oidc.publicUrl,
+    };
+    const created = await ctx.app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp/agents",
+      headers,
+      payload: {
+        name: "Racing mapping",
+        scope: "work",
+        credentialType: "pocket_id",
+        issuerUrl: oidc.issuerUrl,
+        clientId: "revoke-reset-race",
+        canRead: true,
+        canWrite: false,
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const agentId = created.json().agent.id as number;
+    const [revoked, reset] = await Promise.all([
+      ctx.app.inject({
+        method: "DELETE",
+        url: `/api/integrations/mcp/agents/${agentId}`,
+        headers,
+      }),
+      ctx.app.inject({
+        method: "POST",
+        url: `/api/integrations/mcp/agents/${agentId}/reregister`,
+        headers,
+        payload: {
+          name: "Racing replacement",
+          scope: "household",
+          canRead: true,
+          canWrite: false,
+        },
+      }),
+    ]);
+    expect(revoked.statusCode).toBe(204);
+    expect([201, 409]).toContain(reset.statusCode);
+    expect(ctx.handle.db.select().from(schema.mcpAgents)
+      .where(eq(schema.mcpAgents.clientId, "revoke-reset-race"))
+      .all().filter((agent) => agent.revokedAt === null)).toHaveLength(
+        reset.statusCode === 201 ? 1 : 0,
+      );
   });
 
   it("requires valid non-future issuance claims on machine tokens only", async () => {

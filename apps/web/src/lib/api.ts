@@ -971,6 +971,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, scope, ...mapping }),
     }),
+  reregisterMcpAgent: (
+    id: number,
+    mapping: {
+      name: string;
+      scope: "household" | "work";
+      canRead: boolean;
+      canWrite: boolean;
+    },
+  ) =>
+    request<McpAgentToken>(
+      `/integrations/mcp/agents/${id}/reregister`,
+      {
+        method: "POST",
+        body: JSON.stringify(mapping),
+      },
+    ),
   revokeMcpAgent: (id: number) =>
     request<void>(`/integrations/mcp/agents/${id}`, {
       method: "DELETE",

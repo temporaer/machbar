@@ -1032,7 +1032,7 @@ export interface McpAgent {
   clientId: string | null;
   canRead: boolean;
   canWrite: boolean;
-  canReregister: boolean;
+  canReregister?: boolean;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;

@@ -27,13 +27,20 @@ describe("MCP agent migrations", () => {
       migrate(legacy.db, { migrationsFolder: oldMigrations });
       legacy.sqlite.pragma("foreign_keys = ON");
       legacy.sqlite.exec(`
-        INSERT INTO members (id, name, color) VALUES (7, 'Original owner', 'blue');
+        INSERT INTO members (id, name, color)
+        VALUES (7, 'Original owner', 'blue'), (8, 'Conflicting owner', 'red');
         INSERT INTO mcp_agents
-          (id, name, member_id, scope, credential_type, issuer_url, client_id)
-        VALUES (11, 'Revoked Pocket ID', 7, 'work', 'pocket_id',
-          'https://id.example', 'owned-client');
+          (id, name, member_id, scope, credential_type, issuer_url, client_id, revoked_at)
+        VALUES
+          (11, 'Revoked Pocket ID', 7, 'work', 'pocket_id',
+            'https://id.example', 'owned-client', '2026-03-01'),
+          (12, 'First ambiguous owner', 7, 'work', 'pocket_id',
+            'https://id.example', 'ambiguous-client', '2026-03-01'),
+          (13, 'Second ambiguous owner', 8, 'work', 'pocket_id',
+            'https://id.example', 'ambiguous-client', '2026-03-02');
         INSERT INTO mcp_client_reservations (issuer_url, client_id)
-        VALUES ('https://id.example', 'owned-client'),
+        VALUES ('https://id.example', 'ambiguous-client'),
+          ('https://id.example', 'owned-client'),
           ('https://id.example', 'deleted-owner-client');
       `);
       runMigrations(legacy.db);
@@ -42,6 +49,7 @@ describe("MCP agent migrations", () => {
         SELECT client_id, owner_member_id FROM mcp_client_reservations
         ORDER BY client_id
       `).all()).toEqual([
+        { client_id: "ambiguous-client", owner_member_id: null },
         { client_id: "deleted-owner-client", owner_member_id: null },
         { client_id: "owned-client", owner_member_id: 7 },
       ]);
