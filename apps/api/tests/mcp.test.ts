@@ -406,6 +406,36 @@ describe("MCP integration", () => {
     }
   });
 
+  it("allows only one concurrent dependency or criterion write for the same revision", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Action" });
+    const first = insertTestTask(ctx.handle.db, { title: "First" });
+    const second = insertTestTask(ctx.handle.db, { title: "Second" });
+    const project = insertTestProject(ctx.handle.db, { title: "Project" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const dependencies = await Promise.all([first.id, second.id].map((dependsOnTaskId) =>
+        client.callTool({ name: "machbar_manage_dependency", arguments: {
+          taskId: task.id, dependsOnTaskId, expectedRevision: task.revision, operation: "add",
+        } }),
+      ));
+      expect(dependencies.filter((response) => !response.isError)).toHaveLength(1);
+      expect(dependencies.filter((response) => response.isError)).toHaveLength(1);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const criteria = await Promise.all(["First", "Second"].map((text) =>
+        client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+          projectId: project.id, expectedRevision: project.revision, operation: "add", text,
+        } }),
+      ));
+      expect(criteria.filter((response) => !response.isError)).toHaveLength(1);
+      expect(criteria.filter((response) => response.isError)).toHaveLength(1);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toHaveLength(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("converts standalone tasks without losing commitments or private visibility", async () => {
     const member = await createMember();
     const other = await createMember("Other");
