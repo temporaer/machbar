@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../test/testUtils";
 import { McpPage } from "./McpPage";
 
-const { createMcpAgent, listMcpAgents } = vi.hoisted(() => ({
+const { createMcpAgent, listMcpAgents, revokeMcpAgent } = vi.hoisted(() => ({
   createMcpAgent: vi.fn(),
   listMcpAgents: vi.fn(),
+  revokeMcpAgent: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => ({
@@ -21,13 +22,14 @@ vi.mock("../lib/api", () => ({
     ]),
     listMcpAgents,
     createMcpAgent,
-    revokeMcpAgent: vi.fn().mockResolvedValue(undefined),
+    revokeMcpAgent,
   },
 }));
 
 describe("McpPage", () => {
   beforeEach(() => {
     listMcpAgents.mockResolvedValue([]);
+    revokeMcpAgent.mockReset().mockResolvedValue(undefined);
     createMcpAgent.mockResolvedValue({
       agent: {
         id: 1,
@@ -181,6 +183,42 @@ describe("McpPage", () => {
       .toHaveTextContent("Widerrufe sie");
     expect(screen.getByRole("button", { name: "Widerrufen" }))
       .toBeInTheDocument();
+  });
+
+  it.each([
+    ["de", "Widerrufen", /Diese Ersatz-Zuordnung ist deaktiviert/, /Zurücksetzen ist nicht möglich/],
+    ["en", "Revoke", /This replacement mapping is disabled/, /Reset is unavailable/],
+  ] as const)("shows actionable recovery before and after revocation in %s", async (
+    locale, revokeLabel, disabledMessage, revokedMessage,
+  ) => {
+    let revokedAt: string | null = null;
+    listMcpAgents.mockImplementation(async () => [{
+      id: 10,
+      name: "Old replacement",
+      memberId: 1,
+      scope: "household",
+      credentialType: "pocket_id",
+      issuerUrl: "https://id.example",
+      clientId: "old-replacement",
+      canRead: true,
+      canWrite: false,
+      canReregister: false,
+      resetUnsafe: true,
+      createdAt: "2026-09-16T08:00:00.000Z",
+      lastUsedAt: null,
+      revokedAt,
+    }]);
+    revokeMcpAgent.mockImplementation(async () => {
+      revokedAt = "2026-09-17T08:00:00.000Z";
+    });
+
+    renderWithProviders(<McpPage />, { locale });
+    expect(await screen.findByText(disabledMessage)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: revokeLabel }));
+    expect(revokeMcpAgent).toHaveBeenCalledWith(10);
+    expect(await screen.findByText(revokedMessage)).toBeInTheDocument();
+    expect(screen.queryByText(disabledMessage)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: revokeLabel })).not.toBeInTheDocument();
   });
 
 });
