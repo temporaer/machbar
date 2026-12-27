@@ -875,7 +875,7 @@ export function createMachbarMcpServer({
     async ({ query, status, limit, cursor }) => {
       const graph = graphFor(db, memberId);
       const normalizedQuery = query?.toLocaleLowerCase();
-      const matches = graph.listProjectsWithComputed()
+      const matches = [...graph.projectsById.values()]
         .filter((project) => project.scope === agentScope)
         .filter((project) =>
           status === undefined
