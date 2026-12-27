@@ -883,15 +883,20 @@ identity fields. An explicit `scope=all` may broaden the Today read projection,
 but never changes mutation attribution. Normal household owner assignment
 remains collaborative rather than becoming a per-record ACL.
 
-The authenticated web app reports foreground presence through
-`POST /api/presence/foreground`. The server binds it to the session member and
+The identity-scoped `RefreshProvider` reports foreground presence through
+`api.recordForegroundPresence` and `POST /api/presence/foreground`, aborting
+its requests when that scope retires. `apps/api/src/routes/presence.ts` binds
+the report to the session member and
 session cookie, uses server time, throttles writes, and retains the latest
 member-wide timestamp across devices in `member_foreground_presence`. Only a
 visible authenticated app visit/return or visible periodic check reports
 presence; ordinary API, machine, SSE, and background requests do not. New
 members have no inactivity baseline until a real foreground visit. The
-critical-attention push fallback reuses Today agenda eligibility and the
-notification outbox after 24 hours without foreground presence. Its
+critical-attention push fallback in `apps/api/src/notifications/criticalAttention.ts`
+reuses the viewer-aware graph, Today agenda eligibility, and the notification
+outbox after 24 hours without foreground presence. The notification runner
+enqueues it and `apps/api/src/notifications/delivery.ts` revalidates and
+dispatches it. Its
 `critical_attention_coverage` rows make each deadline/urgency or handoff
 coverage durable; the runner rechecks presence, current eligibility, and
 subscriptions before dispatch and retry. Compatible pending handoff and
