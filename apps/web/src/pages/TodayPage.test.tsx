@@ -1201,12 +1201,14 @@ describe("TodayPage", () => {
   });
 
   it("folds available work when foreground attention exists and emphasizes real deadlines", async () => {
+    const today = "2026-08-25";
+    vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
     mockedApi.getAgenda.mockResolvedValue({
       ...makeEmptyAgenda(),
       dueToday: [makeTask({
         id: 5,
         title: "Heute erledigen",
-        dueDate: calendarDateForInstant(new Date().toISOString(), "Europe/Berlin")!,
+        dueDate: today,
       })],
       unscheduled: [makeTask({ id: 6, title: "Ohne Termin" })],
       projects: [
@@ -1240,7 +1242,8 @@ describe("TodayPage", () => {
   });
 
   it("emphasizes deadline urgency and importance without changing Today section precedence", async () => {
-    const today = calendarDateForInstant(new Date().toISOString(), "Europe/Berlin")!;
+    const today = "2026-08-25";
+    vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
     const overdue = addIsoCalendarDays(today, -1);
     const soon = addIsoCalendarDays(today, 3);
     const far = addIsoCalendarDays(today, 4);
@@ -1287,6 +1290,8 @@ describe("TodayPage", () => {
   ] as const)(
     "surfaces ready important work in %s while keeping its tree and remaining work in the existing disclosure",
     async (locale, importantHeadingLabel, availableHeadingLabel, importantCue) => {
+      const today = "2026-08-25";
+      vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
       const importantChild = makeTask({
         id: 5022,
         title: "Important eligible child",
@@ -1323,7 +1328,7 @@ describe("TodayPage", () => {
         dueToday: [makeTask({
           id: 5025,
           title: "Deadline attention",
-          dueDate: calendarDateForInstant(new Date().toISOString(), "Europe/Berlin")!,
+          dueDate: today,
         })],
         unscheduled: [candidateTree, routine, blockedTree],
       });

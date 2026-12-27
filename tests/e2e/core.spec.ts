@@ -100,7 +100,15 @@ test("global material results retain keyboard navigation and theme contrast", as
 });
 
 test("Today emphasizes real deadlines and surfaces important ready tasks in both themes", async ({ page, isMobile }) => {
-  const today = calendarDateForInstant(new Date().toISOString(), "Europe/Berlin")!;
+  await page.clock.install({ time: "2026-08-25T00:30:00.000Z" });
+  const today = await page.evaluate(() => {
+    const date = new Date();
+    return [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0"),
+    ].join("-");
+  });
   const soon = addCalendarDays(today, 3);
   const far = addCalendarDays(today, 5);
   const memberId = memberIds.get(page)!;
