@@ -277,6 +277,7 @@ describe("MCP integration", () => {
       "![Scan](paperless:43)",
       "[Manual][manual]",
       "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
     ].join("\n\n");
     const replacementNotes = [
       "Updated prose around the retained attachments.",
@@ -284,6 +285,7 @@ describe("MCP integration", () => {
       "![Scan](paperless:43)",
       "[Manual][manual]",
       "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
     ].join("\n\n");
     const withoutReferenceDefinition = [
       "Updated prose around the retained attachments.",
@@ -295,6 +297,14 @@ describe("MCP integration", () => {
       "[Invoice](paperless:42)",
       "[Manual][manual]",
       "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
+    ].join("\n\n");
+    const withoutReferenceUse = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+      "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
     ].join("\n\n");
     const task = insertTestTask(ctx.handle.db, {
       title: "Reference with Paperless content",
@@ -332,7 +342,7 @@ describe("MCP integration", () => {
         expect(stale.isError).toBe(true);
         expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
           .toMatchObject({ notes: replacementNotes, revision: afterReplace.revision });
-        for (const notes of ["", null, withoutReferenceDefinition, withoutImage]) {
+        for (const notes of ["", null, withoutReferenceDefinition, withoutReferenceUse, withoutImage]) {
           const denied = await client.callTool({ name, arguments: {
             [idField]: item.id, expectedRevision: afterReplace.revision, notes,
           } });

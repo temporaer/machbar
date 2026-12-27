@@ -189,7 +189,12 @@ function paperlessAttachmentCounts(markdown: string | null): Map<string, number>
   const root = fromMarkdown(markdown) as unknown as MarkdownNode;
   const definitions = new Map<string, string>();
   const collectDefinitions = (node: MarkdownNode) => {
-    if (node.type === "definition" && node.identifier && node.url) {
+    if (
+      node.type === "definition" &&
+      node.identifier &&
+      node.url &&
+      !definitions.has(node.identifier)
+    ) {
       definitions.set(node.identifier, node.url);
     }
     for (const child of node.children ?? []) collectDefinitions(child);
