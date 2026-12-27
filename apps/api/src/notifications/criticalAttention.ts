@@ -32,7 +32,7 @@ export interface CriticalAttentionCounts {
   declined: number;
 }
 
-interface AttentionEntry {
+export interface AttentionEntry {
   key: string;
   category: AttentionCategory;
   workItemId: number;
@@ -143,20 +143,23 @@ function liveAttentionEntries(db: Db, memberId: number, now: Date): AttentionEnt
     entries.set(key, { key, category: "incoming", workItemId: handoff.workItemId });
   }
 
-  const declinedItems = new Set(
-    [...entries.values()]
-      .filter((entry) => entry.category === "declined")
-      .map((entry) => entry.workItemId),
-  );
-  return [...entries.values()].filter((entry) =>
-    entry.category === "incoming" ||
-    entry.category === "declined" ||
-    !declinedItems.has(entry.workItemId),
-  );
+  return [...entries.values()];
 }
 
-function countsFor(entries: readonly AttentionEntry[]): CriticalAttentionCounts {
-  return entries.reduce<CriticalAttentionCounts>((counts, entry) => {
+export function countsFor(entries: readonly AttentionEntry[]): CriticalAttentionCounts {
+  const distinct = new Map(entries.map((entry) => [entry.key, entry]));
+  const priority: Record<AttentionCategory, number> = {
+    declined: 0, incoming: 1, overdue: 2, overdueProject: 2,
+    today: 3, todayProject: 3, important: 4,
+  };
+  const byItem = new Map<number, AttentionEntry>();
+  for (const entry of distinct.values()) {
+    const previous = byItem.get(entry.workItemId);
+    if (!previous || priority[entry.category] < priority[previous.category]) {
+      byItem.set(entry.workItemId, entry);
+    }
+  }
+  return [...byItem.values()].reduce<CriticalAttentionCounts>((counts, entry) => {
     counts[entry.category] += 1;
     return counts;
   }, {
@@ -242,22 +245,22 @@ export function enqueueCriticalAttention(db: Db, now = new Date()): number {
 }
 
 /** Revalidates the event's covered facts before dispatch and on each retry. */
-export function criticalAttentionBatchCounts(
+export function criticalAttentionBatchEntries(
   db: Db,
   event: typeof schema.notificationEvents.$inferSelect,
   now = new Date(),
-): CriticalAttentionCounts | null {
+): AttentionEntry[] {
   const covered = db.select({
     coverageKey: schema.criticalAttentionCoverage.coverageKey,
   }).from(schema.criticalAttentionCoverage).where(and(
     eq(schema.criticalAttentionCoverage.memberId, event.recipientMemberId),
     eq(schema.criticalAttentionCoverage.notificationEventId, event.id),
   )).all();
-  if (!covered.length) return null;
+  if (!covered.length) return [];
   const live = new Map(liveAttentionEntries(db, event.recipientMemberId, now)
     .map((entry) => [entry.key, entry]));
   const stillEligible = covered
     .map((row) => live.get(row.coverageKey))
     .filter((entry): entry is AttentionEntry => entry !== undefined);
-  return stillEligible.length ? countsFor(stillEligible) : null;
+  return stillEligible;
 }

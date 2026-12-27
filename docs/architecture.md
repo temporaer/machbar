@@ -894,9 +894,11 @@ critical-attention push fallback reuses Today agenda eligibility and the
 notification outbox after 24 hours without foreground presence. Its
 `critical_attention_coverage` rows make each deadline/urgency or handoff
 coverage durable; the runner rechecks presence, current eligibility, and
-subscriptions before dispatch and retry. Payloads contain aggregate counts,
-not work titles, and a foreground visit does not acknowledge activity or
-handoff attention.
+subscriptions before dispatch and retry. Compatible pending handoff and
+critical-attention events are coalesced per device at dispatch without changing
+event membership; each successful device receives durable receipts for the
+represented events. Payloads contain aggregate counts, not work titles, and a
+foreground visit does not acknowledge activity or handoff attention.
 
 ### Home Assistant
 
