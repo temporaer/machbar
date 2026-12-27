@@ -2,11 +2,16 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { generateKeyPair, jwtVerify, SignJWT } from "jose";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db/client.js";
 import { runMigrations } from "../src/db/migrate.js";
-import { createPocketIdMcpAgent } from "../src/integrations/mcp.js";
+import {
+  createPocketIdMcpAgent,
+  listMcpAgents,
+  reregisterPocketIdMcpAgent,
+} from "../src/integrations/mcp.js";
 
 const drizzleDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
 
@@ -70,6 +75,107 @@ describe("MCP agent migrations", () => {
         last_accepted_iat:
           Math.floor(Date.parse("2026-03-01T00:00:10.000Z") / 1000) + 60,
       });
+      expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      legacy.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a legacy reservation ineligible after 0036 even when an unseen future-iAT token was valid", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "machbar-mcp-future-iat-upgrade-"));
+    const oldMigrations = path.join(dir, "drizzle");
+    cpSync(drizzleDir, oldMigrations, { recursive: true });
+    const journalPath = path.join(oldMigrations, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+      entries: Array<{ idx: number }>;
+    };
+    journal.entries = journal.entries.filter((entry) => entry.idx <= 35);
+    writeFileSync(journalPath, JSON.stringify(journal));
+    const legacy = openDb(path.join(dir, "legacy.sqlite"));
+    try {
+      legacy.sqlite.pragma("foreign_keys = OFF");
+      migrate(legacy.db, { migrationsFolder: oldMigrations });
+      legacy.sqlite.pragma("foreign_keys = ON");
+      legacy.sqlite.exec(`
+        INSERT INTO members (id, name, color)
+        VALUES (7, 'Original owner', 'blue'), (8, 'Other member', 'red');
+        INSERT INTO mcp_agents
+          (id, name, member_id, scope, credential_type, issuer_url, client_id,
+            last_used_at, revoked_at)
+        VALUES
+          (21, 'Legacy client', 7, 'household', 'pocket_id',
+            'https://id.example', 'legacy-client',
+            '2026-12-27T00:00:00.000Z', '2026-12-27T00:01:00.000Z');
+        INSERT INTO mcp_client_reservations
+          (issuer_url, client_id, owner_member_id)
+        VALUES ('https://id.example', 'legacy-client', 7);
+      `);
+
+      const { publicKey, privateKey } = await generateKeyPair("RS256");
+      const issuedAt = Math.floor(Date.now() / 1000) + 3600;
+      const token = await new SignJWT({
+        client_id: "legacy-client",
+        scope: "machbar:mcp:household:read",
+        scp: ["machbar:mcp:household:read"],
+      })
+        .setProtectedHeader({ alg: "RS256" })
+        .setIssuer("https://id.example")
+        .setSubject("client-legacy-client")
+        .setAudience("https://machbar.example/api/mcp")
+        .setIssuedAt(issuedAt)
+        .setExpirationTime(issuedAt + 300)
+        .sign(privateKey);
+      const acceptedByLegacyJwtChecks = await jwtVerify(token, publicKey, {
+        issuer: "https://id.example",
+        audience: "https://machbar.example/api/mcp",
+        requiredClaims: ["exp"],
+        clockTolerance: 60,
+        algorithms: ["RS256"],
+      });
+      expect(acceptedByLegacyJwtChecks.payload.iat).toBe(issuedAt);
+
+      runMigrations(legacy.db);
+      expect(listMcpAgents(legacy.db, 7)).toEqual([
+        expect.objectContaining({
+          id: 21,
+          canReregister: false,
+          resetUnsafe: false,
+        }),
+      ]);
+      expect(() => reregisterPocketIdMcpAgent(legacy.db, {
+        agentId: 21,
+        memberId: 7,
+      })).toThrow(/new client ID/);
+
+      const clock = vi.spyOn(Date, "now")
+        .mockReturnValue((issuedAt - 60) * 1000);
+      try {
+        expect(() => reregisterPocketIdMcpAgent(legacy.db, {
+          agentId: 21,
+          memberId: 7,
+        })).toThrow(/new client ID/);
+      } finally {
+        clock.mockRestore();
+      }
+
+      const newClient = {
+        name: "Replacement",
+        memberId: 7,
+        scope: "household" as const,
+        issuerUrl: "https://id.example",
+        expectedIssuer: "https://id.example",
+        clientId: "new-client",
+        canRead: true,
+        canWrite: false,
+      };
+      expect(createPocketIdMcpAgent(legacy.db, newClient, "/api/mcp").agent)
+        .toMatchObject({ clientId: "new-client", revokedAt: null });
+      expect(() => createPocketIdMcpAgent(
+        legacy.db,
+        { ...newClient, memberId: 8, clientId: "legacy-client" },
+        "/api/mcp",
+      )).toThrow();
       expect(legacy.sqlite.pragma("foreign_key_check")).toEqual([]);
     } finally {
       legacy.close();

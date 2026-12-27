@@ -630,7 +630,7 @@ describe("MCP integration", () => {
     ).toBe(401);
   });
 
-  it("advertises client reset only when Pocket ID MCP OAuth is enabled", async () => {
+  it("never advertises client reset, even when Pocket ID MCP OAuth is enabled", async () => {
     const listEligibleMapping = async (
       mcpOAuth: {
         resourceUrl: string;
@@ -685,7 +685,7 @@ describe("MCP integration", () => {
       requiredScope: "machbar:mcp:household",
     });
     expect(oauthEnabled).toEqual([
-      expect.objectContaining({ canReregister: true }),
+      expect.objectContaining({ canReregister: false }),
     ]);
 
     const oauthDisabled = await listEligibleMapping(null);
