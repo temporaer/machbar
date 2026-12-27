@@ -449,6 +449,19 @@ describe("api.getAgenda memberId scoping", () => {
     );
   });
 
+  it("uses the captured selection date when requesting a Today projection", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2030-01-03T00:30:00.000Z"));
+    const fetchMock = mockFetchOnce({
+      text: async () => JSON.stringify({ planned: [], overdue: [], dueToday: [], dueSoon: [], shared: [] }),
+    });
+    await api.getAgenda(7, "mine", "2030-01-02");
+
+    expect((fetchMock.mock.calls[0] as [string])[0]).toBe(
+      "/api/agenda/today?memberId=7&scope=mine&date=2030-01-02",
+    );
+  });
+
   it("omits only memberId for a mine request with null or no member", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2030, 0, 2, 0, 30));

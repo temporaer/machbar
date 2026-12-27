@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { calendarDateForInstant } from "@machbar/shared";
 import { addIsoCalendarDays } from "./naturalDate";
 import { todayTaskEmphasis } from "./attentionTone";
 
 describe("todayTaskEmphasis", () => {
-  const now = new Date("2026-08-25T00:30:00.000Z");
-  const today = calendarDateForInstant(now.toISOString(), "Europe/Berlin")!;
+  const today = "2026-08-24";
   const overdue = addIsoCalendarDays(today, -1);
   const soon = addIsoCalendarDays(today, 3);
   const far = addIsoCalendarDays(today, 4);
@@ -27,27 +25,30 @@ describe("todayTaskEmphasis", () => {
     "classifies priority %s and deadline %s as %s",
     (priority, dueDate, expected) => {
       expect(
-        todayTaskEmphasis({ priority, dueDate }, "Europe/Berlin", now),
+        todayTaskEmphasis({ priority, dueDate }, today),
       ).toBe(expected);
     },
   );
 
-  it("uses the household calendar date at midnight boundaries", () => {
-    const dueInThreeBerlinDays = addIsoCalendarDays(today, 3);
-
+  it("uses only the captured agenda date across differing browser and household timezones", () => {
+    const householdLocalDate = "2026-08-25";
     expect(
       todayTaskEmphasis(
-        { priority: 2, dueDate: dueInThreeBerlinDays },
-        "Europe/Berlin",
-        now,
+        { priority: 2, dueDate: "2026-08-27" },
+        today,
       ),
     ).toBe("important-urgent");
     expect(
       todayTaskEmphasis(
-        { priority: 2, dueDate: dueInThreeBerlinDays },
-        "America/Los_Angeles",
-        now,
+        { priority: 2, dueDate: "2026-08-28" },
+        today,
       ),
     ).toBe("important");
+    expect(
+      todayTaskEmphasis(
+        { priority: 2, dueDate: "2026-08-28" },
+        householdLocalDate,
+      ),
+    ).toBe("important-urgent");
   });
 });

@@ -1,4 +1,4 @@
-import { calendarDateForInstant, type Task } from "@machbar/shared";
+import type { Task } from "@machbar/shared";
 import { addIsoCalendarDays } from "./naturalDate";
 
 /**
@@ -21,14 +21,12 @@ export type TodayTaskEmphasis =
 
 export function todayTaskEmphasis(
   task: Pick<Task, "priority" | "dueDate">,
-  timezone: string,
-  now = new Date(),
+  agendaDate: string | undefined,
 ): TodayTaskEmphasis {
-  const today = calendarDateForInstant(now.toISOString(), timezone);
   const urgent = Boolean(
     task.dueDate &&
-      today &&
-      task.dueDate <= addIsoCalendarDays(today, 3),
+      agendaDate &&
+      task.dueDate <= addIsoCalendarDays(agendaDate, 3),
   );
   const important = task.priority !== null && task.priority <= 2;
 

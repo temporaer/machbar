@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type AgendaScope } from "../lib/api";
+import { api, browserCalendarDate, type AgendaScope } from "../lib/api";
 import type { Task } from "@machbar/shared";
 import { useAsync } from "../lib/useAsync";
 import { useIdentity } from "../lib/identity";
@@ -62,10 +62,14 @@ export function TodayPage() {
     refreshError,
     reload,
   } = useAsync(
-    async () => ({
-      selectionKey: agendaSelectionKey,
-      agenda: await api.getAgenda(currentMemberId, scope),
-    }),
+    async () => {
+      const selectionDate = browserCalendarDate();
+      return {
+        selectionKey: agendaSelectionKey,
+        selectionDate,
+        agenda: await api.getAgenda(currentMemberId, scope, selectionDate),
+      };
+    },
     [currentMemberId, scope],
     accessResource,
   );
@@ -81,6 +85,10 @@ export function TodayPage() {
     loadedAgenda?.selectionKey === agendaSelectionKey
       ? loadedAgenda.agenda
       : null;
+  const agendaDate =
+    loadedAgenda?.selectionKey === agendaSelectionKey
+      ? loadedAgenda.selectionDate
+      : undefined;
   const incomingHandoffs = handoffs.filter((handoff) => handoff.direction === "incoming" && handoff.status === "pending");
   const outgoingHandoffs = handoffs.filter((handoff) =>
     handoff.direction === "outgoing" &&
@@ -223,6 +231,7 @@ export function TodayPage() {
           showSwipeHint={false}
           compactDescendants
           attentionTone={toneBySection[section.key]}
+          {...(agendaDate ? { attentionDate: agendaDate } : {})}
         />
       ) : null}
       {projectsByBucket[section.key].length > 0 ? (
@@ -361,6 +370,7 @@ export function TodayPage() {
                         showSwipeHint={false}
                         compactDescendants
                         attentionTone="revisit"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
                       />
                     </div>
                   ) : null}
@@ -385,6 +395,7 @@ export function TodayPage() {
                         showSwipeHint={false}
                         compactDescendants
                         attentionTone="available"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
                       />
                     </div>
                   ) : null}
@@ -401,6 +412,7 @@ export function TodayPage() {
                         showSwipeHint={false}
                         compactDescendants
                         attentionTone="available"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
                       />
                     </details>
                   ) : null}

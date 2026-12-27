@@ -47,6 +47,8 @@ export interface TaskOutlineProps {
   compactDescendants?: boolean;
   /** Optional Today-only emphasis shared by every row in this compiled list. */
   attentionTone?: AttentionTone;
+  /** Calendar date used by the loaded Today agenda projection. */
+  attentionDate?: string;
 }
 
 export function TaskOutline({
@@ -59,6 +61,7 @@ export function TaskOutline({
   nextActionInfo,
   compactDescendants = false,
   attentionTone,
+  attentionDate,
 }: TaskOutlineProps) {
   const strings = useStrings();
   const taskActions = useTaskActions();
@@ -84,7 +87,8 @@ export function TaskOutline({
         {roots.map(task => {
           const row = <TaskRow task={task} parentTask={null} depth={0}
             showRevisitDate={showRevisitDate} compactDescendants={compactDescendants}
-            {...(attentionTone ? { attentionTone } : {})} />;
+            {...(attentionTone ? { attentionTone } : {})}
+            {...(attentionDate ? { attentionDate } : {})} />;
           return <OutlineOrganizeProvider key={task.id} value={actualIds.has(task.id) ? organize.value : null}>{row}</OutlineOrganizeProvider>;
         })}
       </ul>

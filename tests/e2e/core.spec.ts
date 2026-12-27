@@ -197,6 +197,103 @@ test("Today emphasizes real deadlines and surfaces important ready tasks in both
   }
 });
 
+test.describe("Today urgency uses the loaded agenda date", () => {
+  test.use({ timezoneId: "America/Los_Angeles" });
+
+  test("matches the browser-date agenda cutoff when household date differs", async ({ page }) => {
+    await page.clock.install({ time: "2026-08-25T00:30:00.000Z" });
+    const previousTimezone = (await (await page.request.get("/api/settings/household")).json()).timezone;
+    const memberId = memberIds.get(page)!;
+    const owner = { ownerMemberId: memberId, ownerInheritanceMode: "explicit" };
+    let scheduledDeadline: { id: number; title: string } | undefined;
+    let deadlineOutsideWindow: { id: number; title: string } | undefined;
+
+    try {
+      const changedTimezone = await page.request.put("/api/settings/household", {
+        data: { timezone: "Europe/Berlin" },
+      });
+      expect(changedTimezone.ok()).toBe(true);
+      const plannedDeadlineTask = await task(page, {
+        title: `Planned deadline in window ${randomUUID()}`,
+        dueDate: "2026-08-27",
+        scheduledDate: "2026-08-24",
+        ...owner,
+      });
+      scheduledDeadline = plannedDeadlineTask;
+      const outsideDeadlineTask = await task(page, {
+        title: `Deadline outside window ${randomUUID()}`,
+        dueDate: "2026-08-28",
+        ...owner,
+      });
+      deadlineOutsideWindow = outsideDeadlineTask;
+      const projection = await (await page.request.get(
+        `/api/agenda/today?memberId=${memberId}&scope=mine&date=2026-08-24`,
+      )).json();
+      expect(projection.planned.map((item: { id: number }) => item.id)).toContain(plannedDeadlineTask.id);
+      expect(projection.dueSoon.map((item: { id: number }) => item.id)).not.toContain(plannedDeadlineTask.id);
+      expect(projection.unscheduled.map((item: { id: number }) => item.id)).toContain(outsideDeadlineTask.id);
+      expect(projection.dueSoon.map((item: { id: number }) => item.id)).not.toContain(outsideDeadlineTask.id);
+
+      const agendaRequest = page.waitForRequest(request =>
+        new URL(request.url()).pathname === "/api/agenda/today",
+      );
+      await page.goto("/#/today");
+      expect(new URL((await agendaRequest).url()).searchParams.get("date")).toBe("2026-08-24");
+      const plannedRow = page.locator(`[data-workitem-id="${plannedDeadlineTask.id}"]`);
+      const outsideRow = page.locator(`[data-workitem-id="${outsideDeadlineTask.id}"]`);
+      await expect(plannedRow).toHaveClass(/task-row-attention-urgent/);
+      await expect(outsideRow).toHaveClass(/task-row-attention-neutral/);
+      await expect(plannedRow.getByRole("button", {
+        name: `${plannedDeadlineTask.title} — Dringend`,
+      })).toBeVisible();
+      await page.locator(".today-page details.section").filter({
+        hasText: "Weitere machbare Aufgaben",
+      }).locator("summary").click();
+      await expect(outsideRow.getByRole("button", {
+        name: outsideDeadlineTask.title,
+      })).toBeVisible();
+    } finally {
+      if (scheduledDeadline) await page.request.delete(`/api/tasks/${scheduledDeadline.id}`);
+      if (deadlineOutsideWindow) await page.request.delete(`/api/tasks/${deadlineOutsideWindow.id}`);
+      await page.request.put("/api/settings/household", { data: { timezone: previousTimezone } });
+    }
+  });
+});
+
+test("canonical priority edits refresh Today’s important-work partition", async ({ page }) => {
+  const item = await task(page, {
+    title: `Promote after confirmed priority ${randomUUID()}`,
+    priority: 3,
+    ownerMemberId: memberIds.get(page)!,
+    ownerInheritanceMode: "explicit",
+  });
+  try {
+    await page.goto("/#/today");
+    const row = page.locator(`[data-workitem-id="${item.id}"]`);
+    await expect(row).toBeVisible();
+    await row.locator(".task-row-main").click();
+    const detail = page.getByRole("dialog", { name: "Details" });
+    await expect(detail).toBeVisible();
+    await detail.getByRole("button", { name: /Priorität.*Normal/ }).click();
+    const priorityChoices = page.getByRole("group", { name: "Priorität" });
+    await priorityChoices.getByRole("button", { name: "2", exact: true }).click();
+
+    await expect.poll(async () =>
+      (await (await page.request.get(`/api/tasks/${item.id}`)).json()).priority,
+    ).toBe(2);
+    const importantSection = page.locator(".today-page .section").filter({
+      hasText: "Weitere wichtige Aufgaben",
+    });
+    await expect(importantSection.locator(`[data-workitem-id="${item.id}"]`)).toHaveCount(1);
+    const availableSection = page.locator(".today-page details.section").filter({
+      hasText: "Weitere machbare Aufgaben",
+    });
+    await expect(availableSection.locator(`[data-workitem-id="${item.id}"]`)).toHaveCount(0);
+  } finally {
+    await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
 test("material previews keep links accessible and long labels within both views", async ({ page }, testInfo) => {
   const longTitle = `Parent${"x".repeat(160)}`;
   const domain = `${"a".repeat(60)}.example.com`;

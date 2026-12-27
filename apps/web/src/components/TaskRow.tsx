@@ -68,6 +68,8 @@ export interface TaskRowProps {
   compactDescendants?: boolean;
   /** Optional compiled-view emphasis; status styling remains the fallback. */
   attentionTone?: AttentionTone;
+  /** Calendar date used by the loaded Today agenda projection. */
+  attentionDate?: string;
 }
 
 /** Short, status-like label for the primary-swipe reveal background. */
@@ -97,6 +99,7 @@ export function TaskRow({
   showRevisitDate = false,
   compactDescendants = false,
   attentionTone,
+  attentionDate,
 }: TaskRowProps) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -135,7 +138,7 @@ export function TaskRow({
   const task = taskProp;
   const isReference = task.kind === "reference";
   const todayEmphasis = attentionTone
-    ? todayTaskEmphasis(task, householdTimezone)
+    ? todayTaskEmphasis(task, attentionDate)
     : null;
   const todayEmphasisLabel =
     todayEmphasis === "important-urgent"
@@ -717,6 +720,7 @@ export function TaskRow({
               depth={depth + 1}
               compactDescendants={compactDescendants}
               {...(attentionTone ? { attentionTone } : {})}
+              {...(attentionDate ? { attentionDate } : {})}
             />
           ))}
           {hiddenTerminalChildren.length > 0 && showHiddenTerminal
@@ -728,6 +732,7 @@ export function TaskRow({
                   depth={depth + 1}
                   compactDescendants={compactDescendants}
                   {...(attentionTone ? { attentionTone } : {})}
+                  {...(attentionDate ? { attentionDate } : {})}
                 />
               ))
             : null}
