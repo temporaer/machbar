@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { calendarDateForInstant, type ReviewItem } from "@machbar/shared";
+import { ACTIVITY_ACTOR_HEADER, calendarDateForInstant, type ReviewItem } from "@machbar/shared";
 import { randomUUID } from "node:crypto";
 
 const pageErrors = new WeakMap<Page, string[]>();
@@ -22,6 +22,54 @@ async function task(page: Page, extra: object = {}) {
   expect(result.status()).toBe(201);
   return result.json();
 }
+
+test.describe("foreground presence", () => {
+test.use({ serviceWorkers: "block" });
+test("authenticated browser foreground presence follows real visibility and never sends an actor selector", async ({ page }) => {
+  const memberId = memberIds.get(page)!;
+  await page.clock.install({ time: "2026-12-27T12:00:00.000Z" });
+  const presenceHeaders: Record<string, string>[] = [];
+  await page.route("**/api/auth/status", route => route.fulfill({
+    json: {
+      enabled: true,
+      authenticated: true,
+      member: { id: memberId, name: "Browser member", color: "#123456", pictureUrl: null, managedByOidc: true },
+    },
+  }));
+  await page.route("**/api/responsibility-handoffs", route => route.fulfill({ json: [] }));
+  await page.route("**/api/presence/foreground", async route => {
+    presenceHeaders.push(route.request().headers());
+    await route.fulfill({ status: 204 });
+  });
+
+  await page.goto("/#/today");
+  await expect.poll(() => presenceHeaders.length).toBe(1);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.fastForward(5 * 60 * 1_000 + 1);
+  expect(presenceHeaders).toHaveLength(1);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect.poll(() => presenceHeaders.length).toBe(2);
+  await page.clock.fastForward(5 * 60 * 1_000);
+  await expect.poll(() => presenceHeaders.length).toBe(3);
+
+  for (const headers of presenceHeaders) {
+    expect(headers[ACTIVITY_ACTOR_HEADER]).toBeUndefined();
+  }
+  const forged = await page.request.post("/api/presence/foreground", {
+    headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) },
+  });
+  expect(forged.status()).toBe(401);
+});
+});
 
 function addCalendarDays(value: string, days: number) {
   const date = new Date(`${value}T00:00:00.000Z`);

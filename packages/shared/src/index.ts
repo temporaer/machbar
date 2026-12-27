@@ -72,6 +72,7 @@ export const notificationKinds = [
   "task_reminder",
   "context_entered",
   "responsibility_handoff_batch",
+  "critical_attention_batch",
 ] as const;
 export const pushNotificationPreferenceKinds = [
   "task_reminder",

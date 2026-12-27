@@ -7,6 +7,7 @@ import {
   type PushTransport,
 } from "./delivery.js";
 import { enqueueDueReminders, enqueueOverdueResponsibilityHandoffs } from "./outbox.js";
+import { enqueueCriticalAttention } from "./criticalAttention.js";
 
 const POLL_INTERVAL_MS = 15_000;
 
@@ -29,6 +30,7 @@ export function registerNotificationRunner(
     inFlight = (async () => {
       try {
         enqueueDueReminders(db);
+        enqueueCriticalAttention(db);
         enqueueOverdueResponsibilityHandoffs(db);
         await dispatchNotificationEvents(db, transport, {
           error: (message, context) => app.log.error(context ?? {}, message),

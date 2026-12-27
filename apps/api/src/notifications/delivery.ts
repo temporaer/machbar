@@ -9,6 +9,7 @@ import * as schema from "../db/schema.js";
 import type { VapidConfig } from "../env.js";
 import { hasOpenDescendants, pendingResponsibilityHandoffBatchCount } from "./outbox.js";
 import { notificationCatalog } from "./locales.js";
+import { criticalAttentionBatchCounts } from "./criticalAttention.js";
 
 export interface PushSendOptions {
   /** Web Push TTL in seconds — how long the push service should retain an
@@ -59,6 +60,9 @@ function tagFor(
   }
   if (event.kind === "responsibility_handoff_batch") {
     return `responsibility-handoff:${event.recipientMemberId}`;
+  }
+  if (event.kind === "critical_attention_batch") {
+    return `critical-attention:${event.recipientMemberId}`;
   }
   return `${event.entityType}:${event.entityId}:assigned`;
 }
@@ -128,7 +132,9 @@ export function buildNotificationPayload(
     title: copy.title,
     body: copy.body(actorName, event.entityTitle),
     tag: tagFor(event),
-    entity: event.kind === "responsibility_handoff_batch" ? null : { type: event.entityType, id: event.entityId },
+    entity: event.kind === "responsibility_handoff_batch" || event.kind === "critical_attention_batch"
+      ? null
+      : { type: event.entityType, id: event.entityId },
     recipientMemberId: event.recipientMemberId,
     actions: actionKinds.map((action) => ({
       action,
@@ -234,6 +240,17 @@ export async function dispatchNotificationEvents(
       }
       deliveryEvent = { ...event, entityTitle: String(count) };
     }
+    if (event.kind === "critical_attention_batch") {
+      const counts = criticalAttentionBatchCounts(db, event, now);
+      if (counts === null) {
+        db.update(schema.notificationEvents)
+          .set({ processedAt: now.toISOString() })
+          .where(eq(schema.notificationEvents.id, event.id))
+          .run();
+        continue;
+      }
+      deliveryEvent = { ...event, entityTitle: JSON.stringify(counts) };
+    }
     const preferences = db
       .select()
       .from(schema.pushNotificationPreferences)
@@ -280,6 +297,16 @@ export async function dispatchNotificationEvents(
       // even though the event as a whole is still pending because a
       // different subscription is still failing.
       if (alreadyDelivered.has(subscription.id)) continue;
+      let deliverySubscription = subscription;
+      if (event.kind === "critical_attention_batch") {
+        const currentSubscription = db.select().from(schema.pushSubscriptions)
+          .where(and(
+            eq(schema.pushSubscriptions.id, subscription.id),
+            eq(schema.pushSubscriptions.memberId, event.recipientMemberId),
+          )).get();
+        if (!currentSubscription) continue;
+        deliverySubscription = currentSubscription;
+      }
       if (event.kind === "responsibility_handoff_batch") {
         const count = pendingResponsibilityHandoffBatchCount(db, event.recipientMemberId, event.sourceKey);
         if (count === null) {
@@ -288,14 +315,22 @@ export async function dispatchNotificationEvents(
         }
         deliveryEvent = { ...event, entityTitle: String(count) };
       }
-      const payload = buildNotificationPayload(db, deliveryEvent, subscription.locale);
+      if (event.kind === "critical_attention_batch") {
+        const counts = criticalAttentionBatchCounts(db, event, now);
+        if (counts === null) {
+          hadTransientFailure = false;
+          break;
+        }
+        deliveryEvent = { ...event, entityTitle: JSON.stringify(counts) };
+      }
+      const payload = buildNotificationPayload(db, deliveryEvent, deliverySubscription.locale);
       try {
         await transport.send(
           {
-            endpoint: subscription.endpoint,
+            endpoint: deliverySubscription.endpoint,
             keys: {
-              p256dh: subscription.p256dh,
-              auth: subscription.auth,
+              p256dh: deliverySubscription.p256dh,
+              auth: deliverySubscription.auth,
             },
           },
           JSON.stringify(payload),
