@@ -302,15 +302,30 @@ test("canonical priority edits refresh Today’s important-work partition", asyn
   }
 });
 
-test("material previews keep links accessible and long labels within both views", async ({ page }, testInfo) => {
+test("material cards keep mixed content and independent actions in both views", async ({ page }, testInfo) => {
   const longTitle = `Parent${"x".repeat(160)}`;
   const domain = `${"a".repeat(60)}.example.com`;
+  const unsolicitedImageRequests: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("tracking-pixel.png")) {
+      unsolicitedImageRequests.push(request.url());
+    }
+  });
   const projectResponse = await page.request.post("/api/projects", {
     data: { title: longTitle },
   });
   expect(projectResponse.status()).toBe(201);
   const project = await projectResponse.json();
   const parent = await task(page, { title: longTitle, projectId: project.id });
+  const adjacentAction = await task(page, {
+    title: `Adjacent action ${randomUUID()}`,
+    projectId: project.id,
+  });
+  await task(page, {
+    title: `Adjacent child action ${randomUUID()}`,
+    projectId: project.id,
+    parentTaskId: parent.id,
+  });
   const title = `Material ${randomUUID()}`;
   const materialResponse = await page.request.post("/api/tasks", {
     data: {
@@ -318,10 +333,30 @@ test("material previews keep links accessible and long labels within both views"
       kind: "reference",
       projectId: project.id,
       parentTaskId: parent.id,
-      notes: `[Quelle](https://${domain}/path)\n\n${"Notes ".repeat(80)} [Hidden link](https://other.example)`,
+      notes: `[Quelle](https://${domain}/path)\n\n${"Notes ".repeat(80)} [Reiseplan](https://${domain}/plan) [Further reading](https://other.example)\n\n![Extern](https://tracker.example/tracking-pixel.png)\n\n![Relativ](/tracking-pixel.png)\n\n![Beleg](paperless:41)\n\n[Ticket](paperless:42)`,
     },
   });
   expect(materialResponse.status()).toBe(201);
+  const material = await materialResponse.json();
+  const nestedAction = await task(page, {
+    title: `Material child action ${randomUUID()}`,
+    projectId: project.id,
+    parentTaskId: material.id,
+  });
+  const standaloneResponse = await page.request.post("/api/tasks", {
+    data: { title: `Standalone material ${randomUUID()}`, kind: "reference" },
+  });
+  expect(standaloneResponse.status()).toBe(201);
+  const standalone = await standaloneResponse.json();
+  const standaloneChild = await task(page, {
+    title: `Standalone child ${randomUUID()}`,
+    parentTaskId: standalone.id,
+  });
+  const standalonePeer = await task(page, { title: `Standalone peer ${randomUUID()}` });
+
+  await page.context().route("https://other.example/**", route =>
+    route.fulfill({ status: 200, contentType: "text/html", body: "Opened" }),
+  );
 
   for (const route of [`/#/projects/${project.id}`, "/#/more/all"]) {
     await page.goto(route);
@@ -337,19 +372,58 @@ test("material previews keep links accessible and long labels within both views"
     const card = page.locator(".material-card").filter({ hasText: title });
     await expect(card).toBeVisible();
     if (route.includes("/projects/")) {
-      expect(await page.locator(".task-row-reference-glyph").count()).toBe(1);
-      await expect(page.locator(".task-row-reference-glyph svg")).toHaveCount(1);
-      expect(await card.locator(".material-card-icon").evaluate(node => getComputedStyle(node).display)).toBe("none");
-    } else {
-      expect(await card.locator(".material-card-icon").evaluate(node => getComputedStyle(node).display)).not.toBe("none");
-      await expect(card.locator(".material-card-icon svg")).toHaveCount(1);
+      const row = page.locator(`[data-workitem-id="${material.id}"]`);
+      await expect(row).toHaveClass(/task-row-reference/);
+      expect(await page.locator(".task-row-reference-glyph").count()).toBe(0);
+      await expect(page.locator(`[data-workitem-id="${adjacentAction.id}"]`))
+        .toHaveClass(/task-row-surface-actionable/);
+      await expect(row.locator(":scope > .task-row-content .task-row-checkbox")).toHaveCount(0);
+      await expect(row.locator(":scope > .task-row-content .task-row-owner-avatar")).toHaveCount(0);
+      await expect(row.getByRole("button", { name: `Verschieben: ${title}` }))
+        .toBeVisible();
     }
+    await expect(card.locator(".material-card-icon svg")).toHaveCount(1);
+    await expect(card.locator(".material-card-kind")).toHaveText("Material");
     const open = card.getByRole("button", { name: `Material öffnen: ${title}` });
-    const source = card.getByRole("link", { name: `Link öffnen: ${domain}` });
+    const source = card.getByRole("link", { name: `Link öffnen: Quelle, ${domain}` });
     await expect(source).toBeVisible();
+    await expect(source).toHaveAttribute("href", `https://${domain}/path`);
+    await expect(source).toHaveAttribute("target", "_blank");
+    await expect(source).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(card.getByRole("link", { name: "Reiseplan" }))
+      .toHaveAttribute("href", `https://${domain}/plan`);
+    await expect(card.getByRole("link", { name: "Further reading" }))
+      .toHaveAttribute("href", "https://other.example");
+    const additionalLink = card.getByRole("link", { name: "Further reading" });
+    expect(await additionalLink.evaluate(link => {
+      const bounds = link.getBoundingClientRect();
+      const notes = link.closest(".material-card-notes")!.getBoundingClientRect();
+      return bounds.top >= notes.top && bounds.bottom <= notes.bottom;
+    })).toBe(true);
+    const popupPromise = page.waitForEvent("popup");
+    await additionalLink.click();
+    const popup = await popupPromise;
+    await popup.waitForURL("https://other.example/");
+    await popup.close();
+    if (route.includes("/projects/")) {
+      const childContent = page.locator(`[data-workitem-id="${nestedAction.id}"] > .task-row-content`);
+      const peerContent = page.locator(`[data-workitem-id="${adjacentAction.id}"] > .task-row-content`);
+      await expect(childContent).toHaveCSS("border-top-width", await peerContent.evaluate(node => getComputedStyle(node).borderTopWidth));
+      await expect(childContent).toHaveCSS("padding-left", await peerContent.evaluate(node => getComputedStyle(node).paddingLeft));
+    }
+    await expect(card.locator(".paperless-attachment-tile")).toHaveCount(2);
+    expect(await source.evaluate(node => node.closest("button"))).toBeNull();
+    expect(await open.evaluate(node => node.closest("a"))).toBeNull();
     expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    await expect(card.locator(".material-card-notes a")).toHaveCount(0);
+    await expect(card.locator(".material-card-notes a")).toHaveCount(2);
+    const materialImages = await card.locator("img").evaluateAll(images =>
+      images.map(image => image.getAttribute("src")),
+    );
+    expect(materialImages).toContain("/api/integrations/paperless/documents/41/thumbnail");
+    expect(materialImages.every(src =>
+      src?.startsWith("/api/integrations/paperless/documents/"),
+    )).toBe(true);
     // The Pixel emulation has no hardware keyboard, so its Tab focus order is
     // not representative. Keep the keyboard-accessibility assertion on desktop.
     if (!testInfo.project.use.isMobile) {
@@ -358,10 +432,82 @@ test("material previews keep links accessible and long labels within both views"
       await expect(source).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(source).not.toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(additionalLink).toBeFocused();
+      const keyboardPopupPromise = page.waitForEvent("popup");
+      await page.keyboard.press("Enter");
+      const keyboardPopup = await keyboardPopupPromise;
+      await keyboardPopup.waitForURL("https://other.example/");
+      await keyboardPopup.close();
     }
   }
+  expect(unsolicitedImageRequests).toEqual([]);
+
+  await page.goto("/#/more/all");
+  await page.getByRole("button", { name: "Filter zurücksetzen" }).click();
+  const childContent = page.locator(`[data-workitem-id="${standaloneChild.id}"] > .task-row-content`);
+  const peerContent = page.locator(`[data-workitem-id="${standalonePeer.id}"] > .task-row-content`);
+  await expect(childContent).toBeVisible();
+  await expect(peerContent).toBeVisible();
+  for (const property of ["border-top-width", "padding-left"] as const) {
+    await expect(childContent).toHaveCSS(property, await peerContent.evaluate(
+      (node, name) => getComputedStyle(node).getPropertyValue(name), property,
+    ));
+  }
+  const childControls = childContent.locator(":scope > .task-row-leading-controls");
+  const peerControls = peerContent.locator(":scope > .task-row-leading-controls");
+  await expect(childControls).toHaveCSS("flex-basis", await peerControls.evaluate(
+    node => getComputedStyle(node).flexBasis,
+  ));
+
+  await page.goto(`/#/projects/${project.id}`);
+  const projectCard = page.locator(".material-card").filter({ hasText: title });
+  const materialTitle = projectCard.getByRole("button", { name: `Material öffnen: ${title}` });
+  await materialTitle.focus();
+  await page.keyboard.press("Enter");
+  const detail = page.getByRole("dialog", { name: "Details", exact: true });
+  await expect(detail).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Als Aufgabe behandeln" }))
+    .toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(materialTitle).toBeFocused();
+
+  let referenceMoves = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" &&
+      request.url().endsWith(`/api/tasks/${material.id}/move`)) referenceMoves += 1;
+  });
+  const moveHandle = page.locator(`[data-workitem-id="${material.id}"]`)
+    .getByRole("button", { name: `Verschieben: ${title}` });
+  const projectTree = await (await page.request.get(`/api/projects/${project.id}`)).json();
+  const referenceIndex = projectTree.tasks
+    .find((item: { id: number }) => item.id === parent.id)
+    .children.findIndex((item: { id: number }) => item.id === material.id);
+  await moveHandle.focus();
+  await page.keyboard.press(referenceIndex === 0 ? "ArrowDown" : "ArrowUp");
+  await expect.poll(() => referenceMoves).toBe(1);
+
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+    await page.reload();
+    const themedCard = page.locator(".material-card").filter({ hasText: title });
+    await expect(themedCard).toBeVisible();
+    expect(await themedCard.evaluate(node => getComputedStyle(node).backgroundColor))
+      .not.toBe("rgba(0, 0, 0, 0)");
+    await expect(page.locator(`[data-workitem-id="${material.id}"]`))
+      .not.toHaveClass(/task-row-attention-/);
+  }
+
+  await page.goto("/#/more");
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.goto(`/#/projects/${project.id}`);
+  await expect(page.locator(".material-card").filter({ hasText: title })
+    .getByRole("link", { name: `Open link: Quelle, ${domain}` })).toBeVisible();
+
   const deletion = await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
   expect(deletion.ok()).toBe(true);
+  await page.request.delete(`/api/tasks/${standalone.id}`);
+  await page.request.delete(`/api/tasks/${standalonePeer.id}`);
 });
 
 async function prerequisiteDestination(page: Page) {

@@ -110,6 +110,14 @@ const previewComponents: Components = {
   },
 };
 
+const inertExternalImage: NonNullable<Components["img"]> = ({ src, alt = "" }) => {
+  const paperlessId = paperlessDocumentId(src);
+  if (paperlessId !== null) {
+    return <PaperlessImage id={paperlessId} alt={alt} />;
+  }
+  return <span>{alt}</span>;
+};
+
 const checklistContext = createContext<{
   value: string;
   onToggle: (value: string) => void;
@@ -157,6 +165,7 @@ export interface MarkdownNotesProps {
   value: string;
   className?: string;
   interactive?: boolean;
+  allowExternalImages?: boolean;
   onChecklistToggle?: ((value: string) => void) | undefined;
   checklistDisabled?: boolean;
 }
@@ -164,12 +173,22 @@ export interface MarkdownNotesProps {
 /**
  * Displays user-authored notes without interpreting raw HTML.
  */
-export function MarkdownNotes({ value, className, interactive = true, onChecklistToggle, checklistDisabled = false }: MarkdownNotesProps) {
+export function MarkdownNotes({ value, className, interactive = true, allowExternalImages = true, onChecklistToggle, checklistDisabled = false }: MarkdownNotesProps) {
+  const components = !interactive
+    ? previewComponents
+    : onChecklistToggle
+      ? checklistComponents
+      : markdownComponents;
+  const safeComponents =
+    interactive && !allowExternalImages
+      ? { ...components, img: inertExternalImage }
+      : components;
+
   return (
     <div className={["markdown-notes", className].filter(Boolean).join(" ")}>
       <checklistContext.Provider value={interactive && onChecklistToggle ? { value, onToggle: onChecklistToggle, disabled: checklistDisabled } : null}>
       <ReactMarkdown
-        components={interactive ? (onChecklistToggle ? checklistComponents : markdownComponents) : previewComponents}
+        components={safeComponents}
         remarkPlugins={noteMarkdownPlugins}
         urlTransform={transformMarkdownUrl}
       >

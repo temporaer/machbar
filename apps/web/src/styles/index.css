@@ -3432,6 +3432,15 @@ details[open] > .disclosure-summary::after {
   --task-row-surface: color-mix(in srgb, var(--color-danger) 7%, var(--color-surface));
 }
 
+.task-row-reference {
+  --task-row-accent: var(--color-text-muted);
+  --task-row-border: var(--color-border);
+  --task-row-surface: var(--color-surface);
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+
 /* Today gives one restrained Eisenhower cue per task, not a second color layer. */
 .task-row-attention-neutral:not(.task-row-surface-waiting):not(.task-row-surface-someday):not(.task-row-surface-done):not(.task-row-surface-cancelled) {
   --task-row-accent: var(--color-text-muted);
@@ -3632,6 +3641,19 @@ details[open] > .disclosure-summary::after {
 
 .task-row-content.compact.has-owner {
   min-height: 0;
+}
+
+.task-row-reference > .task-row-content {
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+}
+
+.task-row-reference > .task-row-content > .task-row-leading-controls:not(.has-drag-handle) {
+  flex-basis: 0;
+  width: 0;
+  gap: 0;
 }
 
 /*
@@ -4396,35 +4418,24 @@ details[open] > .disclosure-summary::after {
 .material-card {
   min-width: 0;
   overflow-wrap: anywhere;
-  padding: 10px 12px;
+  padding: 9px 11px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-surface-alt) 55%, var(--color-surface));
 }
 
 .material-card-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
 }
 
 .material-card-inline {
-  padding: 0;
-  border: 0;
-  background: transparent;
+  padding: 7px 9px;
 }
 
 .material-card-inline .material-card-heading {
-  display: flex;
-  gap: 8px;
-}
-
-.material-card-inline .material-card-icon {
-  display: none;
-}
-
-.material-card-inline .material-card-kind {
-  display: none;
+  align-items: flex-start;
 }
 
 .material-card-inline .material-card-open {
@@ -4440,6 +4451,15 @@ details[open] > .disclosure-summary::after {
 .task-row-reference-glyph svg {
   width: 18px;
   height: 18px;
+}
+
+.material-card-kind {
+  flex: 0 0 auto;
+  color: var(--color-text-muted);
+  font-size: 0.68rem;
+  font-weight: 650;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
 }
 
 .material-card-open {
@@ -4482,11 +4502,24 @@ details[open] > .disclosure-summary::after {
 }
 
 .material-card-source {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin: 4px 0 0 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
   color: var(--color-primary);
   font-size: 0.78rem;
   font-weight: 600;
+  text-decoration: none;
+}
+
+.material-card-source-domain {
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+  font-weight: 500;
 }
 
 .material-card-notes {
@@ -4499,6 +4532,12 @@ details[open] > .disclosure-summary::after {
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+.material-card-notes:has(a) {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
 }
 
 .project-material-section .row-between {

@@ -37,7 +37,6 @@ import { WorkItemActionRail } from "./WorkItemActionRail";
 import { InlineSuccessorComposer } from "./InlineSuccessorComposer";
 import { todayTaskEmphasis, type AttentionTone } from "../lib/attentionTone";
 import { taskRailActions, type RailAction } from "../lib/workItemRail";
-import { IconActionGlyph } from "./IconActionButton";
 
 const LONG_PRESS_MS = 480;
 
@@ -137,7 +136,7 @@ export function TaskRow({
 
   const task = taskProp;
   const isReference = task.kind === "reference";
-  const todayEmphasis = attentionTone
+  const todayEmphasis = !isReference && attentionTone
     ? todayTaskEmphasis(task, attentionDate)
     : null;
   const todayEmphasisLabel =
@@ -351,7 +350,7 @@ export function TaskRow({
   return (
     <>
     <li
-      className={`task-row task-row-surface-${task.status}${todayEmphasis ? ` task-row-attention-${todayEmphasis}` : ""}`}
+      className={`task-row${isReference ? " task-row-reference" : ` task-row-surface-${task.status}${todayEmphasis ? ` task-row-attention-${todayEmphasis}` : ""}`}`}
       style={{ listStyle: "none" }}
       data-workitem-id={taskProp.id}
       data-workitem-role="task"
@@ -412,21 +411,17 @@ export function TaskRow({
             {collapsed ? "▸" : "▾"}
           </button>
         ) : null}
-        <div className={`task-row-leading-controls${organizeEnabled ? " has-drag-handle" : ""}${isReference ? " has-reference-glyph" : ""}`}>
+        <div className={`task-row-leading-controls${organizeEnabled ? " has-drag-handle" : ""}`}>
           {/*
             Hidden on coarse pointers (touch) via CSS only — see
             `.task-row-checkbox` in styles/index.css — since swiping/chips
             cover that role there. Kept for mouse/keyboard users, and the
             detail sheet's explicit Erledigen/Wieder-öffnen button (opened by
             tapping the row) remains a non-gesture path everywhere.
-            A reference is never actionable, so it renders a static glyph in
-            this slot instead -- no lifecycle affordance at all.
+            References have no lifecycle affordance; their document icon is
+            part of the material card instead.
           */}
-          {isReference ? (
-            <span className="task-row-checkbox task-row-reference-glyph" aria-hidden="true">
-              <IconActionGlyph kind="notes" />
-            </span>
-          ) : (
+          {!isReference ? (
             <button
               type="button"
               className={`task-row-checkbox${isDone ? " done" : ""}${isCancelled ? " cancelled" : ""}`}
@@ -436,7 +431,7 @@ export function TaskRow({
             >
               {isDone ? "✓" : isCancelled ? "×" : ""}
             </button>
-          )}
+          ) : null}
           {organizeEnabled ? (
             // The one always-visible structural control per row: press and
             // drag it to move the task. Arrow keys move the task directly

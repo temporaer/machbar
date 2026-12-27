@@ -293,11 +293,14 @@ describe("AllPage", () => {
     expect(screen.getByRole("button", { name: "Material öffnen: Kassenbeleg" }))
       .toBeVisible();
     expect(document.querySelector(".material-card-inline")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Link öffnen: source.example" }))
+    expect(screen.getByRole("link", { name: "Link öffnen: Quelle, source.example" }))
       .toHaveAttribute("href", "https://www.source.example/material");
     const preview = document.querySelector(".material-card-notes")!;
     expect(preview).toHaveTextContent("Weitere Hinweise");
-    expect(preview.querySelectorAll("a, button, [tabindex]")).toHaveLength(0);
+    expect(within(preview as HTMLElement).getByRole("link", { name: "Weitere Hinweise" }))
+      .toHaveAttribute("href", "https://other.example");
+    expect(within(preview as HTMLElement).getByRole("link", { name: "info@example.org" }))
+      .toHaveAttribute("href", "mailto:info@example.org");
     expect(document.querySelector('img[src="/api/integrations/paperless/documents/72/thumbnail"]'))
       .toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Dokument" })).toHaveAttribute(
