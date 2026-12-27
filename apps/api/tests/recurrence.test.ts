@@ -13,6 +13,7 @@ import {
   createTestContext,
   type TestContext,
 } from "./helpers.js";
+import { offerResponsibility } from "../src/domain/responsibilityHandoffs.js";
 
 describe("fixed-day recurring tasks", () => {
   let ctx: TestContext;
@@ -340,6 +341,55 @@ describe("fixed-day recurring tasks", () => {
     expect(
       ctx.handle.db.select().from(schema.taskRecurrenceOccurrences).all(),
     ).toHaveLength(1);
+  });
+
+  it("closes a pending responsibility handoff when a recurring occurrence is completed", () => {
+    const owner = ctx.handle.db
+      .insert(schema.members)
+      .values({ name: "Recurring owner", color: "#123456" })
+      .returning()
+      .get();
+    const recipient = ctx.handle.db
+      .insert(schema.members)
+      .values({ name: "Recurring recipient", color: "#654321" })
+      .returning()
+      .get();
+    const task = recurring({
+      ownerMemberId: owner.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const handoff = offerResponsibility(
+      ctx.handle.db,
+      "task",
+      task.id,
+      recipient.id,
+      task.revision,
+      { actorMemberId: owner.id },
+    );
+
+    const completed = completeTask(
+      ctx.handle.db,
+      task.id,
+      undefined,
+      { actorMemberId: owner.id },
+      "2026-08-21",
+      task.revision,
+    );
+
+    expect(completed).toMatchObject({
+      status: "actionable",
+      scheduledDate: "2026-08-28",
+    });
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, handoff.id))
+        .get(),
+    ).toMatchObject({
+      status: "stale",
+      resolvedByMemberId: owner.id,
+    });
   });
 
   it("does not advance recurrence when cancelled", async () => {

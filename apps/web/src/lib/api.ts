@@ -511,6 +511,31 @@ export type AgendaResponse = Agenda & {
   followUp?: Task[];
 };
 
+export interface ResponsibilityHandoff {
+  id: number;
+  entityType: "task" | "project";
+  workItemId: number;
+  requesterMemberId: number;
+  recipientMemberId: number;
+  requestedAt: string;
+  resolvedAt: string | null;
+  attentionAcknowledgedAt: string | null;
+  status: "pending" | "accepted" | "declined" | "withdrawn" | "superseded" | "stale";
+  direction: "incoming" | "outgoing";
+  needsAttention: boolean;
+  item: {
+    title: string;
+    status: string;
+    dueDate: string | null;
+    scheduledDate: string | null;
+    revisitAt: string | null;
+    currentOwnerMemberId: number | null;
+    inheritedTaskCount: number;
+  } | null;
+}
+
+type ResponsibilityHandoffMutationResult = Omit<ResponsibilityHandoff, "direction" | "item" | "needsAttention">;
+
 export type AgendaScope = "mine" | "all" | "work";
 
 export interface CreateGoalInput {
@@ -606,6 +631,11 @@ export function paperlessDocumentDownloadUrl(id: number): string {
 export const api = {
 
   getAuthStatus: () => request<AuthStatus>("/auth/status"),
+  getResponsibilityHandoffs: () => request<ResponsibilityHandoff[]>("/responsibility-handoffs"),
+  offerResponsibility: (input: { entityType: "task" | "project"; workItemId: number; recipientMemberId: number; expectedRevision: number }) =>
+    request<ResponsibilityHandoffMutationResult>("/responsibility-handoffs", { method: "POST", body: JSON.stringify(input) }),
+  resolveResponsibilityHandoff: (id: number, decision: "accept" | "decline" | "withdraw" | "retain") =>
+    request<ResponsibilityHandoffMutationResult>(`/responsibility-handoffs/${id}/resolve`, { method: "POST", body: JSON.stringify({ decision }) }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   getPushConfig: () => request<PushConfig>("/push/config"),
   getPushNotificationPreferences: () =>

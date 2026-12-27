@@ -43,6 +43,10 @@ const catalogs: Record<PushLocale, NotificationCatalog> = {
         title: "Hier machbar",
         body: (_actor, title) => title,
       },
+      responsibility_handoff_batch: {
+        title: "Machbar: Übergabe offen",
+        body: (_actor, count) => count === "1" ? "Eine Zuständigkeitsübergabe wartet seit über 24 Stunden auf deine Antwort." : `${count} Zuständigkeitsübergaben warten seit über 24 Stunden auf deine Antwort.`,
+      },
     },
     test: {
       title: "Machbar",
@@ -77,6 +81,10 @@ const catalogs: Record<PushLocale, NotificationCatalog> = {
       context_entered: {
         title: "Available here",
         body: (_actor, title) => title,
+      },
+      responsibility_handoff_batch: {
+        title: "Machbar: Handoff waiting",
+        body: (_actor, count) => count === "1" ? "A responsibility handoff has been waiting for your response for over 24 hours." : `${count} responsibility handoffs have been waiting for your response for over 24 hours.`,
       },
     },
     test: {

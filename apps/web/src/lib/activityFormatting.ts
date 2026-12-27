@@ -70,6 +70,9 @@ export function formatActivityDescription(
       return strings.activityText.projectCreated;
     case "task_updated":
     case "project_updated":
+      if (event.metadata.responsibilityHandoffId !== undefined && event.metadata.changedFields?.includes("responsibility_handoff_accepted")) {
+        return strings.activityText.handoffAccepted;
+      }
       if (event.metadata.changedFields?.includes("taskSequence") && count) {
         return strings.activityText.sequenceCreated(count);
       }
