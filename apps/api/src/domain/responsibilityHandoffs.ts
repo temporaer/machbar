@@ -85,6 +85,7 @@ function recordHandoffActivity(
   title: string,
   actorMemberId: number,
   transition: "offered" | "accepted" | "declined" | "withdrawn" | "superseded" | "stale",
+  handoffId?: number,
 ): void {
   recordActivity(db, {
     actorMemberId,
@@ -92,7 +93,7 @@ function recordHandoffActivity(
     entityType: type,
     entityTitle: title,
     ...(type === "task" ? { taskId: id } : { projectId: id }),
-    metadata: { changedFields: [`responsibility_handoff_${transition}`] },
+    metadata: { changedFields: [`responsibility_handoff_${transition}`], ...(handoffId === undefined ? {} : { responsibilityHandoffId: handoffId }) },
   });
 }
 
@@ -234,7 +235,7 @@ export function resolveResponsibilityHandoff(
     }
     const status = decision === "accept" ? "accepted" : decision === "decline" ? "declined" : "withdrawn";
     tx.update(schema.responsibilityHandoffs).set({ status, resolvedAt: nowIso(), resolvedByMemberId: memberId }).where(eq(schema.responsibilityHandoffs.id, handoffId)).run();
-    recordHandoffActivity(txDb, handoff.entityType, handoff.workItemId, item.title, memberId, status);
+    recordHandoffActivity(txDb, handoff.entityType, handoff.workItemId, item.title, memberId, status, status === "accepted" ? handoff.id : undefined);
     return { ...handoff, status, resolvedAt: nowIso(), resolvedByMemberId: memberId };
   });
   return result;

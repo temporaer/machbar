@@ -1581,6 +1581,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   activityDigestCategoryProgress: "Das wurde geschafft",
   activityDigestCategoryPlan: "Pläne haben sich geändert",
   activityDigestCategoryNewWork: "Neue Arbeit",
+  activityDigestHandoffAccepted: (actor: string) => `${actor} hat eine Übergabe angenommen.`,
   activityDigestTaskAssigned: (actor: string, title: string) =>
     `${actor} hat dir „${title}“ zugewiesen.`,
   activityDigestTaskUnassigned: (title: string) =>
@@ -1656,6 +1657,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
 
   activityText: {
     unknownActor: "Unbekannt",
+    handoffAccepted: "hat eine Übergabe angenommen",
     entityNouns: {
       task: "Aufgabe",
       project: "Projekt",

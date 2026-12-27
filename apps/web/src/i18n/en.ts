@@ -1635,6 +1635,7 @@ When the person ends the reflection, provide a concise human-readable summary an
   activityDigestCategoryProgress: "What got done",
   activityDigestCategoryPlan: "Plans changed",
   activityDigestCategoryNewWork: "New work",
+  activityDigestHandoffAccepted: (actor: string) => `${actor} accepted a handoff.`,
   activityDigestTaskAssigned: (actor: string, title: string) =>
     `${actor} assigned “${title}” to you.`,
   activityDigestTaskUnassigned: (title: string) =>
@@ -1710,6 +1711,7 @@ When the person ends the reflection, provide a concise human-readable summary an
 
   activityText: {
     unknownActor: "Unknown",
+    handoffAccepted: "accepted a handoff",
     entityNouns: {
       task: "task",
       project: "project",

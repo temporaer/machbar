@@ -11,6 +11,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
+import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, loadHandoffAcceptanceParticipants } from "./handoffActivity.js";
 
 const CURSOR_PATTERN = /^[A-Za-z0-9_-]+$/;
 const ISO_TIMESTAMP_PATTERN =
@@ -344,11 +345,14 @@ export function getActivityPage(
       .limit(batchSize)
       .all();
     const currentRows = loadVisibilityRows(db, fetchedRows);
+    const handoffs = loadHandoffAcceptanceParticipants(db, fetchedRows);
     visibleRows.push(
       ...(filters.viewerMemberId === undefined
         ? fetchedRows
         : fetchedRows.filter((row) =>
-            visibleToViewer(row, filters.viewerMemberId ?? null, currentRows),
+            isWorkHandoffAcceptance(row)
+              ? canSeeHandoffAcceptance(row, filters.viewerMemberId ?? null, handoffs)
+              : visibleToViewer(row, filters.viewerMemberId ?? null, currentRows),
           )),
     );
     const lastFetched = fetchedRows.at(-1);
@@ -378,13 +382,20 @@ export function getActivityPage(
             pictureUrl: row.actorPictureUrl ?? null,
           }
         : null,
-    entity: {
+    entity: isWorkHandoffAcceptance(row) ? {
+      type: row.entityType,
+      title: "",
+      taskId: null,
+      projectId: null,
+    } : {
       type: row.entityType,
       title: row.entityTitle,
       taskId: row.entityType === "task" ? row.entityId : null,
       projectId: row.entityType === "project" ? row.entityId : null,
     },
-    metadata: row.metadata as ActivityEventMetadata,
+    metadata: isWorkHandoffAcceptance(row)
+      ? { changedFields: ["responsibility_handoff_accepted"], responsibilityHandoffId: (row.metadata as ActivityEventMetadata).responsibilityHandoffId }
+      : row.metadata as ActivityEventMetadata,
   }));
   const last = pageRows.at(-1);
 

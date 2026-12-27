@@ -323,6 +323,7 @@ export interface PaperlessIntegrationStatus {
 
 export interface ActivityEventMetadata {
   changedFields?: string[];
+  responsibilityHandoffId?: number;
   previousStatus?: TaskStatus | ProjectStatus;
   nextStatus?: TaskStatus | ProjectStatus;
   before?: ActivityStateSnapshot;
@@ -379,6 +380,7 @@ export const activityDigestCategories = [
 export type ActivityDigestCategory = (typeof activityDigestCategories)[number];
 
 export const activityDigestEntryKinds = [
+  "responsibility_handoff_accepted",
   "task_assigned",
   "task_unassigned",
   "task_executable",

@@ -23,6 +23,25 @@ function event(overrides: Partial<ActivityEvent> = {}): ActivityEvent {
 }
 
 describe("ActivityFeed", () => {
+  it.each([
+    ["de", "hat eine Übergabe angenommen"],
+    ["en", "accepted a handoff"],
+  ] as const)("renders a redacted handoff acceptance in %s without a link", (locale, text) => {
+    render(
+      <LocaleProvider initialLocale={locale}>
+        <MemoryRouter>
+          <ActivityFeed events={[event({
+            kind: "task_updated",
+            entity: { type: "task", title: "", taskId: null, projectId: null },
+            metadata: { changedFields: ["responsibility_handoff_accepted"], responsibilityHandoffId: 1 },
+          })]} />
+        </MemoryRouter>
+      </LocaleProvider>,
+    );
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("groups newest-first events into Heute, Gestern, and calendar dates", () => {
     const now = new Date(2026, 7, 27, 20, 30);
     render(

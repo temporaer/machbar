@@ -37,6 +37,10 @@ List reads and overdue notification enqueue/dispatch reconcile stale requests
 before exposing or notifying them. The participant-filtered API keeps private
 work details hidden until the recipient has access, while declined sender
 attention can be acknowledged without removing either participant's history.
+Work-scope acceptance activity carries the handoff ID and is projected only
+to its participants without a work-item title, link, or state snapshot. The
+feed and digest share that provenance check, independently of later edits or
+privacy changes; ordinary activity visibility is unchanged.
 Today and the task/project owner workflow hosts share the same handoff read and
 resolution actions.
 

@@ -1,0 +1,204 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
+import { createSession } from "../src/auth/repository.js";
+import { SESSION_COOKIE } from "../src/auth/routes.js";
+import * as schema from "../src/db/schema.js";
+import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
+
+describe("authenticated responsibility handoff routes", () => {
+  let ctx: TestContext;
+  afterEach(async () => closeTestContext(ctx));
+
+  it.each(["task", "project"] as const)("uses the session for %s handoff reads and decisions", async (type) => {
+    ctx = createTestContext({ oidc: { issuerUrl: "https://id.example", clientId: "test", clientSecret: "test", publicUrl: "https://app.example", sessionTtlDays: 30 } });
+    const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
+    const sender = member("Sender");
+    const recipient = member("Recipient");
+    const other = member("Other");
+    const headers = (id: number, spoof: number) => ({
+      cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, id, 30).token}`,
+      origin: "https://app.example",
+      [ACTIVITY_ACTOR_HEADER]: String(spoof),
+    });
+    const senderHeaders = headers(sender, recipient);
+    const recipientHeaders = headers(recipient, sender);
+    const otherHeaders = headers(other, sender);
+    const makeItem = () => type === "task"
+      ? insertTestTask(ctx.handle.db, { title: "Work secret", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(ctx.handle.db, { title: "Work secret", scope: "work", status: "active", ownerMemberId: sender });
+    const item = makeItem();
+    const offer = async (workItemId: number, revision: number) => ctx.app.inject({
+      method: "POST",
+      url: "/api/responsibility-handoffs",
+      headers: senderHeaders,
+      payload: { entityType: type, workItemId, recipientMemberId: recipient, expectedRevision: revision },
+    });
+    const resolve = async (id: number, decision: string, requestHeaders: typeof senderHeaders) => ctx.app.inject({
+      method: "POST", url: `/api/responsibility-handoffs/${id}/resolve`, headers: requestHeaders, payload: { decision },
+    });
+    const snapshot = () => ({
+      items: ctx.handle.db.select().from(schema.workItems).all(),
+      handoffs: ctx.handle.db.select().from(schema.responsibilityHandoffs).all(),
+      activity: ctx.handle.db.select().from(schema.activityEvents).all(),
+      notifications: ctx.handle.db.select().from(schema.notificationEvents).all(),
+    });
+
+    const beforeUnauthorized = snapshot();
+    const unauthorizedOffer = await ctx.app.inject({
+      method: "POST", url: "/api/responsibility-handoffs", headers: otherHeaders,
+      payload: { entityType: type, workItemId: item.id, recipientMemberId: recipient, expectedRevision: item.revision },
+    });
+    expect(unauthorizedOffer.statusCode, unauthorizedOffer.body).toBe(404);
+    expect(snapshot()).toEqual(beforeUnauthorized);
+    const created = await offer(item.id, item.revision);
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json()).toMatchObject({ requesterMemberId: sender, recipientMemberId: recipient, status: "pending" });
+    const id = created.json().id as number;
+    const senderList = await ctx.app.inject({ method: "GET", url: "/api/responsibility-handoffs", headers: senderHeaders });
+    const recipientList = await ctx.app.inject({ method: "GET", url: "/api/responsibility-handoffs", headers: recipientHeaders });
+    const otherList = await ctx.app.inject({ method: "GET", url: "/api/responsibility-handoffs", headers: otherHeaders });
+    expect(senderList.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id, item: expect.objectContaining({ title: "Work secret" }) })]));
+    expect(recipientList.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id, item: null })]));
+    expect(recipientList.body).not.toContain("Work secret");
+    expect(otherList.json()).toEqual([]);
+
+    for (const [decision, requestHeaders, expected] of [
+      ["accept", senderHeaders, 403], ["decline", senderHeaders, 403],
+      ["withdraw", recipientHeaders, 403], ["retain", recipientHeaders, 403],
+      ["accept", otherHeaders, 403], ["decline", otherHeaders, 403],
+      ["withdraw", otherHeaders, 403], ["retain", otherHeaders, 403],
+      ["retain", senderHeaders, 409],
+    ] as const) {
+      const before = snapshot();
+      const rejected = await resolve(id, decision, requestHeaders);
+      expect(rejected.statusCode, rejected.body).toBe(expected);
+      expect(rejected.json().error.code).toBe(expected === 403 ? "handoff_participant_required" : "handoff_already_resolved");
+      expect(snapshot()).toEqual(before);
+    }
+    const beforeMissing = snapshot();
+    const missing = await resolve(id + 10000, "accept", recipientHeaders);
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json().error.code).toBe("handoff_not_found");
+    expect(snapshot()).toEqual(beforeMissing);
+
+    const accepted = await resolve(id, "accept", recipientHeaders);
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(accepted.json().status).toBe("accepted");
+    expect(ctx.handle.db.select().from(schema.workItems).all().find(row => row.id === item.id)?.ownerMemberId).toBe(recipient);
+    const beforeReplay = snapshot();
+    const repeated = await resolve(id, "accept", recipientHeaders);
+    expect(repeated.statusCode).toBe(409);
+    expect(repeated.json().error.code).toBe("handoff_already_resolved");
+    expect(snapshot()).toEqual(beforeReplay);
+    const afterList = await ctx.app.inject({ method: "GET", url: "/api/responsibility-handoffs", headers: senderHeaders });
+    expect(afterList.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id, item: null, status: "accepted" })]));
+    expect(afterList.body).not.toContain("Work secret");
+
+    const declinedItem = makeItem();
+    const declinedOffer = await offer(declinedItem.id, declinedItem.revision);
+    expect(declinedOffer.statusCode, declinedOffer.body).toBe(201);
+    const declinedId = declinedOffer.json().id as number;
+    expect((await resolve(declinedId, "decline", recipientHeaders)).json().status).toBe("declined");
+    const retained = await resolve(declinedId, "retain", senderHeaders);
+    expect(retained.statusCode, retained.body).toBe(200);
+    expect(retained.json()).toMatchObject({ status: "declined", attentionAcknowledgedAt: expect.any(String) });
+    const retainedSnapshot = snapshot();
+    expect((await resolve(declinedId, "retain", senderHeaders)).json().attentionAcknowledgedAt).toBe(retained.json().attentionAcknowledgedAt);
+    expect(snapshot()).toEqual(retainedSnapshot);
+
+    const withdrawnItem = makeItem();
+    const withdrawnOffer = await offer(withdrawnItem.id, withdrawnItem.revision);
+    expect(withdrawnOffer.statusCode, withdrawnOffer.body).toBe(201);
+    const withdrawnId = withdrawnOffer.json().id as number;
+    expect((await resolve(withdrawnId, "withdraw", senderHeaders)).json().status).toBe("withdrawn");
+    const withdrawnSnapshot = snapshot();
+    expect((await resolve(withdrawnId, "decline", recipientHeaders)).statusCode).toBe(409);
+    expect(snapshot()).toEqual(withdrawnSnapshot);
+
+    const staleItem = makeItem();
+    const staleOffer = await offer(staleItem.id, staleItem.revision);
+    expect(staleOffer.statusCode, staleOffer.body).toBe(201);
+    ctx.handle.sqlite.prepare("UPDATE work_items SET revision = revision + 1 WHERE id = ?").run(staleItem.id);
+    const stale = await resolve(staleOffer.json().id, "accept", recipientHeaders);
+    expect(stale.statusCode, stale.body).toBe(200);
+    expect(stale.json().status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.workItems).all().find(row => row.id === staleItem.id)?.ownerMemberId).toBe(sender);
+    const staleSnapshot = snapshot();
+    expect((await resolve(staleOffer.json().id, "accept", recipientHeaders)).statusCode).toBe(409);
+    expect(snapshot()).toEqual(staleSnapshot);
+  });
+
+  it.each(["task", "project"] as const)("shows a privacy-safe %s acceptance activity to both participants", async (type) => {
+    ctx = createTestContext({ oidc: { issuerUrl: "https://id.example", clientId: "test", clientSecret: "test", publicUrl: "https://app.example", sessionTtlDays: 30 } });
+    const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
+    const sender = member("Sender");
+    const recipient = member("Recipient");
+    const other = member("Other");
+    const headers = (id: number) => ({
+      cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, id, 30).token}`,
+      origin: "https://app.example",
+    });
+    const participants = [headers(sender), headers(recipient)];
+    const outsider = headers(other);
+    const item = type === "task"
+      ? insertTestTask(ctx.handle.db, { title: "Original secret", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(ctx.handle.db, { title: "Original secret", scope: "work", status: "active", ownerMemberId: sender });
+    for (const h of [...participants, outsider]) {
+      expect((await ctx.app.inject({ method: "GET", url: "/api/activity/digest", headers: h })).statusCode).toBe(200);
+    }
+    const offered = await ctx.app.inject({
+      method: "POST", url: "/api/responsibility-handoffs", headers: participants[0],
+      payload: { entityType: type, workItemId: item.id, recipientMemberId: recipient, expectedRevision: item.revision },
+    });
+    expect(offered.statusCode, offered.body).toBe(201);
+    const id = offered.json().id as number;
+    const accepted = await ctx.app.inject({ method: "POST", url: `/api/responsibility-handoffs/${id}/resolve`, headers: participants[1], payload: { decision: "accept" } });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([]);
+    for (const stage of ["accepted", "renamed", "private"] as const) {
+      if (stage === "renamed") {
+        const current = ctx.handle.db.select().from(schema.workItems).all().find(row => row.id === item.id)!;
+        const updated = await ctx.app.inject({
+          method: "PATCH", url: `/api/${type === "task" ? "tasks" : "projects"}/${item.id}`, headers: participants[1],
+          payload: { title: "Later secret", expectedRevision: current.revision },
+        });
+        expect(updated.statusCode, updated.body).toBe(200);
+      }
+      if (stage === "private") {
+        ctx.handle.sqlite.prepare("UPDATE work_items SET privacy_owner_member_id = ? WHERE id = ?").run(recipient, item.id);
+      }
+      for (const [index, h] of participants.entries()) {
+        const feed = await ctx.app.inject({ method: "GET", url: "/api/activity", headers: h });
+        expect(feed.statusCode, feed.body).toBe(200);
+        const event = feed.json().items.find((entry: { metadata: { responsibilityHandoffId?: number } }) => entry.metadata.responsibilityHandoffId === id);
+        expect(event).toMatchObject({ entity: { type, title: "", taskId: null, projectId: null }, metadata: { responsibilityHandoffId: id } });
+        expect(JSON.stringify(event)).not.toContain("secret");
+        if (stage !== "accepted" && index === 0) expect(feed.body).not.toContain("Later secret");
+        if (stage !== "accepted" && index === 1) expect(feed.body).toContain("Later secret");
+        const digest = await ctx.app.inject({ method: "GET", url: "/api/activity/digest", headers: h });
+        expect(digest.statusCode, digest.body).toBe(200);
+        const entry = digest.json().entries.find((entry: { kind: string }) => entry.kind === "responsibility_handoff_accepted");
+        expect(entry).toMatchObject({ primary: null, project: null, params: {} });
+        expect(JSON.stringify(entry)).not.toContain("secret");
+        if (stage !== "accepted" && index === 0) expect(digest.body).not.toContain("Later secret");
+      }
+    }
+    const otherFeed = await ctx.app.inject({ method: "GET", url: "/api/activity", headers: outsider });
+    const otherDigest = await ctx.app.inject({ method: "GET", url: "/api/activity/digest", headers: outsider });
+    expect(otherFeed.body).not.toContain("responsibilityHandoffId");
+    expect(otherDigest.body).not.toContain("responsibility_handoff_accepted");
+    expect(otherFeed.body + otherDigest.body).not.toContain("secret");
+    for (const path of ["/api/activity", "/api/activity/digest"]) {
+      const spoofed = await ctx.app.inject({ method: "GET", url: `${path}?memberId=${sender}`, headers: outsider });
+      expect(spoofed.statusCode).toBe(200);
+      expect(spoofed.body).not.toContain("responsibilityHandoffId");
+      expect(spoofed.body).not.toContain("responsibility_handoff_accepted");
+      expect(spoofed.body).not.toContain("secret");
+      const anonymous = await ctx.app.inject({ method: "GET", url: `${path}?memberId=${sender}` });
+      expect(anonymous.statusCode).toBe(401);
+    }
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([]);
+    const oldOwnerRead = await ctx.app.inject({ method: "GET", url: `/api/${type === "task" ? "tasks" : "projects"}/${item.id}`, headers: participants[0] });
+    expect(oldOwnerRead.statusCode).toBe(404);
+  });
+});
