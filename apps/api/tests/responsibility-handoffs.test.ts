@@ -166,6 +166,71 @@ describe("responsibility handoffs", () => {
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, inheritedOffer.id)).get()?.status).toBe("stale");
   });
 
+  it("reconciles offers when an explicit descendant moves under a private ancestor", async () => {
+    expect(recipient).not.toBe(sender);
+    const createOffer = (title: string) => {
+      const source = insertTestTask(ctx.handle.db, { title: `${title} source`, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+      const destination = insertTestTask(ctx.handle.db, {
+        title: `${title} private destination`,
+        ownerMemberId: sender,
+        ownerInheritanceMode: "explicit",
+        privacyOwnerMemberId: sender,
+      });
+      const root = insertTestTask(ctx.handle.db, { title: `${title} root`, parentTaskId: source.id, ownerInheritanceMode: "inherit" });
+      const explicitDescendant = insertTestTask(ctx.handle.db, {
+        title: `${title} explicit descendant`,
+        parentTaskId: root.id,
+        ownerMemberId: sender,
+        ownerInheritanceMode: "explicit",
+      });
+      const revisionBeforeMove = explicitDescendant.revision;
+      const offer = offerResponsibility(ctx.handle.db, "task", explicitDescendant.id, recipient, revisionBeforeMove, { actorMemberId: sender });
+      return { destination, root, explicitDescendant, revisionBeforeMove, offer };
+    };
+    const moveOfferIntoPrivateParent = (fixture: ReturnType<typeof createOffer>) => {
+      const moved = moveTask(ctx.handle.db, fixture.root.id, { parentTaskId: fixture.destination.id, expectedRevision: fixture.root.revision }, { actorMemberId: sender });
+      const afterMove = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, fixture.explicitDescendant.id)).get();
+      expect(moved.parentTaskId).toBe(fixture.destination.id);
+      expect(afterMove).toMatchObject({
+        revision: fixture.revisionBeforeMove,
+        ownerMemberId: sender,
+        privacyOwnerMemberId: sender,
+      });
+      expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, fixture.offer.id)).get()?.status).toBe("pending");
+      return fixture.offer;
+    };
+
+    const listedOffer = moveOfferIntoPrivateParent(createOffer("Read"));
+    const listed = listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: recipient }).find((row) => row.id === listedOffer.id);
+    expect(listed).toMatchObject({ status: "stale", item: null });
+
+    const queuedFixture = createOffer("Dispatch");
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ requestedAt: "2026-12-24T11:00:00.000Z" })
+      .where(eq(schema.responsibilityHandoffs.id, queuedFixture.offer.id)).run();
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/privacy-mismatch", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, new Date("2026-12-27T12:00:00.000Z"))).toBe(1);
+    const event = ctx.handle.db.select().from(schema.notificationEvents).all()[0]!;
+    moveOfferIntoPrivateParent(queuedFixture);
+
+    const payloads: string[] = [];
+    await dispatchNotificationEvents(
+      ctx.handle.db,
+      { send: async (_subscription, payload) => { payloads.push(payload); } },
+      { error: () => undefined },
+      new Date("2026-12-27T12:00:00.000Z"),
+    );
+    expect(payloads).toHaveLength(0);
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, queuedFixture.offer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, event.id)).get()?.processedAt).not.toBeNull();
+
+    const enqueueFixture = createOffer("Enqueue");
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ requestedAt: "2026-12-24T11:00:00.000Z" })
+      .where(eq(schema.responsibilityHandoffs.id, enqueueFixture.offer.id)).run();
+    moveOfferIntoPrivateParent(enqueueFixture);
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, new Date("2026-12-27T12:00:00.000Z"))).toBe(0);
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, enqueueFixture.offer.id)).get()?.status).toBe("stale");
+  });
+
   it("counts inherited project-root tasks and their inherited descendants", () => {
     const project = insertTestProject(ctx.handle.db, { title: "Project with inherited work", status: "active", ownerMemberId: sender });
     const root = insertTestTask(ctx.handle.db, { title: "Root task", projectId: project.id, ownerInheritanceMode: "inherit" });

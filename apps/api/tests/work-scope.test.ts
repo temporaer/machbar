@@ -11,11 +11,11 @@ import {
 import { moveTask } from "../src/domain/structuralMoves.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
 import { completeTask } from "../src/domain/taskWorkflow.js";
-import { offerResponsibility } from "../src/domain/responsibilityHandoffs.js";
+import { listResponsibilityHandoffs, offerResponsibility } from "../src/domain/responsibilityHandoffs.js";
 import { effectiveOwnerId } from "../src/domain/workItemShared.js";
 import { activateProject } from "../src/domain/storyWorkflow.js";
 import { getContributionSummary } from "../src/repo/contributionRepo.js";
-import { closeTestContext, createTestContext, insertTestProject, type TestContext } from "./helpers.js";
+import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
 describe("work-task scope", () => {
   let ctx: TestContext;
@@ -270,6 +270,117 @@ describe("work-task scope", () => {
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedProjectOffer.id)).get()?.status).toBe("stale");
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedTaskOffer.id)).get()?.status).toBe("stale");
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, rootOffer.id)).get()?.status).toBe("pending");
+  });
+
+  it("keeps passive handoff history and adds only still-outstanding latest outgoing declines", () => {
+    const viewer = member("Viewer");
+    const previousParticipant = member("Previous participant");
+    const currentParticipant = member("Current participant");
+    const anotherParticipant = member("Another participant");
+    const privateOwner = member("Private owner");
+    const handoff = (
+      workItemId: number,
+      requesterMemberId: number,
+      recipientMemberId: number,
+      requestedAt: string,
+      status: "accepted" | "declined" = "declined",
+    ) => ctx.handle.db.insert(schema.responsibilityHandoffs).values({
+      workItemId,
+      entityType: "task",
+      requesterMemberId,
+      recipientMemberId,
+      status,
+      requestedAt,
+      resolvedAt: requestedAt,
+      revisionAtRequest: 1,
+    }).returning().get();
+
+    const outstandingTask = insertTestTask(ctx.handle.db, {
+      title: "Still mine",
+      ownerMemberId: viewer.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const oldOutstanding = handoff(outstandingTask.id, viewer.id, previousParticipant.id, "2035-01-01T00:00:00.000Z");
+    const acknowledgedTask = insertTestTask(ctx.handle.db, {
+      title: "Already acknowledged",
+      ownerMemberId: viewer.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const acknowledged = handoff(acknowledgedTask.id, viewer.id, previousParticipant.id, "2035-01-01T00:00:00.000Z");
+    ctx.handle.db.update(schema.responsibilityHandoffs)
+      .set({ attentionAcknowledgedAt: "2035-01-02T00:00:00.000Z" })
+      .where(eq(schema.responsibilityHandoffs.id, acknowledged.id)).run();
+    const recentOutstandingTask = insertTestTask(ctx.handle.db, {
+      title: "Recent declined handoff",
+      ownerMemberId: viewer.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const recentOutstanding = handoff(recentOutstandingTask.id, viewer.id, previousParticipant.id, "2035-03-03T00:00:00.000Z");
+
+    const replacedTask = insertTestTask(ctx.handle.db, {
+      title: "Still mine after another handoff",
+      ownerMemberId: viewer.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const passiveHistory = handoff(replacedTask.id, viewer.id, previousParticipant.id, "2035-03-01T00:00:00.000Z");
+    handoff(replacedTask.id, currentParticipant.id, anotherParticipant.id, "2035-03-01T00:00:00.000Z", "accepted");
+
+    const wrongOwnerTask = insertTestTask(ctx.handle.db, {
+      title: "No longer mine",
+      ownerMemberId: currentParticipant.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const wrongOwner = handoff(wrongOwnerTask.id, viewer.id, previousParticipant.id, "2035-01-02T00:00:00.000Z");
+    const completedTask = insertTestTask(ctx.handle.db, {
+      title: "Already closed",
+      status: "done",
+      ownerMemberId: viewer.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const closed = handoff(completedTask.id, viewer.id, previousParticipant.id, "2035-01-03T00:00:00.000Z");
+    const supersededTask = insertTestTask(ctx.handle.db, {
+      title: "Newer offer exists",
+      ownerMemberId: viewer.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const superseded = handoff(supersededTask.id, viewer.id, previousParticipant.id, "2035-01-04T00:00:00.000Z");
+    handoff(supersededTask.id, currentParticipant.id, anotherParticipant.id, "2035-01-05T00:00:00.000Z", "accepted");
+    const missingItem = handoff(90_002, viewer.id, previousParticipant.id, "2035-01-06T00:00:00.000Z");
+    const privateTask = insertTestTask(ctx.handle.db, {
+      title: "Private work title",
+      scope: "work",
+      ownerMemberId: privateOwner.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const privateHistory = handoff(privateTask.id, viewer.id, previousParticipant.id, "2035-03-02T00:00:00.000Z");
+
+    const boundedHistory = Array.from({ length: 101 }, (_, index) =>
+      handoff(91_000 + index, viewer.id, previousParticipant.id, "2035-02-01T00:00:00.000Z"));
+
+    const result = listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: viewer.id });
+    expect(result).toHaveLength(101);
+    expect(result.filter((row) => row.id === recentOutstanding.id)).toHaveLength(1);
+    expect(result.find((row) => row.id === oldOutstanding.id)).toMatchObject({
+      needsAttention: true,
+      item: { title: "Still mine" },
+    });
+    expect(result.find((row) => row.id === passiveHistory.id)).toMatchObject({
+      needsAttention: false,
+      item: { title: "Still mine after another handoff" },
+    });
+    expect(result.some((row) => row.id === wrongOwner.id)).toBe(false);
+    expect(result.some((row) => row.id === acknowledged.id)).toBe(false);
+    expect(result.some((row) => row.id === closed.id)).toBe(false);
+    expect(result.some((row) => row.id === superseded.id)).toBe(false);
+    expect(result.some((row) => row.id === missingItem.id)).toBe(false);
+    expect(result.find((row) => row.id === privateHistory.id)).toMatchObject({ item: null });
+    const tiedRows = result.filter((row) => row.requestedAt === "2035-02-01T00:00:00.000Z");
+    expect(tiedRows.map((row) => row.id)).toEqual([...tiedRows].map((row) => row.id).sort((a, b) => b - a));
+    expect(result.some((row) => row.id === boundedHistory[0]!.id)).toBe(false);
+    expect(result.some((row) => row.id === boundedHistory.at(-1)!.id)).toBe(true);
+    expect(result.map((row) => [row.requestedAt, row.id])).toEqual([...result]
+      .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt) || b.id - a.id)
+      .map((row) => [row.requestedAt, row.id]));
   });
 
   it("clears nested work-backlog ownership and descendant handoffs when a root project becomes household", () => {

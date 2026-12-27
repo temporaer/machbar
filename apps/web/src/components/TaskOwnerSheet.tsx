@@ -10,6 +10,7 @@ import { localizedErrorMessage } from "../lib/errorMessage";
 import { useLocale } from "../lib/locale";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
+import { ErrorState, LoadingState } from "./AsyncStates";
 import { CaptionHintSuggestions } from "./CaptionHintSuggestions";
 import {
   TaskOwnerChoiceGroup,
@@ -43,6 +44,9 @@ export function TaskOwnerSheet({
   excludeMemberId,
   pendingRecipientName,
   onWithdraw,
+  handoffLoading = false,
+  handoffError = null,
+  onRetryHandoffs,
 }: {
   title: string;
   taskTitle: string;
@@ -59,6 +63,9 @@ export function TaskOwnerSheet({
   excludeMemberId?: number | null;
   pendingRecipientName?: string | null | undefined;
   onWithdraw?: (() => Promise<void>) | undefined;
+  handoffLoading?: boolean;
+  handoffError?: string | null;
+  onRetryHandoffs?: () => void;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -134,6 +141,8 @@ export function TaskOwnerSheet({
           inheritanceSource={inheritanceSource}
           onChange={(choice) => void choose(choice)}
         />
+        {handoffLoading ? <LoadingState /> : null}
+        {handoffError ? <ErrorState message={handoffError} {...(onRetryHandoffs ? { onRetry: onRetryHandoffs } : {})} /> : null}
         {pendingRecipientName && onWithdraw ? (
           <div className="stack">
             <p className="text-muted">{strings.handoffWaitingFor(pendingRecipientName)}</p>

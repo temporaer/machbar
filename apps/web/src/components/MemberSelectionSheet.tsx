@@ -3,6 +3,7 @@ import type { Member } from "@machbar/shared";
 import { localizedErrorMessage } from "../lib/errorMessage";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
+import { ErrorState, LoadingState } from "./AsyncStates";
 import { MemberChoiceGroup } from "./MemberChoiceGroup";
 
 export function MemberSelectionSheet({
@@ -22,6 +23,9 @@ export function MemberSelectionSheet({
   onOffer,
   pendingRecipientName,
   onWithdraw,
+  handoffLoading = false,
+  handoffError = null,
+  onRetryHandoffs,
 }: {
   title: string;
   label: string;
@@ -39,6 +43,9 @@ export function MemberSelectionSheet({
   onOffer?: (memberId: number) => Promise<void>;
   pendingRecipientName?: string | null | undefined;
   onWithdraw?: (() => Promise<void>) | undefined;
+  handoffLoading?: boolean;
+  handoffError?: string | null;
+  onRetryHandoffs?: () => void;
 }) {
   const strings = useStrings();
   const [saving, setSaving] = useState(false);
@@ -79,6 +86,8 @@ export function MemberSelectionSheet({
           disabled={saving}
           autoFocus
         />
+        {handoffLoading ? <LoadingState /> : null}
+        {handoffError ? <ErrorState message={handoffError} {...(onRetryHandoffs ? { onRetry: onRetryHandoffs } : {})} /> : null}
         {pendingRecipientName && onWithdraw ? (
           <div className="stack">
             <p className="text-muted">{strings.handoffWaitingFor(pendingRecipientName)}</p>

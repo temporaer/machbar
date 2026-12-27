@@ -545,7 +545,7 @@ describe("TodayPage", () => {
       id, entityType: "task", workItemId, requesterMemberId, recipientMemberId,
       requestedAt, resolvedAt: status === "pending" ? null : requestedAt,
       attentionAcknowledgedAt: null,
-      status, direction, item: {
+      status, direction, needsAttention: id === 3, item: {
         title, status: "actionable", dueDate: null, scheduledDate: null,
         revisitAt: null, currentOwnerMemberId: requester.id, inheritedTaskCount: 0,
       },
@@ -581,6 +581,136 @@ describe("TodayPage", () => {
     expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(4, "accept");
   });
 
+  it("shows a failed handoff load and lets the user retry it", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 31,
+      entityType: "task",
+      workItemId: 131,
+      requesterMemberId: requester.id,
+      recipientMemberId: recipient.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Retryable handoff",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs
+      .mockRejectedValueOnce(new Error("Handoff read failed"))
+      .mockResolvedValueOnce([pending]);
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Handoff read failed");
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    expect(await screen.findByText("Retryable handoff")).toBeVisible();
+    expect(mockedApi.getResponsibilityHandoffs).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps loaded handoffs actionable and offers retry after a failed refresh", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const handoff = (id: number, title: string): ResponsibilityHandoff => ({
+      id,
+      entityType: "task",
+      workItemId: id + 100,
+      requesterMemberId: requester.id,
+      recipientMemberId: recipient.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title,
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    });
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs
+      .mockResolvedValueOnce([handoff(41, "Previously loaded handoff")])
+      .mockRejectedValueOnce(new Error("Handoff refresh failed"))
+      .mockResolvedValueOnce([handoff(42, "Refreshed handoff")]);
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Previously loaded handoff")).toBeVisible();
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Handoff refresh failed");
+    expect(screen.getByText("Previously loaded handoff")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeEnabled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    expect(await screen.findByText("Refreshed handoff")).toBeVisible();
+    expect(screen.queryByText("Previously loaded handoff")).not.toBeInTheDocument();
+  });
+
+  it("hides loaded handoffs when authentication is retired", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 51,
+      entityType: "task",
+      workItemId: 151,
+      requesterMemberId: requester.id,
+      recipientMemberId: recipient.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Mira's handoff",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Mira's handoff")).toBeVisible();
+    act(() => window.dispatchEvent(new Event("machbar:authentication-required")));
+    await waitFor(() => expect(screen.queryByText("Mira's handoff")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Erneut versuchen" })).not.toBeInTheDocument();
+    expect(mockedApi.getResponsibilityHandoffs).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps declines in history but only asks current owners of open work to replan", async () => {
     const requester = makeMember({ id: 1, name: "Mira" });
     const recipient = makeMember({ id: 2, name: "Jonas" });
@@ -596,7 +726,7 @@ describe("TodayPage", () => {
       requesterMemberId: requester.id, recipientMemberId: recipient.id,
       requestedAt: `2026-01-${String(id).padStart(2, "0")}T10:00:00.000Z`,
       resolvedAt: `2026-01-${String(id).padStart(2, "0")}T10:00:00.000Z`,
-      attentionAcknowledgedAt, status: "declined", direction, item,
+      attentionAcknowledgedAt, status: "declined", direction, item, needsAttention: id === 11 && attentionAcknowledgedAt === null,
     });
     const item = (title: string, status: string, owner: number | null): ResponsibilityHandoff["item"] => ({
       title, status, dueDate: null, scheduledDate: null, revisitAt: null,
@@ -608,7 +738,7 @@ describe("TodayPage", () => {
     const deleted = row(14, 114, "Deleted", "outgoing", null);
     const acknowledged = row(15, 115, "Kept", "outgoing", item("Kept", "actionable", requester.id), "2026-01-15T10:00:00.000Z");
     const incoming = row(16, 116, "Incoming decline", "incoming", item("Incoming decline", "actionable", requester.id));
-    const retainedCurrentDecline = { ...currentDecline, attentionAcknowledgedAt: "2026-02-01T10:00:00.000Z" };
+    const retainedCurrentDecline = { ...currentDecline, attentionAcknowledgedAt: "2026-02-01T10:00:00.000Z", needsAttention: false };
     mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
     mockedApi.getMembers.mockResolvedValue([requester, recipient]);
     mockedApi.getActivityDigest.mockResolvedValue(null as never);

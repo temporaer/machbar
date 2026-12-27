@@ -1,4 +1,4 @@
-import { and, desc, eq, ne, or } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
@@ -105,9 +105,39 @@ export function listResponsibilityHandoffs(db: Db, context?: MutationContext) {
     .orderBy(desc(schema.responsibilityHandoffs.requestedAt)).all();
   const historyRows = db.select().from(schema.responsibilityHandoffs)
     .where(and(participant, ne(schema.responsibilityHandoffs.status, "pending")))
-    .orderBy(desc(schema.responsibilityHandoffs.requestedAt)).limit(100).all();
-  const rows = [...pendingRows, ...historyRows].sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+    .orderBy(desc(schema.responsibilityHandoffs.requestedAt), desc(schema.responsibilityHandoffs.id)).limit(100).all();
+  const latestDeclinedRows = db.select().from(schema.responsibilityHandoffs)
+    .where(and(
+      eq(schema.responsibilityHandoffs.requesterMemberId, memberId),
+      eq(schema.responsibilityHandoffs.status, "declined"),
+      isNull(schema.responsibilityHandoffs.attentionAcknowledgedAt),
+      sql`NOT EXISTS (
+        SELECT 1 FROM responsibility_handoffs AS newer
+        WHERE newer.work_item_id = ${schema.responsibilityHandoffs.workItemId}
+          AND (
+            newer.requested_at > ${schema.responsibilityHandoffs.requestedAt}
+            OR (newer.requested_at = ${schema.responsibilityHandoffs.requestedAt}
+              AND newer.id > ${schema.responsibilityHandoffs.id})
+          )
+      )`,
+    )).all();
   const graph = Graph.load(db, undefined, memberId);
+  const outstandingDeclines = latestDeclinedRows.filter((row) => {
+    const item = row.entityType === "task"
+      ? graph.tasksById.get(row.workItemId)
+      : graph.projectWithComputed(row.workItemId);
+    if (!item) return false;
+    if (row.entityType === "task") {
+      return item.status !== "done" && item.status !== "cancelled" &&
+        "effectiveOwnerId" in item && item.effectiveOwnerId === memberId;
+    }
+    return item.status !== "completed" && item.status !== "archived" &&
+      item.ownerMemberId === memberId;
+  });
+  const outstandingDeclineIds = new Set(outstandingDeclines.map((row) => row.id));
+  const uniqueRows = new Map([...pendingRows, ...historyRows, ...outstandingDeclines].map((row) => [row.id, row]));
+  const rows = [...uniqueRows.values()].sort((a, b) =>
+    b.requestedAt.localeCompare(a.requestedAt) || b.id - a.id);
   type OwnershipTree = { ownerInheritanceMode: string; children: OwnershipTree[] };
   const inheritedBelowTask = (task: OwnershipTree): number => {
     let count = 0;
@@ -133,6 +163,7 @@ export function listResponsibilityHandoffs(db: Db, context?: MutationContext) {
       status: row.status,
       revisionAtRequest: row.revisionAtRequest,
       direction: row.recipientMemberId === memberId ? "incoming" as const : "outgoing" as const,
+      needsAttention: outstandingDeclineIds.has(row.id),
       // Work-scope details stay hidden until the accepted owner can see them.
       item: visible ? {
         title: visible.title,

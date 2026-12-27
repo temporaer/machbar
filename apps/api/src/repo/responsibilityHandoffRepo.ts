@@ -46,6 +46,7 @@ export function reconcileStalePendingResponsibilityHandoffs(db: Db): void {
     status: schema.workItems.status,
     revision: schema.workItems.revision,
     ownerMemberId: schema.workItems.ownerMemberId,
+    privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId,
     taskKind: schema.workItems.taskKind,
   }).from(schema.workItems)
     .where(inArray(schema.workItems.id, [...new Set(pending.map((row) => row.workItemId))])).all();
@@ -55,6 +56,7 @@ export function reconcileStalePendingResponsibilityHandoffs(db: Db): void {
     const item = itemsById.get(handoff.workItemId);
     if (!item || item.role !== (handoff.entityType === "task" ? "task" : "story") ||
       item.revision !== handoff.revisionAtRequest) return true;
+    if (item.privacyOwnerMemberId !== null && item.privacyOwnerMemberId !== handoff.recipientMemberId) return true;
     if (handoff.entityType === "task") {
       return item.taskKind === "reference" || item.status === "done" || item.status === "cancelled" ||
         (owners.get(item.id)?.ownerId ?? null) !== handoff.requesterMemberId;

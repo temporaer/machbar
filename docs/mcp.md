@@ -267,6 +267,46 @@ MCP tools call the same domain commands and projections as the ordinary API.
 They therefore enforce the same hierarchy rules, project readiness checks,
 calendar-date semantics, and optimistic concurrency revisions.
 
+### Convert a task to a project
+
+Use `machbar_convert_task_to_project` only when conversion was explicitly
+requested. It changes the existing task's role and identity; it does not create
+a separate project and move the task. The source must be an accessible,
+standalone, open action. Nested tasks and outlines containing inaccessible
+items are rejected. References must first be made into actions.
+
+Read the task and its entire outline first with `machbar_get_task`. Supply
+`taskId`, its current `expectedRevision`, an explicit `status` (`backlog` or
+`active`), and `expectedDescendantRevisions`, an array of every descendant's
+`{ taskId, revision }` (use `[]` for an empty outline). Optional
+`preservedStepTitle` names the action created to retain task-only commitments.
+Optional `dependencyMappings` contains `{ dependencyId, targetTaskId,
+sourceEndpoint }` entries using `sourceEndpoint: "task" | "dependsOnTask"`;
+each target must be an open action in the outline. Unmapped dependencies stay
+on the preserved action, as in the conversion sheet. Explicit overrides require
+both the other endpoint and target to be visible within the credential's fixed
+scope; unavailable and unknown edges are rejected identically. Hidden unmapped
+dependencies are still preserved automatically.
+
+Activation also requires `driverMemberId` to explicitly confirm the task's
+current effective owner and `progressDecision: "retain_existing"` to confirm
+the existing progress path. The canonical readiness check can still reject
+activation. This tool cannot assign a different driver or invent a progress
+path; update the task first, or convert to backlog and use the explicit project
+lifecycle command later. Household backlog conversion clears the project
+driver; retained actions keep their canonical ownership modes.
+
+With read permission the result is `{ projectId, revision, preservedTaskId }`;
+the last field is `null` when no action was created or visible. Write-only
+Pocket ID clients receive only `{ ok: true }`. Conversion preserves and
+remaps commitments transactionally according to the same rules as the UI,
+including planning, waits, reminders, dependencies and recurrence history.
+External references remain on the converted identity. A stale snapshot,
+invalid mapping, inaccessible item, or failed readiness check leaves no partial
+conversion. A repeated successful call fails because the identity is now a
+project; it is not an idempotent replay. After an uncertain response, read the
+project by the original ID before deciding whether to retry.
+
 Household MCP does not identify the person speaking through Home Assistant. An
 omitted task or project owner is explicitly shared/unassigned, including for
 nested items; use `machbar_list_members` to resolve a stable member ID when

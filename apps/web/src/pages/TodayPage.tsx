@@ -70,35 +70,21 @@ export function TodayPage() {
     accessResource,
   );
   useVisibleRefreshInterval(reload);
-  const handoffs = useResponsibilityHandoffs(authEnabled && authenticated, currentMemberId);
+  const {
+    handoffs,
+    loading: handoffsLoading,
+    error: handoffsError,
+    refreshError: handoffsRefreshError,
+    reload: reloadHandoffs,
+  } = useResponsibilityHandoffs(authEnabled && authenticated, currentMemberId);
   const agenda =
     loadedAgenda?.selectionKey === agendaSelectionKey
       ? loadedAgenda.agenda
       : null;
   const incomingHandoffs = handoffs.filter((handoff) => handoff.direction === "incoming" && handoff.status === "pending");
-  const latestHandoffByItem = new Map<string, { id: number; requestedAt: string }>();
-  for (const handoff of handoffs) {
-    const key = `${handoff.entityType}:${handoff.workItemId}`;
-    const current = latestHandoffByItem.get(key);
-    if (!current || handoff.requestedAt > current.requestedAt ||
-      (handoff.requestedAt === current.requestedAt && handoff.id > current.id)) {
-      latestHandoffByItem.set(key, { id: handoff.id, requestedAt: handoff.requestedAt });
-    }
-  }
-  const isLatestHandoff = (handoff: typeof handoffs[number]) =>
-    latestHandoffByItem.get(`${handoff.entityType}:${handoff.workItemId}`)?.id === handoff.id;
-  const needsReplan = (handoff: typeof handoffs[number]) =>
-    handoff.status === "declined" &&
-    handoff.direction === "outgoing" &&
-    handoff.attentionAcknowledgedAt === null &&
-    handoff.item !== null &&
-    handoff.item.currentOwnerMemberId === currentMemberId &&
-    (handoff.entityType === "task"
-      ? !["done", "cancelled"].includes(handoff.item.status)
-      : !["completed", "archived"].includes(handoff.item.status));
   const outgoingHandoffs = handoffs.filter((handoff) =>
     handoff.direction === "outgoing" &&
-    (handoff.status === "pending" || (needsReplan(handoff) && isLatestHandoff(handoff))));
+    (handoff.status === "pending" || handoff.needsAttention));
   const actionableDeclineIds = new Set(outgoingHandoffs
     .filter((handoff) => handoff.status === "declined")
     .map((handoff) => handoff.id));
@@ -263,6 +249,14 @@ export function TodayPage() {
         {loading ? <LoadingState /> : null}
         {error ? <ErrorState message={error} onRetry={reload} /> : null}
         {refreshError ? <ErrorState message={refreshError} onRetry={reload} /> : null}
+        {!agenda && (handoffsLoading || handoffsError || handoffsRefreshError) ? (
+          <section className="section" aria-labelledby="handoffs-heading">
+            <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
+            {handoffsLoading ? <LoadingState /> : null}
+            {handoffsError ? <ErrorState message={handoffsError} onRetry={reloadHandoffs} /> : null}
+            {handoffsRefreshError ? <ErrorState message={handoffsRefreshError} onRetry={reloadHandoffs} /> : null}
+          </section>
+        ) : null}
         {agenda ? (
           <InterventionFocusStrip focus={agenda.interventions} />
         ) : null}
@@ -279,15 +273,20 @@ export function TodayPage() {
                 agenda.interventions.running.length +
                 agenda.interventions.review.length +
                 (agenda.interventions.reports?.length ?? 0);
-              if (total + interventionContent + incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length === 0)
+              if (total + interventionContent + incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length === 0 &&
+                  !handoffsLoading && !handoffsError && !handoffsRefreshError)
                 return <EmptyState message={strings.todayEmpty} />;
               return (
                 <>
-                  {incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? (
+                  {handoffsLoading || handoffsError || handoffsRefreshError ||
+                  incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? (
                     <section className="section" aria-labelledby="handoffs-heading">
                       <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
+                      {handoffsLoading ? <LoadingState /> : null}
+                      {handoffsError ? <ErrorState message={handoffsError} onRetry={reloadHandoffs} /> : null}
+                      {handoffsRefreshError ? <ErrorState message={handoffsRefreshError} onRetry={reloadHandoffs} /> : null}
                       {Object.values(handoffActions.errors).length > 0 ? <p className="task-row-error" role="alert">{Object.values(handoffActions.errors)[0]}</p> : null}
-                      <div className="list">
+                      {incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? <div className="list">
                         {incomingHandoffs.map((handoff) => {
                           const requester = members.find((member) => member.id === handoff.requesterMemberId)?.name ?? strings.unknownMember;
                           return <div className="card row-between" key={handoff.id}>
@@ -316,7 +315,7 @@ export function TodayPage() {
                               <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "retain").catch(() => undefined); }}>{strings.handoffKeepResponsibility}</button>}
                           </div>;
                         })}
-                      </div>
+                      </div> : null}
                       {handoffHistory.length > 0 ? (
                         <details className="section">
                           <summary className="section-title disclosure-summary">{strings.handoffHistory}</summary>

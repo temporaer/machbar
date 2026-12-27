@@ -14,10 +14,16 @@ export function useResponsibilityHandoffs(enabled: boolean, memberId: number | n
     () => active ? api.getResponsibilityHandoffs() : Promise.resolve([]),
     [active],
   );
-  const { data, reload } = useAsync(fetchHandoffs, [selectionKey], accessResource);
-  const refreshIfActive = useCallback(() => {
+  const { data, loading, error, refreshError, reload } = useAsync(fetchHandoffs, [selectionKey], accessResource);
+  const reloadIfActive = useCallback(() => {
     if (active) reload();
   }, [active, reload]);
-  useVisibleRefreshInterval(refreshIfActive);
-  return active ? data ?? [] : [];
+  useVisibleRefreshInterval(reloadIfActive);
+  return {
+    handoffs: active ? data ?? [] : [],
+    loading: active && loading,
+    error: active ? error : null,
+    refreshError: active ? refreshError : null,
+    reload: reloadIfActive,
+  };
 }

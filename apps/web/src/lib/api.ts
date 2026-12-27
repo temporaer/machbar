@@ -522,6 +522,7 @@ export interface ResponsibilityHandoff {
   attentionAcknowledgedAt: string | null;
   status: "pending" | "accepted" | "declined" | "withdrawn" | "superseded" | "stale";
   direction: "incoming" | "outgoing";
+  needsAttention: boolean;
   item: {
     title: string;
     status: string;
@@ -532,6 +533,8 @@ export interface ResponsibilityHandoff {
     inheritedTaskCount: number;
   } | null;
 }
+
+type ResponsibilityHandoffMutationResult = Omit<ResponsibilityHandoff, "direction" | "item" | "needsAttention">;
 
 export type AgendaScope = "mine" | "all" | "work";
 
@@ -630,9 +633,9 @@ export const api = {
   getAuthStatus: () => request<AuthStatus>("/auth/status"),
   getResponsibilityHandoffs: () => request<ResponsibilityHandoff[]>("/responsibility-handoffs"),
   offerResponsibility: (input: { entityType: "task" | "project"; workItemId: number; recipientMemberId: number; expectedRevision: number }) =>
-    request<ResponsibilityHandoff>("/responsibility-handoffs", { method: "POST", body: JSON.stringify(input) }),
+    request<ResponsibilityHandoffMutationResult>("/responsibility-handoffs", { method: "POST", body: JSON.stringify(input) }),
   resolveResponsibilityHandoff: (id: number, decision: "accept" | "decline" | "withdraw" | "retain") =>
-    request<ResponsibilityHandoff>(`/responsibility-handoffs/${id}/resolve`, { method: "POST", body: JSON.stringify({ decision }) }),
+    request<ResponsibilityHandoffMutationResult>(`/responsibility-handoffs/${id}/resolve`, { method: "POST", body: JSON.stringify({ decision }) }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   getPushConfig: () => request<PushConfig>("/push/config"),
   getPushNotificationPreferences: () =>

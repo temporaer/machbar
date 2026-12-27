@@ -83,13 +83,13 @@ function TaskWorkflowContent({ state, openingId }: {
   const strings = useStrings();
   const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const taskActions = useTaskActions();
-  const handoffs = useResponsibilityHandoffs(authEnabled && authenticated && state.kind === "assignOwner", currentMemberId);
+  const handoffState = useResponsibilityHandoffs(authEnabled && authenticated && state.kind === "assignOwner", currentMemberId);
   const handoffActions = useResponsibilityHandoffActions();
   const taskDetail = useTaskDetail();
   const location = useLocation();
   const navigate = useNavigate();
   const taskId = state.taskId;
-  const pendingHandoff = handoffs.find((handoff) =>
+  const pendingHandoff = handoffState.handoffs.find((handoff) =>
     handoff.entityType === "task" && handoff.workItemId === taskId &&
     handoff.direction === "outgoing" && handoff.status === "pending");
   const initialLocationKey = useRef(location.key);
@@ -215,11 +215,18 @@ function TaskWorkflowContent({ state, openingId }: {
                 ? "parent"
                 : "project"
           }
-          canOffer={authEnabled && authenticated && task.effectiveOwnerId === currentMemberId}
+          canOffer={authEnabled && authenticated &&
+            handoffState.loading === false && handoffState.error === null && handoffState.refreshError === null &&
+            currentMemberId !== null && task.effectiveOwnerId === currentMemberId &&
+            task.status !== "done" && task.status !== "cancelled" && task.kind !== "reference" &&
+            task.privacyOwnerMemberId == null}
           excludeMemberId={currentMemberId}
           pendingRecipientName={pendingHandoff
             ? members.find((member) => member.id === pendingHandoff.recipientMemberId)?.name ?? strings.unknownMember
             : null}
+          handoffLoading={handoffState.loading}
+          handoffError={handoffState.error ?? handoffState.refreshError}
+          onRetryHandoffs={handoffState.reload}
           onWithdraw={pendingHandoff
             ? async () => { await handoffActions.resolve(pendingHandoff.id, "withdraw"); }
             : undefined}
