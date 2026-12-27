@@ -226,12 +226,78 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it("converts standalone tasks without losing commitments or private visibility", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const captured = insertTestTask(ctx.handle.db, { title: "Captured", status: "captured" });
+    const committed = insertTestTask(ctx.handle.db, {
+      title: "Private commitment",
+      status: "actionable",
+      scope: "household",
+      privacyOwnerMemberId: member.id,
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      scheduledDate: "2027-01-02",
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const backlog = await client.callTool({
+        name: "machbar_convert_task_to_project",
+        arguments: { taskId: captured.id, expectedRevision: captured.revision, status: "backlog", expectedDescendantRevisions: [] },
+      });
+      expect(backlog.structuredContent).toEqual({ result: { projectId: captured.id, revision: captured.revision + 1, preservedTaskId: null } });
+
+      const active = await client.callTool({
+        name: "machbar_convert_task_to_project",
+        arguments: { taskId: committed.id, expectedRevision: committed.revision, status: "active", expectedDescendantRevisions: [], driverMemberId: member.id, progressDecision: "retain_existing" },
+      });
+      const result = (active.structuredContent as { result: { projectId: number; revision: number; preservedTaskId: number } }).result;
+      expect(result).toEqual({ projectId: committed.id, revision: committed.revision + 1, preservedTaskId: expect.any(Number) });
+      const preserved = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, result.preservedTaskId)).get();
+      expect(preserved).toMatchObject({ parentId: committed.id, scheduledDate: "2027-01-02", privacyOwnerMemberId: member.id });
+      const otherMcp = await connectMcp(other.id);
+      try {
+        const hidden = await otherMcp.client.callTool({ name: "machbar_get_task", arguments: { taskId: result.preservedTaskId } });
+        expect(hidden.isError).toBe(true);
+      } finally {
+        await otherMcp.client.close();
+        await otherMcp.server.close();
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("rejects stale, nested, and unconfirmed activation without partial conversion", async () => {
+    const member = await createMember();
+    const root = insertTestTask(ctx.handle.db, { title: "Root", status: "captured" });
+    const child = insertTestTask(ctx.handle.db, { title: "Child", status: "captured", parentTaskId: root.id });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const args of [
+        { taskId: root.id, expectedRevision: root.revision + 1, status: "backlog", expectedDescendantRevisions: [{ taskId: child.id, revision: child.revision }] },
+        { taskId: child.id, expectedRevision: child.revision, status: "backlog", expectedDescendantRevisions: [] },
+        { taskId: root.id, expectedRevision: root.revision, status: "active", expectedDescendantRevisions: [{ taskId: child.id, revision: child.revision }] },
+      ]) {
+        const response = await client.callTool({ name: "machbar_convert_task_to_project", arguments: args });
+        expect(response.isError).toBe(true);
+      }
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, root.id)).get()).toMatchObject({ role: "task", revision: root.revision });
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, child.id)).get()).toMatchObject({ role: "task", revision: child.revision });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("keeps every supported tool available to legacy agents", async () => {
     const member = await createMember();
     const { client, server } = await connectMcp(member.id);
     try {
       const tools = await client.listTools();
-      expect(tools.tools).toHaveLength(42);
+      expect(tools.tools).toHaveLength(43);
+      expect(tools.tools.map(({ name }) => name)).toContain("machbar_convert_task_to_project");
       expect(tools.tools.map(({ name }) => name)).toContain(
         "machbar_project_lifecycle_command",
       );

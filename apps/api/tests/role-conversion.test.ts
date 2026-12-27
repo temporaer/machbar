@@ -5,7 +5,8 @@ import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import { Graph } from "../src/domain/graph.js";
 import { buildAgenda } from "../src/domain/agenda.js";
 import * as schema from "../src/db/schema.js";
-import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
+import { closeTestContext, createTestContext, insertTestTask, type TestContext } from "./helpers.js";
+import { convertTaskToStory } from "../src/domain/roleConversion.js";
 
 describe("task <-> story role conversion", () => {
   let ctx: TestContext;
@@ -21,6 +22,19 @@ describe("task <-> story role conversion", () => {
   async function post(url: string, payload: Record<string, unknown>) {
     return ctx.app.inject({ method: "POST", url, payload });
   }
+
+  it("keeps the preserved action durably private", async () => {
+    const owner = (await post("/api/members", { name: "Owner" })).json();
+    const other = (await post("/api/members", { name: "Other" })).json();
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Private commitment", status: "actionable", scope: "household",
+      ownerMemberId: owner.id, ownerInheritanceMode: "explicit", privacyOwnerMemberId: owner.id,
+    });
+    convertTaskToStory(ctx.handle.db, task.id, { status: "backlog", expectedRevision: task.revision }, { actorMemberId: owner.id });
+    const child = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.parentId, task.id)).get();
+    expect(child?.privacyOwnerMemberId).toBe(owner.id);
+    expect(Graph.load(ctx.handle.db, undefined, other.id).tasksById.has(child!.id)).toBe(false);
+  });
 
   it("converts a committed actionable tree to an active story without a wrapper task", async () => {
     const member = (
