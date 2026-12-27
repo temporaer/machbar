@@ -7,6 +7,7 @@ import * as schema from "../src/db/schema.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
 import { createMachbarMcpServer } from "../src/mcp/tools.js";
+import { Graph } from "../src/domain/graph.js";
 import {
   closeTestContext,
   createTestContext,
@@ -3254,6 +3255,83 @@ describe("MCP integration", () => {
 
     await client.close();
     await server.close();
+  });
+
+  it("searches large project inventories without projecting hierarchy revisions", async () => {
+    const member = await createMember();
+    const flat = Array.from({ length: 90 }, (_, index) =>
+      insertTestProject(ctx.handle.db, { title: `Flat ${index}` }),
+    );
+    let parentId = insertTestProject(ctx.handle.db, { title: "Nested root" }).id;
+    for (let index = 0; index < 12; index++) {
+      parentId = insertTestProject(ctx.handle.db, { title: `Nested ${index}`, parentId }).id;
+    }
+    const parentTask = insertTestTask(ctx.handle.db, { title: "Parent task", projectId: parentId });
+    const first = insertTestProject(ctx.handle.db, {
+      title: "Sparse needle",
+      parentId: parentTask.id,
+      ownerMemberId: member.id,
+      dueDate: "2027-02-01",
+      scheduledDate: "2027-01-03",
+      revisitAt: "2027-01-04T10:00:00.000Z",
+    });
+    const second = insertTestProject(ctx.handle.db, {
+      title: "Notes match",
+      notes: "SPARSE NEEDLE in private notes",
+      parentId: first.id,
+      revisitAt: "2027-01-05T10:00:00.000Z",
+    });
+    const { client, server } = await connectMcp(member.id);
+    const hierarchy = vi.spyOn(Graph.prototype, "hierarchyRevisionsFor");
+    try {
+      const call = (arguments_: Record<string, unknown>) => client.callTool({
+        name: "machbar_search_projects",
+        arguments: arguments_,
+      });
+      const flatExpected = {
+        items: [{
+          id: flat[0]!.id, revision: flat[0]!.revision, title: flat[0]!.title, status: "backlog",
+          ownerMemberId: null, dueDate: null, revisitAt: null, scheduledDate: null, parent: null,
+        }],
+        returned: 1, truncated: true, nextCursor: flat[0]!.id,
+      };
+      const flatPage = await call({ limit: 1 });
+      expect(flatPage.structuredContent).toEqual({ result: flatExpected });
+      expect(flatPage.content).toEqual([{ type: "text", text: JSON.stringify(flatExpected, null, 2) }]);
+      const firstExpected = {
+        items: [{
+          id: first.id, revision: first.revision, title: first.title, status: "backlog",
+          ownerMemberId: member.id, dueDate: "2027-02-01",
+          revisitAt: "2027-01-04T10:00:00.000Z", scheduledDate: "2027-01-03",
+          parent: { id: parentTask.id, title: parentTask.title, role: "task" },
+        }],
+        returned: 1, truncated: true, nextCursor: first.id,
+      };
+      const firstPage = await call({ query: "sparse needle", limit: 1 });
+      expect(firstPage.structuredContent).toEqual({ result: firstExpected });
+      expect(firstPage.content).toEqual([{ type: "text", text: JSON.stringify(firstExpected, null, 2) }]);
+      const secondExpected = {
+        items: [{
+          id: second.id, revision: second.revision, title: second.title, status: "backlog",
+          ownerMemberId: null, dueDate: null,
+          revisitAt: "2027-01-05T10:00:00.000Z", scheduledDate: "2027-01-05",
+          parent: { id: first.id, title: first.title, role: "story" },
+        }],
+        returned: 1, truncated: false, nextCursor: null,
+      };
+      const secondPage = await call({ query: "sparse needle", limit: 1, cursor: first.id });
+      expect(secondPage.structuredContent).toEqual({ result: secondExpected });
+      expect(secondPage.content).toEqual([{ type: "text", text: JSON.stringify(secondExpected, null, 2) }]);
+      const emptyExpected = { items: [], returned: 0, truncated: false, nextCursor: null };
+      const empty = await call({ query: "no matching projects", limit: 1 });
+      expect(empty.structuredContent).toEqual({ result: emptyExpected });
+      expect(empty.content).toEqual([{ type: "text", text: JSON.stringify(emptyExpected, null, 2) }]);
+      expect(hierarchy).not.toHaveBeenCalled();
+    } finally {
+      hierarchy.mockRestore();
+      await client.close();
+      await server.close();
+    }
   });
 
   it("finds a completed school project despite a truncated default search", async () => {
