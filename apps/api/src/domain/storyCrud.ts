@@ -551,6 +551,7 @@ export function deleteProject(
 
     if (!options.deleteTasks) {
       const detachedIds = repoGetDescendantIds(txDb, id);
+      const ownersBefore = getEffectiveOwners(txDb);
       const activityEventId = recordActivity(txDb, {
         actorMemberId: actor(context),
         kind: "project_deleted",
@@ -576,11 +577,9 @@ export function deleteProject(
         .where(eq(schema.workItems.parentId, id))
         .run();
       closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
-      closePendingResponsibilityHandoffs(txDb, "task", detachedIds, actor(context));
-      closePendingResponsibilityHandoffs(txDb, "project", detachedIds.filter((workItemId) => {
-        const row = txDb.select({ role: schema.workItems.role }).from(schema.workItems).where(eq(schema.workItems.id, workItemId)).get();
-        return row?.role === "story";
-      }), actor(context));
+      closePendingResponsibilityHandoffsForOwnerChanges(
+        txDb, detachedIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
+      );
       tx.delete(schema.workItems).where(eq(schema.workItems.id, id)).run();
       neutralizeEntityContributions(txDb, {
         activityEventId,

@@ -7,7 +7,7 @@ import { enqueueOverdueResponsibilityHandoffs } from "../src/notifications/outbo
 import { buildNotificationPayload } from "../src/notifications/delivery.js";
 import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 import { deleteTask, updateTask } from "../src/domain/taskCrud.js";
-import { updateProject } from "../src/domain/storyCrud.js";
+import { deleteProject, updateProject } from "../src/domain/storyCrud.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
 import { activateProject, completeProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
 import { completeTask, reopenTask } from "../src/domain/taskWorkflow.js";
@@ -187,6 +187,76 @@ describe("responsibility handoffs", () => {
     expect(history.find((row) => row.id === nestedTaskOffer.id)).toMatchObject({ status: "stale", item: null });
     ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/deleted", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
     expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, new Date("2026-12-25T12:00:00.000Z"))).toBe(0);
+  });
+
+  it("preserves valid retained handoffs and attention on project-only deletion", () => {
+    const db = ctx.handle.db;
+    const context = { actorMemberId: sender, viewerMemberId: sender };
+    const project = insertTestProject(db, { title: "Deleted project", status: "active", ownerMemberId: sender });
+    const inherited = insertTestTask(db, { title: "Inherited root", projectId: project.id, ownerInheritanceMode: "inherit" });
+    const changed = insertTestTask(db, { title: "Changed owner", parentTaskId: inherited.id, ownerInheritanceMode: "inherit" });
+    const changedDeclined = insertTestTask(db, { title: "Changed declined", parentTaskId: inherited.id, ownerInheritanceMode: "inherit" });
+    const explicit = insertTestTask(db, { title: "Explicit root", projectId: project.id, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const retained = insertTestTask(db, { title: "Retained owner", parentTaskId: explicit.id, ownerInheritanceMode: "inherit" });
+    const retainedDeclined = insertTestTask(db, { title: "Retained declined", parentTaskId: explicit.id, ownerInheritanceMode: "inherit" });
+    const nested = insertTestProject(db, { title: "Retained project", parentId: project.id, status: "active", ownerMemberId: sender });
+    const nestedDeclined = insertTestProject(db, { title: "Retained project decline", parentId: project.id, status: "active", ownerMemberId: sender });
+    const makeOffer = (type: "task" | "project", item: { id: number; revision: number }) =>
+      offerResponsibility(db, type, item.id, recipient, item.revision, context);
+    const deletedOffer = makeOffer("project", project);
+    const changedOffer = makeOffer("task", changed);
+    const changedDecline = makeOffer("task", changedDeclined);
+    const retainedOffer = makeOffer("task", retained);
+    const retainedDecline = makeOffer("task", retainedDeclined);
+    const nestedOffer = makeOffer("project", nested);
+    const nestedDecline = makeOffer("project", nestedDeclined);
+    resolveResponsibilityHandoff(db, changedDecline.id, "decline", { actorMemberId: recipient });
+    resolveResponsibilityHandoff(db, retainedDecline.id, "decline", { actorMemberId: recipient });
+    resolveResponsibilityHandoff(db, nestedDecline.id, "decline", { actorMemberId: recipient });
+
+    deleteProject(db, project.id, {}, context);
+
+    const row = (id: number) => db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, id)).get();
+    expect(row(deletedOffer.id)?.status).toBe("stale");
+    expect(row(changedOffer.id)?.status).toBe("stale");
+    expect(row(changedDecline.id)?.attentionAcknowledgedAt).toEqual(expect.any(String));
+    expect(row(retainedOffer.id)?.status).toBe("pending");
+    expect(row(retainedDecline.id)?.attentionAcknowledgedAt).toBeNull();
+    expect(row(nestedOffer.id)?.status).toBe("pending");
+    expect(row(nestedDecline.id)?.attentionAcknowledgedAt).toBeNull();
+    expect(listResponsibilityHandoffs(db, context).find((item) => item.id === retainedDecline.id)?.needsAttention).toBe(true);
+    expect(listResponsibilityHandoffs(db, context).find((item) => item.id === nestedDecline.id)?.needsAttention).toBe(true);
+    expect(resolveResponsibilityHandoff(db, retainedOffer.id, "accept", { actorMemberId: recipient }).status).toBe("accepted");
+    expect(resolveResponsibilityHandoff(db, nestedOffer.id, "decline", { actorMemberId: recipient }).status).toBe("declined");
+
+    const destination = insertTestTask(db, { title: "Restore owner", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    moveTask(db, inherited.id, { parentTaskId: destination.id, expectedRevision: inherited.revision }, context);
+    expect(row(changedOffer.id)?.status).toBe("stale");
+    expect(row(changedDecline.id)?.attentionAcknowledgedAt).toEqual(expect.any(String));
+  });
+
+  it("retires all handoffs when deleting a project and its subtree", () => {
+    const db = ctx.handle.db;
+    const project = insertTestProject(db, { title: "Deleted project", status: "active", ownerMemberId: sender });
+    const nested = insertTestProject(db, { title: "Deleted nested project", parentId: project.id, status: "active", ownerMemberId: sender });
+    const task = insertTestTask(db, { title: "Deleted task", projectId: nested.id, ownerInheritanceMode: "inherit" });
+    const offer = (type: "task" | "project", item: { id: number; revision: number }) =>
+      offerResponsibility(db, type, item.id, recipient, item.revision, { actorMemberId: sender });
+    const offers = [offer("project", project), offer("project", nested), offer("task", task)];
+    deleteProject(db, project.id, { deleteTasks: true }, { actorMemberId: sender, viewerMemberId: sender });
+    for (const item of offers) {
+      expect(db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, item.id)).get()?.status).toBe("stale");
+    }
+  });
+
+  it("acknowledges declined attention on the deleted project", () => {
+    const db = ctx.handle.db;
+    const project = insertTestProject(db, { title: "Deleted project", status: "active", ownerMemberId: sender });
+    const offer = offerResponsibility(db, "project", project.id, recipient, project.revision, { actorMemberId: sender });
+    resolveResponsibilityHandoff(db, offer.id, "decline", { actorMemberId: recipient });
+    deleteProject(db, project.id, { deleteTasks: false }, { actorMemberId: sender });
+    expect(db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get())
+      .toMatchObject({ status: "declined", attentionAcknowledgedAt: expect.any(String) });
   });
 
   it("retires an inherited child's offer when its effective owner changes", () => {
