@@ -890,20 +890,14 @@ to an existing member and one fixed work/household scope; it never infers a
 human from the machine subject or accepts caller-supplied member IDs. Every
 request rechecks the active mapping, so local revocation applies to still-live
 JWTs. Issuer/client IDs are durably reserved to their original member even
-after revocation or member deletion. `POST
-/api/integrations/mcp/agents/:id/reregister` is the explicit, transactional
-replacement path for a revoked mapping whose reservation still proves the
-requesting member is its owner. It creates a new mapping and retains the
-revoked row and its audit attribution; unknown or deleted owners cannot reclaim
-the client. The replacement persists an `iat` cutoff that includes the
-60-second JWT clock tolerance. Machine JWTs require a valid integer issuance
-claim no more than that tolerance into the future and must have `iat` strictly
-after the cutoff; otherwise they cannot inherit changed local grants. The
-reservation retains an issuance-time ceiling and latest observed server time;
-replacement cutoffs exceed every prior cutoff and the ceiling. Machine
-authentication and replacement fail closed when server time moves behind the
-recorded time, and reset eligibility stays hidden until it catches up. If clock
-continuity cannot be trusted, a new Pocket ID client ID is required. Tool
+after revocation or member deletion. Re-registration is disabled because the
+deployed Pocket ID contract provides no verifiable maximum issuer-clock lead:
+an unseen, previously issued token with a future `iat` could become valid
+under replacement grants later. Accepted-token issuance ceilings and local
+timestamps cannot prove the never-revive guarantee. Register a new Pocket ID
+client with a new client ID instead. Active mappings from the old re-registration
+path carry a persisted `iat` cutoff and are rejected; original active mappings
+without a cutoff and their immediate revocation behavior are unchanged. Tool
 discovery and calls enforce the intersection of token operation scopes and the
 mapping's local grants. The shared policy excludes goal, intervention,
 observation, assessment, and Goal Coach tools before both discovery and handler

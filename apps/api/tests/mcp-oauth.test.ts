@@ -2,6 +2,7 @@ import { createServer, request, type Server } from "node:http";
 import {
   exportJWK,
   generateKeyPair,
+  jwtVerify,
   SignJWT,
 } from "jose";
 import { MCP_OPERATION_SCOPES } from "../src/env.js";
@@ -20,7 +21,7 @@ import * as schema from "../src/db/schema.js";
 import { McpOAuthProvider } from "../src/integrations/mcpOAuth.js";
 import {
   createMcpAgent,
-  reregisterPocketIdMcpAgent,
+  listMcpAgents,
   revokeMcpAgent,
 } from "../src/integrations/mcp.js";
 import type { OidcConfig } from "../src/env.js";
@@ -45,6 +46,7 @@ const mcpOAuth = {
 };
 
 let privateKey: Parameters<SignJWT["sign"]>[0];
+let publicKey: Awaited<ReturnType<typeof generateKeyPair>>["publicKey"];
 let jwks: Record<string, unknown>;
 let jwksServer: Server;
 let jwksUri: string;
@@ -59,6 +61,7 @@ beforeAll(async () => {
   if (sandboxNetworkDisabled) return;
   const generated = await generateKeyPair("RS256");
   privateKey = generated.privateKey;
+  publicKey = generated.publicKey;
   jwks = {
     keys: [
       {
@@ -412,19 +415,18 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
                 .set({ revokedAt: new Date().toISOString() })
                 .where(eq(schema.mcpAgents.id, mapping.id))
                 .run();
-              reregisterPocketIdMcpAgent(
-                ctx.handle.db,
-                {
-                  agentId: mapping.id,
-                  memberId: member.id,
-                  expectedIssuer: oidc.issuerUrl,
-                  name: "Replacement",
-                  scope: "household",
-                  canRead: true,
-                  canWrite: false,
-                },
-                "/api/mcp",
-              );
+              ctx.handle.db.insert(schema.mcpAgents).values({
+                name: "Existing replacement",
+                memberId: member.id,
+                scope: "household",
+                credentialType: "pocket_id",
+                tokenHash: null,
+                issuerUrl: oidc.issuerUrl,
+                clientId: mapping.clientId,
+                canRead: true,
+                canWrite: false,
+                iatNotBefore: Math.floor(Date.now() / 1000) + 60,
+              }).run();
             }
           },
         });
@@ -1185,7 +1187,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(revoked.statusCode).toBe(204);
   });
 
-  it("re-registers a revoked client for its owner and requires a post-cutoff token", async () => {
+  it("revokes old clients and requires a fresh client for changed grants", async () => {
     const owner = await createLinkedMember();
     const session = createSession(ctx.handle.db, owner.id, 30).token;
     const headers = {
@@ -1250,7 +1252,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       url: "/api/integrations/mcp/agents",
       headers,
     })).json()).toEqual([
-      expect.objectContaining({ id: original.id, canReregister: true }),
+      expect.objectContaining({ id: original.id, canReregister: false }),
     ]);
     const reset = await ctx.app.inject({
       method: "POST",
@@ -1263,257 +1265,113 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
         canWrite: true,
       },
     });
-    expect(reset.statusCode).toBe(201);
-    const replacement = reset.json().agent;
-    expect(reset.json()).toMatchObject({
-      token: null,
-      agent: {
-        memberId: owner.id,
-        scope: "household",
-        canRead: true,
-        canWrite: true,
-        revokedAt: null,
-      },
-    });
-    expect(replacement.id).not.toBe(original.id);
-    expect((await ctx.app.inject({
-      method: "GET",
-      url: "/api/integrations/mcp/agents",
-      headers,
-    })).json()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: original.id, canReregister: false }),
-      expect.objectContaining({ id: replacement.id, canReregister: false }),
-    ]));
-    const storedReplacement = ctx.handle.db
-      .select()
-      .from(schema.mcpAgents)
-      .where(eq(schema.mcpAgents.id, replacement.id))
-      .get();
-    expect(storedReplacement?.iatNotBefore).toBeGreaterThan(issuedAt);
-    expect(
-      ctx.handle.db.select().from(schema.mcpAgents)
-        .where(eq(schema.mcpAgents.id, original.id)).get()?.revokedAt,
-    ).not.toBeNull();
-    expect(
-      ctx.handle.db.select().from(schema.mcpAgentAudit)
-        .where(eq(schema.mcpAgentAudit.agentId, original.id)).all(),
-    ).toHaveLength(1);
+    expect(reset.statusCode).toBe(409);
+    expect(reset.json().error.code).toBe("mcp_agent_reregistration_not_allowed");
+    expect(reset.json().error.message).toContain("new client ID");
+    expect(ctx.handle.db.select().from(schema.mcpAgents)
+      .where(eq(schema.mcpAgents.clientId, payload.clientId)).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.mcpAgentAudit)
+      .where(eq(schema.mcpAgentAudit.agentId, original.id)).all()).toHaveLength(1);
 
     const staleWrite = await mcpRequest(oldAuthorization, 3, "tools/call", {
       name: "machbar_create_task",
-      arguments: { title: "Must not inherit replacement permissions" },
+      arguments: { title: "Revoked client remains blocked" },
     });
     expect(staleWrite.statusCode).toBe(401);
     expect(staleWrite.json().error.code).toBe("mcp_oauth_invalid_token");
     expect(ctx.handle.sqlite.prepare(
       "SELECT count(*) AS count FROM work_items WHERE title = ?",
-    ).get("Must not inherit replacement permissions")).toEqual({ count: 0 });
+    ).get("Revoked client remains blocked")).toEqual({ count: 0 });
 
-    const cutoff = storedReplacement!.iatNotBefore!;
-    const sameSecond = await machineToken(
-      payload.clientId,
+    const freshClient = await ctx.app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp/agents",
+      headers,
+      payload: {
+        ...payload,
+        name: "Replacement writer",
+        scope: "household",
+        clientId: "fresh-resettable-client",
+      },
+    });
+    expect(freshClient.statusCode).toBe(201);
+    const freshToken = await machineToken(
+      "fresh-resettable-client",
       [MCP_OPERATION_SCOPES.household.write],
-      { issuedAt: cutoff },
     );
     expect((await mcpRequest(
-      oauthAuthorization(sameSecond),
+      oauthAuthorization(freshToken),
       4,
       "initialize",
-    )).statusCode).toBe(401);
+    )).statusCode).toBe(200);
+  });
 
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue((cutoff + 1) * 1000);
+  it("rejects an unseen future-iat token on a pre-existing replacement mapping", async () => {
+    const owner = await createLinkedMember();
+    const original = createMachineMapping(
+      "legacy-reset-client",
+      owner.id,
+      "household",
+    );
+    const resetAt = Math.floor(Date.now() / 1000);
+    ctx.handle.db.update(schema.mcpAgents)
+      .set({ revokedAt: new Date(resetAt * 1000).toISOString() })
+      .where(eq(schema.mcpAgents.id, original.id))
+      .run();
+    ctx.handle.db.insert(schema.mcpAgents).values({
+      name: "Previously reset mapping",
+      memberId: owner.id,
+      scope: "household",
+      credentialType: "pocket_id",
+      tokenHash: null,
+      issuerUrl: oidc.issuerUrl,
+      clientId: original.clientId,
+      canRead: true,
+      canWrite: true,
+      iatNotBefore: resetAt + 60,
+    }).run();
+    expect(listMcpAgents(ctx.handle.db, owner.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "Previously reset mapping", resetUnsafe: true }),
+    ]));
+
+    const futureIat = resetAt + 3600;
+    const token = await machineToken(
+      original.clientId!,
+      [MCP_OPERATION_SCOPES.household.write],
+      { issuedAt: futureIat, expiration: futureIat + 300 },
+    );
+    const legacyVerified = await jwtVerify(token, publicKey, {
+      issuer: oidc.issuerUrl,
+      audience: mcpOAuth.resourceUrl,
+      requiredClaims: ["exp"],
+      clockTolerance: 60,
+      algorithms: ["RS256"],
+    });
+    expect(legacyVerified.payload.iat).toBe(futureIat);
+
+    const nowSpy = vi.spyOn(Date, "now")
+      .mockReturnValue((futureIat - 60) * 1000);
     try {
-      const fresh = await machineToken(
-        payload.clientId,
-        [MCP_OPERATION_SCOPES.household.write],
-        {
-          issuedAt: cutoff + 1,
-          expiration: cutoff + 300,
-        },
-      );
-      const freshWrite = await mcpRequest(
-        oauthAuthorization(fresh),
-        5,
+      const response = await mcpRequest(
+        oauthAuthorization(token),
+        1,
         "tools/call",
         {
           name: "machbar_create_task",
-          arguments: { title: "Fresh token write" },
+          arguments: { title: "Must not inherit reset grants" },
         },
       );
-      expect(freshWrite.statusCode).toBe(200);
-      expect(freshWrite.json().result.isError).not.toBe(true);
+      expect(response.statusCode).toBe(401);
+      expect(response.json().error.code).toBe("mcp_oauth_invalid_token");
       expect(ctx.handle.sqlite.prepare(
         "SELECT count(*) AS count FROM work_items WHERE title = ?",
-      ).get("Fresh token write")).toEqual({ count: 1 });
+      ).get("Must not inherit reset grants")).toEqual({ count: 0 });
     } finally {
       nowSpy.mockRestore();
     }
   });
 
-  it("fails closed on a backward clock and carries live-token issuance into later reset cutoffs", async () => {
-    const owner = await createLinkedMember();
-    const session = createSession(ctx.handle.db, owner.id, 30).token;
-    const headers = {
-      cookie: `${SESSION_COOKIE}=${session}`,
-      origin: oidc.publicUrl,
-    };
-    const clock = vi.spyOn(Date, "now");
-    const resetAt = Math.floor(Date.now() / 1000);
-    clock.mockReturnValue(resetAt * 1000);
-    try {
-      const created = await ctx.app.inject({
-        method: "POST",
-        url: "/api/integrations/mcp/agents",
-        headers,
-        payload: {
-          name: "Original reader",
-          scope: "work",
-          credentialType: "pocket_id",
-          issuerUrl: oidc.issuerUrl,
-          clientId: "rollback-reset",
-          canRead: true,
-          canWrite: false,
-        },
-      });
-      expect(created.statusCode).toBe(201);
-      const originalId = created.json().agent.id as number;
-      expect((await ctx.app.inject({
-        method: "DELETE",
-        url: `/api/integrations/mcp/agents/${originalId}`,
-        headers,
-      })).statusCode).toBe(204);
-
-      const firstReset = await ctx.app.inject({
-        method: "POST",
-        url: `/api/integrations/mcp/agents/${originalId}/reregister`,
-        headers,
-        payload: {
-          name: "First replacement",
-          scope: "household",
-          canRead: true,
-          canWrite: false,
-        },
-      });
-      expect(firstReset.statusCode).toBe(201);
-      const firstReplacement = firstReset.json().agent;
-      const oldTokenIat = resetAt + 61;
-      const oldToken = await machineToken(
-        "rollback-reset",
-        [MCP_OPERATION_SCOPES.household.write],
-        { issuedAt: oldTokenIat },
-      );
-      clock.mockReturnValue((resetAt + 2) * 1000);
-      const acceptedOldToken = await mcpRequest(
-        oauthAuthorization(oldToken),
-        1,
-        "tools/call",
-        {
-          name: "machbar_create_task",
-          arguments: { title: "Accepted before second reset" },
-        },
-      );
-      expect(acceptedOldToken.statusCode).toBe(403);
-      expect(acceptedOldToken.json().error.code).toBe(
-        "mcp_oauth_insufficient_scope",
-      );
-      expect(ctx.handle.db.select()
-        .from(schema.mcpClientReservations)
-        .where(eq(schema.mcpClientReservations.clientId, "rollback-reset"))
-        .get()?.lastAcceptedIat).toBe(oldTokenIat);
-
-      clock.mockReturnValue((resetAt + 3) * 1000);
-      expect((await ctx.app.inject({
-        method: "DELETE",
-        url: `/api/integrations/mcp/agents/${firstReplacement.id}`,
-        headers,
-      })).statusCode).toBe(204);
-      const auditCount = ctx.handle.db.select().from(schema.mcpAgentAudit)
-        .where(eq(schema.mcpAgentAudit.agentId, firstReplacement.id))
-        .all().length;
-
-      clock.mockReturnValue((resetAt - 10) * 1000);
-      const rollbackReset = await ctx.app.inject({
-        method: "POST",
-        url: `/api/integrations/mcp/agents/${firstReplacement.id}/reregister`,
-        headers,
-        payload: {
-          name: "Rollback replacement",
-          scope: "household",
-          canRead: true,
-          canWrite: true,
-        },
-      });
-      expect(rollbackReset.statusCode).toBe(409);
-      expect((await ctx.app.inject({
-        method: "GET",
-        url: "/api/integrations/mcp/agents",
-        headers,
-      })).json()).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: firstReplacement.id, canReregister: false }),
-      ]));
-      const rejectedWhileRevoked = await mcpRequest(
-        oauthAuthorization(oldToken),
-        2,
-        "tools/call",
-        {
-          name: "machbar_create_task",
-          arguments: { title: "Must remain denied while revoked" },
-        },
-      );
-      expect(rejectedWhileRevoked.statusCode).toBe(401);
-
-      clock.mockReturnValue((resetAt + 62) * 1000);
-      const secondReset = await ctx.app.inject({
-        method: "POST",
-        url: `/api/integrations/mcp/agents/${firstReplacement.id}/reregister`,
-        headers,
-        payload: {
-          name: "Forward-time replacement",
-          scope: "household",
-          canRead: true,
-          canWrite: true,
-        },
-      });
-      expect(secondReset.statusCode).toBe(201);
-      const finalAgent = ctx.handle.db.select().from(schema.mcpAgents)
-        .where(eq(schema.mcpAgents.id, secondReset.json().agent.id))
-        .get()!;
-      expect(finalAgent.iatNotBefore).toBeGreaterThan(oldTokenIat);
-
-      clock.mockReturnValue((resetAt + 62) * 1000);
-      const staleAfterReset = await mcpRequest(
-        oauthAuthorization(oldToken),
-        3,
-        "tools/call",
-        {
-          name: "machbar_create_task",
-          arguments: { title: "Must not inherit replacement grants" },
-        },
-      );
-      expect(staleAfterReset.statusCode).toBe(401);
-      expect((await mcpRequest(
-        oauthAuthorization(oldToken),
-        4,
-        "tools/list",
-      )).statusCode).toBe(401);
-      expect(ctx.handle.sqlite.prepare(
-        "SELECT count(*) AS count FROM work_items WHERE title IN (?, ?)",
-      ).get(
-        "Accepted before second reset",
-        "Must not inherit replacement grants",
-      )).toEqual({ count: 0 });
-      expect(ctx.handle.db.select().from(schema.mcpAgentAudit)
-        .where(eq(schema.mcpAgentAudit.agentId, firstReplacement.id))
-        .all()).toHaveLength(auditCount);
-      expect(ctx.handle.db.select().from(schema.mcpAgentAudit)
-        .where(eq(schema.mcpAgentAudit.agentId, finalAgent.id))
-        .all()).toHaveLength(0);
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
-  it("rejects unsafe re-registration and fails closed under concurrent attempts", async () => {
+  it("rejects concurrent reset attempts and preserves the permanent reservation", async () => {
     const owner = await createLinkedMember();
     const other = await createLinkedMember("subject-other", "Alex");
     const session = (memberId: number) => ({
@@ -1542,29 +1400,27 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       headers: session(owner.id),
     })).statusCode).toBe(204);
 
-    const reset = (memberId: number, name: string) => ctx.app.inject({
+    const reset = (memberId: number) => ctx.app.inject({
       method: "POST",
       url: `/api/integrations/mcp/agents/${agentId}/reregister`,
       headers: session(memberId),
       payload: {
-        name,
+        name: "Replacement",
         scope: "household",
         canRead: true,
         canWrite: false,
       },
     });
-    expect((await reset(other.id, "Cross-member")).statusCode).toBe(404);
-    const responses = await Promise.all([
-      reset(owner.id, "Concurrent one"),
-      reset(owner.id, "Concurrent two"),
-    ]);
-    expect(responses.map((response) => response.statusCode).sort()).toEqual([201, 409]);
+    expect((await reset(other.id)).statusCode).toBe(404);
+    const responses = await Promise.all([reset(owner.id), reset(owner.id)]);
+    expect(responses.map((response) => response.statusCode)).toEqual([409, 409]);
+    expect(responses[0]?.json().error.code).toBe("mcp_agent_reregistration_not_allowed");
     expect(ctx.handle.db.select().from(schema.mcpAgents)
-      .where(eq(schema.mcpAgents.clientId, "concurrent-reset"))
-      .all().filter((agent) => agent.revokedAt === null)).toHaveLength(1);
+      .where(eq(schema.mcpAgents.clientId, "concurrent-reset")).all())
+      .toHaveLength(1);
 
     ctx.handle.db.delete(schema.members).where(eq(schema.members.id, owner.id)).run();
-    expect((await reset(other.id, "Deleted-member reclaim")).statusCode).toBe(404);
+    expect((await reset(other.id)).statusCode).toBe(404);
     expect((await ctx.app.inject({
       method: "POST",
       url: "/api/integrations/mcp/agents",
@@ -1581,7 +1437,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     })).statusCode).toBe(409);
   });
 
-  it("serializes a revoke racing explicit re-registration without multiple active mappings", async () => {
+  it("rejects reset racing with revocation without creating another active mapping", async () => {
     const owner = await createLinkedMember();
     const headers = {
       cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, owner.id, 30).token}`,
@@ -1622,12 +1478,10 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       }),
     ]);
     expect(revoked.statusCode).toBe(204);
-    expect([201, 409]).toContain(reset.statusCode);
+    expect(reset.statusCode).toBe(409);
     expect(ctx.handle.db.select().from(schema.mcpAgents)
-      .where(eq(schema.mcpAgents.clientId, "revoke-reset-race"))
-      .all().filter((agent) => agent.revokedAt === null)).toHaveLength(
-        reset.statusCode === 201 ? 1 : 0,
-      );
+      .where(eq(schema.mcpAgents.clientId, "revoke-reset-race")).all())
+      .toHaveLength(1);
   });
 
   it("requires valid non-future issuance claims on machine tokens only", async () => {
