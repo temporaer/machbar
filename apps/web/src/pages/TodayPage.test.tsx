@@ -550,6 +550,7 @@ describe("TodayPage", () => {
         revisitAt: null, currentOwnerMemberId: requester.id, inheritedTaskCount: 0,
       },
     });
+
     mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
     mockedApi.getMembers.mockResolvedValue([requester, recipient]);
     mockedApi.getActivityDigest.mockResolvedValue(null as never);
@@ -579,6 +580,44 @@ describe("TodayPage", () => {
     await userEvent.click(within(staleCard).getByRole("button", { name: "Übernehmen" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Die Aufgabe hat sich geändert. Bitte frage eine neue Übergabe an.");
     expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(4, "accept");
+  });
+
+  it("keeps each action error visible and dismissible after the handoff list empties", async () => {
+    const member = makeMember({ id: 1, name: "Mira" });
+    const other = makeMember({ id: 2, name: "Jonas" });
+    const handoff = (id: number): ResponsibilityHandoff => ({
+      id, entityType: "task", workItemId: id + 100, requesterMemberId: other.id,
+      recipientMemberId: member.id, requestedAt: "2026-01-01T10:00:00.000Z",
+      resolvedAt: null, attentionAcknowledgedAt: null, status: "pending",
+      direction: "incoming", needsAttention: false,
+      item: { title: `Task ${id}`, status: "actionable", dueDate: null, scheduledDate: null,
+        revisitAt: null, currentOwnerMemberId: other.id, inheritedTaskCount: 0 },
+    });
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member });
+    mockedApi.getMembers.mockResolvedValue([member, other]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([handoff(1), handoff(2)]);
+    window.localStorage.setItem("machbar:identity-member-id", String(member.id));
+    mockedApi.resolveResponsibilityHandoff
+      .mockRejectedValueOnce(new Error("First action failed"))
+      .mockImplementationOnce(async () => {
+        mockedApi.getResponsibilityHandoffs.mockResolvedValue([]);
+        return { ...handoff(2), status: "stale" };
+      });
+    renderWithProviders(<TodayPage />);
+    const first = (await screen.findByText("Task 1")).closest<HTMLElement>(".card")!;
+    await userEvent.click(within(first).getByRole("button", { name: "Übernehmen" }));
+    expect(await screen.findByText("First action failed")).toBeVisible();
+    const second = screen.getByText("Task 2").closest<HTMLElement>(".card")!;
+    await userEvent.click(within(second).getByRole("button", { name: "Übernehmen" }));
+    expect(await screen.findByText("Die Aufgabe hat sich geändert. Bitte frage eine neue Übergabe an.")).toBeVisible();
+    await waitFor(() => expect(screen.queryByText("Task 2")).not.toBeInTheDocument());
+    expect(screen.getByText("First action failed")).toBeVisible();
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(2);
+    await userEvent.click(within(alerts[0]!).getByRole("button", { name: "Schließen" }));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
   it("keeps loaded handoffs visible and interactive when the independent agenda initially fails", async () => {

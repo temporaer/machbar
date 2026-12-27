@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { EffectiveOwner } from "./effectiveRepo.js";
@@ -20,6 +20,14 @@ export function closePendingResponsibilityHandoffs(
         eq(schema.responsibilityHandoffs.entityType, entityType),
         eq(schema.responsibilityHandoffs.workItemId, id),
         eq(schema.responsibilityHandoffs.status, "pending"),
+      )).run();
+    db.update(schema.responsibilityHandoffs)
+      .set({ attentionAcknowledgedAt: new Date().toISOString() })
+      .where(and(
+        eq(schema.responsibilityHandoffs.entityType, entityType),
+        eq(schema.responsibilityHandoffs.workItemId, id),
+        eq(schema.responsibilityHandoffs.status, "declined"),
+        isNull(schema.responsibilityHandoffs.attentionAcknowledgedAt),
       )).run();
   }
 }

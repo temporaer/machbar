@@ -519,6 +519,7 @@ const extra = {
   newProject: "Neues Projekt",
   back: "Zurück",
   close: "Schließen",
+  handoffActionError: (id: number) => `Übergabe ${id}`,
   clearDateTime: "Datum und Uhrzeit löschen",
   edit: "Bearbeiten",
   delete: "Löschen",

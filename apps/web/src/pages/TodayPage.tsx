@@ -126,15 +126,20 @@ export function TodayPage() {
     scope === "all" && ownerMemberId !== null
       ? (members.find((member) => member.id === ownerMemberId) ?? null)
       : null;
+  const handoffErrors = authEnabled && authenticated ? Object.entries(handoffActions.errors) : [];
   const handoffQueue =
     handoffsLoading || handoffsError || handoffsRefreshError ||
+    handoffErrors.length > 0 ||
     incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? (
       <section className="section" aria-labelledby="handoffs-heading">
         <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
         {handoffsLoading ? <LoadingState /> : null}
         {handoffsError ? <ErrorState message={handoffsError} onRetry={reloadHandoffs} /> : null}
         {handoffsRefreshError ? <ErrorState message={handoffsRefreshError} onRetry={reloadHandoffs} /> : null}
-        {Object.values(handoffActions.errors).length > 0 ? <p className="task-row-error" role="alert">{Object.values(handoffActions.errors)[0]}</p> : null}
+        {handoffErrors.map(([id, message]) => <div className="task-row-error" role="alert" key={id}>
+          <span>{strings.handoffActionError(Number(id))}: </span><span>{message}</span>{" "}
+          <button type="button" className="btn" onClick={() => handoffActions.clearError(Number(id))}>{strings.close}</button>
+        </div>)}
         {incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? <div className="list">
           {incomingHandoffs.map((handoff) => {
             const requester = members.find((member) => member.id === handoff.requesterMemberId)?.name ?? strings.unknownMember;

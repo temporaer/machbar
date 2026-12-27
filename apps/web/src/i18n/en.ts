@@ -592,6 +592,7 @@ const en = {
   newProject: "New project",
   back: "Back",
   close: "Close",
+  handoffActionError: (id: number) => `Handoff ${id}`,
   clearDateTime: "Clear date and time",
   edit: "Edit",
   delete: "Delete",

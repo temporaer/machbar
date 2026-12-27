@@ -9,7 +9,8 @@ import { closeTestContext, createTestContext, insertTestProject, insertTestTask,
 import { deleteTask, updateTask } from "../src/domain/taskCrud.js";
 import { updateProject } from "../src/domain/storyCrud.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
-import { activateProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
+import { activateProject, completeProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
+import { completeTask, reopenTask } from "../src/domain/taskWorkflow.js";
 import { moveTask } from "../src/domain/structuralMoves.js";
 
 describe("responsibility handoffs", () => {
@@ -72,6 +73,51 @@ describe("responsibility handoffs", () => {
     expect(listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: sender }).find((row) => row.id === offer.id))
       .toMatchObject({ status: "declined", attentionAcknowledgedAt: acknowledged.attentionAcknowledgedAt });
     expect(listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: recipient }).find((row) => row.id === offer.id)?.status).toBe("declined");
+  });
+
+  it.each(["task", "project"] as const)("does not revive declined %s attention after reassignment and restoration", (type) => {
+    const item = type === "task"
+      ? insertTestTask(ctx.handle.db, { title: "Task", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(ctx.handle.db, { title: "Project", status: "active", ownerMemberId: sender });
+    const offer = offerResponsibility(ctx.handle.db, type, item.id, recipient, item.revision, { actorMemberId: sender });
+    resolveResponsibilityHandoff(ctx.handle.db, offer.id, "decline", { actorMemberId: recipient });
+    const declined = ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()!;
+    const context = { actorMemberId: sender, viewerMemberId: sender };
+    const edit = type === "task" ? updateTask : updateProject;
+    const renamed = edit(ctx.handle.db, item.id, { title: "Renamed", expectedRevision: item.revision }, context);
+    expect(listResponsibilityHandoffs(ctx.handle.db, context).find(row => row.id === offer.id)?.needsAttention).toBe(true);
+    const reassigned = edit(ctx.handle.db, item.id, { ownerMemberId: recipient, expectedRevision: renamed.revision }, context);
+    edit(ctx.handle.db, item.id, { ownerMemberId: sender, expectedRevision: reassigned.revision }, context);
+    expect(listResponsibilityHandoffs(ctx.handle.db, context).find(row => row.id === offer.id))
+      .toMatchObject({ status: "declined", resolvedAt: declined.resolvedAt, needsAttention: false, attentionAcknowledgedAt: expect.any(String) });
+  });
+
+  it.each(["task", "project"] as const)("does not revive declined %s attention after completion and reopening", (type) => {
+    const item = type === "task"
+      ? insertTestTask(ctx.handle.db, { title: "Task", taskKind: "action", status: "actionable", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(ctx.handle.db, { title: "Project", status: "active", ownerMemberId: sender });
+    const offer = offerResponsibility(ctx.handle.db, type, item.id, recipient, item.revision, { actorMemberId: sender });
+    resolveResponsibilityHandoff(ctx.handle.db, offer.id, "decline", { actorMemberId: recipient });
+    const context = { actorMemberId: sender, viewerMemberId: sender };
+    const done = type === "task"
+      ? completeTask(ctx.handle.db, item.id, undefined, context, undefined, item.revision)
+      : completeProject(ctx.handle.db, item.id, context, item.revision);
+    if (type === "task") reopenTask(ctx.handle.db, item.id, context, done.revision);
+    else reopenProject(ctx.handle.db, item.id, context, done.revision, sender, "Resume");
+    expect(listResponsibilityHandoffs(ctx.handle.db, context).find(row => row.id === offer.id))
+      .toMatchObject({ status: "declined", needsAttention: false, attentionAcknowledgedAt: expect.any(String) });
+  });
+
+  it("retires inherited task attention only when its effective owner changes", () => {
+    const project = insertTestProject(ctx.handle.db, { title: "Project", status: "active", ownerMemberId: sender });
+    const task = insertTestTask(ctx.handle.db, { title: "Inherited", projectId: project.id, ownerInheritanceMode: "inherit" });
+    const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
+    resolveResponsibilityHandoff(ctx.handle.db, offer.id, "decline", { actorMemberId: recipient });
+    const context = { actorMemberId: sender, viewerMemberId: sender };
+    const updated = updateProject(ctx.handle.db, project.id, { ownerMemberId: recipient, expectedRevision: project.revision }, context);
+    updateProject(ctx.handle.db, project.id, { ownerMemberId: sender, expectedRevision: updated.revision }, context);
+    expect(listResponsibilityHandoffs(ctx.handle.db, context).find(row => row.id === offer.id))
+      .toMatchObject({ status: "declined", needsAttention: false, attentionAcknowledgedAt: expect.any(String) });
   });
 
   it("rejects private and terminal work before creating a request", () => {
@@ -362,6 +408,60 @@ describe("responsibility handoffs", () => {
     expect(payloads).toHaveLength(1);
     expect(JSON.parse(payloads[0]!).body).toContain("A responsibility handoff has been waiting");
     expect(ctx.handle.db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, batch.id)).get()?.processedAt).not.toBeNull();
+  });
+
+  it.each([1, 2])("recounts a batch after %s resolutions during the first device send", async (resolvedCount) => {
+    const now = new Date("2026-12-25T12:00:02.000Z");
+    const tasks = [1, 2].map(n => insertTestTask(ctx.handle.db, { title: `Task ${n}`, ownerMemberId: sender, ownerInheritanceMode: "explicit" }));
+    ctx.handle.db.insert(schema.pushSubscriptions).values([1, 2].map(n => ({
+      endpoint: `https://push.example/device${n}`, memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" as const,
+    }))).run();
+    const offers = tasks.map(task => ctx.handle.db.insert(schema.responsibilityHandoffs).values({
+      workItemId: task.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient,
+      status: "pending", requestedAt: "2026-12-24T11:00:00.000Z", revisionAtRequest: task.revision,
+    }).returning().get());
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
+    const payloads: string[] = [];
+    await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => {
+      payloads.push(payload);
+      if (payloads.length === 1) for (const offer of offers.slice(0, resolvedCount)) {
+        ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "declined" })
+          .where(eq(schema.responsibilityHandoffs.id, offer.id)).run();
+      }
+    } }, { error: () => undefined }, now);
+    expect(payloads).toHaveLength(resolvedCount === 2 ? 1 : 2);
+    if (resolvedCount === 1) expect(JSON.parse(payloads[1]!).body).toContain("A responsibility handoff has been waiting");
+  });
+
+  it("recounts a transiently failed device on retry without resending successful deliveries", async () => {
+    const now = new Date("2026-12-25T12:00:02.000Z");
+    const tasks = [1, 2].map(n => insertTestTask(ctx.handle.db, { title: `Task ${n}`, ownerMemberId: sender, ownerInheritanceMode: "explicit" }));
+    ctx.handle.db.insert(schema.pushSubscriptions).values([1, 2].map(n => ({
+      endpoint: `https://push.example/retry${n}`, memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" as const,
+    }))).run();
+    const offers = tasks.map(task => ctx.handle.db.insert(schema.responsibilityHandoffs).values({
+      workItemId: task.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient,
+      status: "pending", requestedAt: "2026-12-24T11:00:00.000Z", revisionAtRequest: task.revision,
+    }).returning().get());
+    enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now);
+    const sends: Array<{ endpoint: string; body: string }> = [];
+    let failed = false;
+    const transport = { send: async (subscription: { endpoint: string }, payload: string) => {
+      sends.push({ endpoint: subscription.endpoint, body: JSON.parse(payload).body });
+      if (subscription.endpoint.endsWith("retry1") && !failed) {
+        failed = true;
+        ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "declined" })
+          .where(eq(schema.responsibilityHandoffs.id, offers[0]!.id)).run();
+        throw new Error("temporary");
+      }
+    } };
+    await dispatchNotificationEvents(ctx.handle.db, transport, { error: () => undefined }, now);
+    await dispatchNotificationEvents(ctx.handle.db, transport, { error: () => undefined }, now);
+    expect(sends.map(row => row.endpoint)).toEqual([
+      "https://push.example/retry1", "https://push.example/retry2", "https://push.example/retry1",
+    ]);
+    expect(sends[1]!.body).toContain("A responsibility handoff has been waiting");
+    expect(sends[2]!.body).toContain("A responsibility handoff has been waiting");
   });
 
   it("counts only unresolved requests in the overdue batch when newer requests exist", async () => {

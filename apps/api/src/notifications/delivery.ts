@@ -280,6 +280,14 @@ export async function dispatchNotificationEvents(
       // even though the event as a whole is still pending because a
       // different subscription is still failing.
       if (alreadyDelivered.has(subscription.id)) continue;
+      if (event.kind === "responsibility_handoff_batch") {
+        const count = pendingResponsibilityHandoffBatchCount(db, event.recipientMemberId, event.sourceKey);
+        if (count === null) {
+          hadTransientFailure = false;
+          break;
+        }
+        deliveryEvent = { ...event, entityTitle: String(count) };
+      }
       const payload = buildNotificationPayload(db, deliveryEvent, subscription.locale);
       try {
         await transport.send(
