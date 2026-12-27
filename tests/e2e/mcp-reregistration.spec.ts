@@ -79,7 +79,8 @@ test("revoked and reset-era Pocket ID mappings show the new-client fallback", as
   await page.getByRole("combobox", { name: "Anmeldetyp" }).selectOption("pocket_id");
   await page.getByLabel("Pocket-ID-Aussteller").fill("https://id.example");
   await page.getByLabel("Pocket-ID-Client-ID").fill("resettable-site");
-  await page.getByRole("button", { name: "Pocket-ID-Client registrieren" }).click();
+  await page.getByRole("button", { name: "Pocket-ID-Client registrieren" }).focus();
+  await page.keyboard.press("Enter");
   const registrationError = page.getByRole("alert");
   await expect(registrationError).toContainText("bereits reserviert");
   await expect(registrationError).toContainText("neuen Pocket-ID-Client");
