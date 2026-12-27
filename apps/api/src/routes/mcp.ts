@@ -3,7 +3,6 @@ import type { FastifyInstance } from "fastify";
 import type { Db } from "../db/client.js";
 import {
   createMcpAgentSchema,
-  reregisterMcpAgentSchema,
 } from "../schemas.js";
 import {
   createMcpAgent,
@@ -41,7 +40,6 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void 
     listMcpAgents(
       db,
       memberId(request),
-      env.oidc && env.mcpOAuth ? env.oidc.issuerUrl : null,
     ),
   );
 
@@ -81,7 +79,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void 
 
   app.post<{ Params: { id: string } }>(
     `${INTEGRATION_ROOT}/agents/:id/reregister`,
-    async (request, reply) => {
+    async (request) => {
       const id = Number.parseInt(request.params.id, 10);
       if (!Number.isSafeInteger(id) || id <= 0) {
         throw AppError.badRequest(
@@ -89,23 +87,12 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void 
           "The MCP agent ID must be a positive integer.",
         );
       }
-      if (!env.oidc || !env.mcpOAuth) {
-        throw AppError.conflict(
-          "mcp_oauth_not_configured",
-          "Configure Pocket ID MCP OAuth before re-registering client credentials.",
-        );
-      }
-      const body = parseOrThrow(reregisterMcpAgentSchema, request.body);
-      reply.status(201);
       return reregisterPocketIdMcpAgent(
         db,
         {
           agentId: id,
           memberId: memberId(request),
-          expectedIssuer: env.oidc.issuerUrl,
-          ...body,
         },
-        "/api/mcp",
       );
     },
   );
