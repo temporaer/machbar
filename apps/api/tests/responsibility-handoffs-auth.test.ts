@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
+import { getActivityDigest } from "../src/activity/digest.js";
 import * as schema from "../src/db/schema.js";
 import { offerResponsibility, resolveResponsibilityHandoff } from "../src/domain/responsibilityHandoffs.js";
 import { getActivityPage, recordActivity } from "../src/repo/activityRepo.js";
@@ -74,6 +75,40 @@ describe("authenticated responsibility handoff routes", () => {
     const page = getActivityPage(ctx.handle.db, { limit: 1, viewerMemberId: sender });
     expect(page.items).toHaveLength(1);
     expect(page.items[0]!.entity.title).toBe("Ordinary household activity");
+  });
+
+  it.each(["task", "project"] as const)("excludes hidden %s handoff events from grouped legacy digests", async (type) => {
+    ctx = createTestContext();
+    const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
+    const sender = member("Sender");
+    const recipient = member("Recipient");
+    const item = type === "task"
+      ? insertTestTask(ctx.handle.db, { title: "Work item", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(ctx.handle.db, { title: "Work item", scope: "work", status: "active", ownerMemberId: sender });
+    await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${sender}` });
+    offerResponsibility(ctx.handle.db, type, item.id, recipient, item.revision, { actorMemberId: sender });
+    const handoffEvent = ctx.handle.db.select().from(schema.activityEvents).all().at(-1)!;
+    const date = (offset: number) => {
+      const value = new Date();
+      value.setUTCDate(value.getUTCDate() + offset);
+      return value.toISOString().slice(0, 10);
+    };
+    const ordinary = ctx.handle.db.insert(schema.activityEvents).values({
+      kind: type === "task" ? "task_updated" : "project_updated",
+      entityType: type, entityId: item.id, entityTitle: item.title, actorMemberId: recipient,
+      metadata: {
+        scope: "work", changedFields: ["dueDate"], affectedWorkItemId: item.id,
+        before: { dueDate: date(10), effectiveOwnerId: sender },
+        after: { dueDate: date(3), effectiveOwnerId: sender },
+      },
+    }).returning().get();
+    const response = await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${sender}` });
+    expect(response.statusCode).toBe(200);
+    const ids = response.json().entries.flatMap((entry: { eventIds: number[] }) => entry.eventIds);
+    expect(ids).toContain(ordinary.id);
+    expect(ids).not.toContain(handoffEvent.id);
+    const authenticated = getActivityDigest(ctx.handle.db, sender, "UTC", sender);
+    expect(authenticated.entries.flatMap(entry => entry.eventIds)).toContain(handoffEvent.id);
   });
 
   it.each(["task", "project"] as const)("hides %s acceptance provenance without a session when OIDC is disabled", async (type) => {
