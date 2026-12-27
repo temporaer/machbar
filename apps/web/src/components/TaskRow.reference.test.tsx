@@ -58,12 +58,13 @@ describe("TaskRow – reference presentation", () => {
       kind: "action",
       title: "Buchen",
       dueDate: "2026-12-27",
+      children: [reference],
     });
     const { container } = renderWithProviders(
       <TaskOutline
-        tasks={[reference, action]}
+        tasks={[action]}
         emptyMessage="Nichts da"
-        attentionTone="urgent"
+        attentionTone="due-today"
         attentionDate="2026-12-27"
       />,
     );
@@ -120,6 +121,53 @@ describe("TaskRow – reference presentation", () => {
       .toHaveAttribute("href", "https://hotel.example");
     expect(within(card).getByText("Persönliche Notiz")).toBeInTheDocument();
     expect(card.querySelectorAll(".paperless-attachment-tile")).toHaveLength(2);
+  });
+
+  it.each([
+    {
+      label: "note",
+      notes: "A short source note",
+      expectedText: "A short source note",
+      notesCount: 1,
+      sourceCount: 0,
+      attachmentCount: 0,
+    },
+    {
+      label: "web link",
+      notes: "[Source](https://source.example/page)",
+      expectedText: "source.example",
+      notesCount: 0,
+      sourceCount: 1,
+      attachmentCount: 0,
+    },
+    {
+      label: "Paperless document",
+      notes: "[Invoice](paperless:92)",
+      expectedText: "Invoice",
+      notesCount: 0,
+      sourceCount: 0,
+      attachmentCount: 1,
+    },
+  ])("renders a $label reference without empty content placeholders", async ({
+    notes,
+    expectedText,
+    notesCount,
+    sourceCount,
+    attachmentCount,
+  }) => {
+    const reference = makeTask({ id: 4, kind: "reference", title: "Source", notes });
+    const { container } = renderWithProviders(
+      <TaskOutline tasks={[reference]} emptyMessage="Nichts da" />,
+    );
+
+    const card = (
+      await screen.findByRole("button", { name: "Material öffnen: Source" })
+    ).closest("article")!;
+    expect(card).toHaveTextContent(expectedText);
+    expect(card.querySelectorAll(".material-card-source")).toHaveLength(sourceCount);
+    expect(card.querySelectorAll(".material-card-notes")).toHaveLength(notesCount);
+    expect(card.querySelectorAll(".paperless-attachment-tile")).toHaveLength(attachmentCount);
+    expect(container.querySelector(".material-card-context")).toBeNull();
   });
 
   it("does not offer positional insertion for a reference in an organizable outline", async () => {
