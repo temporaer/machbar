@@ -11,7 +11,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
-import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, isWorkHandoffActivity, loadHandoffAcceptanceParticipants } from "./handoffActivity.js";
+import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, isProtectedHandoffActivity, loadHandoffAcceptanceParticipants } from "./handoffActivity.js";
 
 const CURSOR_PATTERN = /^[A-Za-z0-9_-]+$/;
 const ISO_TIMESTAMP_PATTERN =
@@ -348,7 +348,7 @@ export function getActivityPage(
       ...fetchedRows.filter((row) =>
         isWorkHandoffAcceptance(row)
           ? canSeeHandoffAcceptance(row, filters.authenticatedMemberId ?? null, handoffs)
-          : isWorkHandoffActivity(row)
+          : isProtectedHandoffActivity(row, currentRows.get((row.metadata as ActivityEventMetadata | null)?.affectedWorkItemId ?? row.entityId ?? -1)?.privacyOwnerMemberId)
             ? filters.authenticatedMemberId != null && visibleToViewer(row, filters.authenticatedMemberId, currentRows)
           : filters.viewerMemberId === undefined || visibleToViewer(row, filters.viewerMemberId ?? null, currentRows),
       ),

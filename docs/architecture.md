@@ -40,7 +40,9 @@ attention can be acknowledged without removing either participant's history.
 Work-scope acceptance activity carries the handoff ID and is projected only
 to its participants without a work-item title, link, or state snapshot. The
 feed and digest share that provenance check, independently of later edits or
-privacy changes; ordinary activity visibility is unchanged.
+privacy changes. Other handoff activity protected by work scope or current or
+recorded durable privacy requires an authenticated viewer in both feed and
+digest; ordinary activity visibility is unchanged.
 Today and the task/project owner workflow hosts share the same handoff read and
 resolution actions.
 

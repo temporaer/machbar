@@ -14,9 +14,11 @@ export function isWorkHandoffAcceptance(event: HandoffActivity): boolean {
   return metadata.scope === "work" && metadata.changedFields?.includes("responsibility_handoff_accepted") === true;
 }
 
-export function isWorkHandoffActivity(event: HandoffActivity): boolean {
+export function isProtectedHandoffActivity(event: HandoffActivity, currentPrivacyOwner: number | null | undefined): boolean {
   const metadata = (event.metadata ?? {}) as ActivityEventMetadata;
-  return metadata.scope === "work" && metadata.changedFields?.some(field => field.startsWith("responsibility_handoff_")) === true;
+  return metadata.changedFields?.some(field => field.startsWith("responsibility_handoff_")) === true &&
+    (metadata.scope === "work" || currentPrivacyOwner != null ||
+      metadata.before?.privacyOwnerMemberId != null || metadata.after?.privacyOwnerMemberId != null);
 }
 
 export function loadHandoffAcceptanceParticipants(db: Db, events: HandoffActivity[]) {

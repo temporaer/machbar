@@ -5,6 +5,7 @@ import { SESSION_COOKIE } from "../src/auth/routes.js";
 import { getActivityDigest } from "../src/activity/digest.js";
 import * as schema from "../src/db/schema.js";
 import { offerResponsibility, resolveResponsibilityHandoff } from "../src/domain/responsibilityHandoffs.js";
+import { deleteTask } from "../src/domain/taskCrud.js";
 import { getActivityPage, recordActivity } from "../src/repo/activityRepo.js";
 import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
@@ -109,6 +110,48 @@ describe("authenticated responsibility handoff routes", () => {
     expect(ids).not.toContain(handoffEvent.id);
     const authenticated = getActivityDigest(ctx.handle.db, sender, "UTC", sender);
     expect(authenticated.entries.flatMap(entry => entry.eventIds)).toContain(handoffEvent.id);
+  });
+
+  it.each(["current", "before", "after"] as const)("excludes household handoffs with %s privacy before digest grouping", async (privacy) => {
+    ctx = createTestContext();
+    const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get().id;
+    const actor = ctx.handle.db.insert(schema.members).values({ name: "Actor", color: "#abcdef" }).returning().get().id;
+    await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${owner}` });
+    const item = privacy === "current" ? insertTestTask(ctx.handle.db, {
+      title: "Grouped household item", privacyOwnerMemberId: owner,
+      ownerMemberId: owner, ownerInheritanceMode: "explicit",
+    }) : null;
+    const date = (offset: number) => {
+      const value = new Date();
+      value.setUTCDate(value.getUTCDate() + offset);
+      return value.toISOString().slice(0, 10);
+    };
+    const snapshot = {
+      scope: "household" as const,
+      affectedWorkItemId: item?.id ?? 999,
+      before: { dueDate: date(10), effectiveOwnerId: owner, ...(privacy === "before" ? { privacyOwnerMemberId: owner } : {}) },
+      after: { dueDate: date(3), effectiveOwnerId: owner, ...(privacy === "after" ? { privacyOwnerMemberId: owner } : {}) },
+    };
+    const [handoff, ordinary] = ctx.handle.db.insert(schema.activityEvents).values([
+      {
+        kind: "task_updated", entityType: "task", entityId: item?.id ?? null,
+        entityTitle: "Grouped household item", actorMemberId: actor,
+        metadata: { ...snapshot, changedFields: ["responsibility_handoff_withdrawn"] },
+      },
+      {
+        kind: "task_updated", entityType: "task", entityId: item?.id ?? null,
+        entityTitle: "Grouped household item", actorMemberId: actor,
+        metadata: { ...snapshot, changedFields: ["dueDate"] },
+      },
+    ]).returning().all();
+    const response = await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${owner}` });
+    expect(response.statusCode).toBe(200);
+    const anonymousIds = response.json().entries.flatMap((entry: { eventIds: number[] }) => entry.eventIds);
+    expect(anonymousIds).toContain(ordinary!.id);
+    expect(anonymousIds).not.toContain(handoff!.id);
+    const authenticatedIds = getActivityDigest(ctx.handle.db, owner, "UTC", owner).entries.flatMap(entry => entry.eventIds);
+    expect(authenticatedIds).toContain(ordinary!.id);
+    expect(authenticatedIds).toContain(handoff!.id);
   });
 
   it.each(["task", "project"] as const)("hides %s acceptance provenance without a session when OIDC is disabled", async (type) => {
@@ -393,5 +436,156 @@ describe("authenticated responsibility handoff routes", () => {
       entry.metadata.changedFields?.includes("responsibility_handoff_accepted"));
     expect(event.entity.title).toBe("Shared task");
     expect(event.metadata).not.toHaveProperty("responsibilityHandoffId");
+  });
+
+  it("keeps household handoff activity private after moving under a private parent and withdrawing", async () => {
+    ctx = createTestContext();
+    const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
+    const owner = member("Owner");
+    const recipient = member("Recipient");
+    const other = member("Other");
+
+    for (const id of [owner, other]) {
+      const digest = await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${id}` });
+      expect(digest.statusCode, digest.body).toBe(200);
+    }
+
+    const privateParent = insertTestTask(ctx.handle.db, {
+      title: "Private parent",
+      privacyOwnerMemberId: owner,
+      ownerMemberId: owner,
+      ownerInheritanceMode: "explicit",
+    });
+    const subtree = insertTestTask(ctx.handle.db, {
+      title: "Shared subtree",
+      scope: "household",
+      ownerMemberId: owner,
+      ownerInheritanceMode: "explicit",
+    });
+    const item = insertTestTask(ctx.handle.db, {
+      title: "Moved household child",
+      scope: "household",
+      parentTaskId: subtree.id,
+      ownerMemberId: owner,
+      ownerInheritanceMode: "explicit",
+    });
+    const ordinary = insertTestTask(ctx.handle.db, {
+      title: "Ordinary household activity",
+      scope: "household",
+      ownerMemberId: other,
+      ownerInheritanceMode: "explicit",
+    });
+    const date = (offset: number) => {
+      const value = new Date();
+      value.setUTCDate(value.getUTCDate() + offset);
+      return value.toISOString().slice(0, 10);
+    };
+    const ordinaryEventId = recordActivity(ctx.handle.db, {
+      kind: "task_updated",
+      entityType: "task",
+      entityTitle: ordinary.title,
+      taskId: ordinary.id,
+      actorMemberId: recipient,
+      metadata: {
+        scope: "household",
+        changedFields: ["dueDate"],
+        before: { dueDate: date(10), effectiveOwnerId: other },
+        after: { dueDate: date(3), effectiveOwnerId: other },
+      },
+    });
+
+    const offer = offerResponsibility(ctx.handle.db, "task", item.id, recipient, item.revision, { actorMemberId: owner });
+    const moved = await ctx.app.inject({
+      method: "POST",
+      url: `/api/tasks/${subtree.id}/move`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(owner) },
+      payload: { parentTaskId: privateParent.id, expectedRevision: subtree.revision },
+    });
+    expect(moved.statusCode, moved.body).toBe(200);
+    resolveResponsibilityHandoff(ctx.handle.db, offer.id, "withdraw", { actorMemberId: owner });
+
+    const events = ctx.handle.db.select().from(schema.activityEvents).all();
+    const offeredEvent = events.find(event => event.entityId === item.id &&
+      (event.metadata as { changedFields?: string[] }).changedFields?.includes("responsibility_handoff_offered"))!;
+    const withdrawnEvent = events.find(event => event.entityId === item.id &&
+      (event.metadata as { changedFields?: string[] }).changedFields?.includes("responsibility_handoff_withdrawn"))!;
+    expect(withdrawnEvent.metadata).toMatchObject({ after: { privacyOwnerMemberId: owner } });
+
+    const ownerFeed = getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: owner, authenticatedMemberId: owner });
+    const otherFeed = getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: other, authenticatedMemberId: other });
+    expect(ownerFeed.items.map(event => event.id)).toEqual(expect.arrayContaining([offeredEvent.id, withdrawnEvent.id]));
+    expect(otherFeed.items.map(event => event.id)).not.toContain(offeredEvent.id);
+    expect(otherFeed.items.map(event => event.id)).not.toContain(withdrawnEvent.id);
+    expect(otherFeed.items.map(event => event.id)).toContain(ordinaryEventId);
+
+    const ownerDigest = getActivityDigest(ctx.handle.db, owner, "UTC", owner);
+    const otherDigest = getActivityDigest(ctx.handle.db, other, "UTC", other);
+    expect(JSON.stringify(otherDigest)).not.toContain("Moved household child");
+    expect(ownerDigest.entries.flatMap(entry => entry.eventIds)).toContain(ordinaryEventId);
+    expect(otherDigest.entries.flatMap(entry => entry.eventIds)).toContain(ordinaryEventId);
+
+    const anonymousSpoofedFeed = await ctx.app.inject({ method: "GET", url: `/api/activity?memberId=${owner}` });
+    const headerSpoofedFeed = await ctx.app.inject({
+      method: "GET", url: "/api/activity", headers: { [ACTIVITY_ACTOR_HEADER]: String(owner) },
+    });
+    const anonymousSpoofedDigest = await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${owner}` });
+    for (const response of [anonymousSpoofedFeed, headerSpoofedFeed, anonymousSpoofedDigest]) {
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.body).not.toContain("Moved household child");
+      expect(response.body).toContain("Ordinary household activity");
+    }
+
+    deleteTask(ctx.handle.db, privateParent.id, { actorMemberId: owner, viewerMemberId: owner });
+    const ownerAfterDeletion = getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: owner, authenticatedMemberId: owner });
+    const otherAfterDeletion = getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: other, authenticatedMemberId: other });
+    expect(ownerAfterDeletion.items.map(event => event.id)).toContain(withdrawnEvent.id);
+    expect(otherAfterDeletion.items.map(event => event.id)).not.toContain(withdrawnEvent.id);
+  });
+
+  it("uses the authenticated identity for private household handoff feed and digest reads", async () => {
+    ctx = createTestContext({ oidc: { issuerUrl: "https://id.example", clientId: "test", clientSecret: "test", publicUrl: "https://app.example", sessionTtlDays: 30 } });
+    const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get().id;
+    const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#abcdef" }).returning().get().id;
+    const headers = (id: number) => ({ cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, id, 30).token}` });
+    const ownerHeaders = headers(owner);
+    const otherHeaders = headers(other);
+    for (const h of [ownerHeaders, otherHeaders]) {
+      expect((await ctx.app.inject({ method: "GET", url: "/api/activity/digest", headers: h })).statusCode).toBe(200);
+    }
+    const item = insertTestTask(ctx.handle.db, {
+      title: "Private household handoff", scope: "household", privacyOwnerMemberId: owner,
+      ownerMemberId: owner, ownerInheritanceMode: "explicit",
+    });
+    const date = (offset: number) => {
+      const value = new Date();
+      value.setUTCDate(value.getUTCDate() + offset);
+      return value.toISOString().slice(0, 10);
+    };
+    const base = {
+      kind: "task_updated" as const, entityType: "task" as const, entityId: item.id,
+      entityTitle: item.title, actorMemberId: other,
+      metadata: {
+        scope: "household" as const, affectedWorkItemId: item.id,
+        before: { dueDate: date(10), effectiveOwnerId: owner },
+        after: { dueDate: date(3), effectiveOwnerId: owner, privacyOwnerMemberId: owner },
+      },
+    };
+    const [handoff] = ctx.handle.db.insert(schema.activityEvents).values([
+      { ...base, metadata: { ...base.metadata, changedFields: ["responsibility_handoff_withdrawn"] } },
+      { ...base, metadata: { ...base.metadata, changedFields: ["dueDate"] } },
+    ]).returning().all();
+    for (const path of ["/api/activity", "/api/activity/digest"]) {
+      const ownerResponse = await ctx.app.inject({ method: "GET", url: `${path}?memberId=${other}`, headers: ownerHeaders });
+      const otherResponse = await ctx.app.inject({ method: "GET", url: `${path}?memberId=${owner}`, headers: otherHeaders });
+      expect(ownerResponse.statusCode).toBe(200);
+      expect(otherResponse.statusCode).toBe(200);
+      expect(ownerResponse.body).toContain("Private household handoff");
+      expect(otherResponse.body).not.toContain("Private household handoff");
+      const entries = path.endsWith("digest") ? ownerResponse.json().entries : ownerResponse.json().items;
+      const ids = path.endsWith("digest")
+        ? entries.flatMap((entry: { eventIds: number[] }) => entry.eventIds)
+        : entries.map((entry: { id: number }) => entry.id);
+      expect(ids).toContain(handoff!.id);
+    }
   });
 });
