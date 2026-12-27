@@ -358,6 +358,46 @@ describe("MCP integration", () => {
     }
   });
 
+  it("preserves standalone Paperless definitions in task and project notes", async () => {
+    const member = await createMember();
+    const originalNotes = "Reference for later.\n\n[m]: paperless:44";
+    const retainedNotes = "Updated guidance.\n\n[m]: paperless:44";
+    const task = insertTestTask(ctx.handle.db, { title: "Task", notes: originalNotes });
+    const project = insertTestProject(ctx.handle.db, { title: "Project", notes: originalNotes });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        for (const notes of [null, "", "Replacement prose"]) {
+          const rejected = await client.callTool({ name, arguments: {
+            [idField]: item.id, expectedRevision: item.revision, notes,
+          } });
+          expect(rejected.isError).toBe(true);
+          expect(ctx.handle.db.select().from(schema.workItems)
+            .where(eq(schema.workItems.id, item.id)).get())
+            .toMatchObject({ notes: originalNotes, revision: item.revision });
+        }
+        const accepted = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: retainedNotes,
+        } });
+        expect(accepted.isError).not.toBe(true);
+        const stale = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: null,
+        } });
+        expect(stale.isError).toBe(true);
+        expect(JSON.stringify(stale)).toContain("This item was changed by another client");
+        expect(ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: retainedNotes, revision: item.revision + 1 });
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("rejects a shadowing empty first reference definition for tasks and projects", async () => {
     const member = await createMember();
     const originalNotes = "[Manual][m]\n\n[m]: paperless:44";

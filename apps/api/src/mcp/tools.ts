@@ -202,17 +202,21 @@ function paperlessAttachmentCounts(markdown: string | null): Map<string, number>
 
   const collectAttachments = (node: MarkdownNode) => {
     const url =
-      node.type === "linkReference" || node.type === "imageReference"
-        ? definitions.get(node.identifier ?? "")
-        : node.type === "link" || node.type === "image"
-          ? node.url
-          : undefined;
+      node.type === "definition"
+        ? node.url
+        : node.type === "linkReference" || node.type === "imageReference"
+          ? definitions.get(node.identifier ?? "")
+          : node.type === "link" || node.type === "image"
+            ? node.url
+            : undefined;
     const match = url?.match(/^paperless:([1-9]\d*)$/);
     if (match?.[1]) {
       const kind =
-        node.type === "image" || node.type === "imageReference"
-          ? "image"
-          : "document";
+        node.type === "definition"
+          ? "definition"
+          : node.type === "image" || node.type === "imageReference"
+            ? "image"
+            : "document";
       const key = `${kind}:${match[1]}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
