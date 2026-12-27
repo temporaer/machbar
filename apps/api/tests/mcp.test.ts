@@ -358,6 +358,52 @@ describe("MCP integration", () => {
     }
   });
 
+  it("rejects a shadowing empty first reference definition for tasks and projects", async () => {
+    const member = await createMember();
+    const originalNotes = "[Manual][m]\n\n[m]: paperless:44";
+    const shadowedNotes = "[Manual][m]\n\n[m]: <>\n\n[m]: paperless:44";
+    const retainedNotes = "Updated guidance.\n\n[Guide][m]\n\n[m]: paperless:44";
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Reference with attachment",
+      taskKind: "reference",
+      notes: originalNotes,
+    });
+    const project = insertTestProject(ctx.handle.db, {
+      title: "Project with attachment",
+      notes: originalNotes,
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        const rejected = await client.callTool({ name, arguments: {
+          [idField]: item.id,
+          expectedRevision: item.revision,
+          notes: shadowedNotes,
+        } });
+        expect(rejected.isError).toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: originalNotes, revision: item.revision });
+
+        const accepted = await client.callTool({ name, arguments: {
+          [idField]: item.id,
+          expectedRevision: item.revision,
+          notes: retainedNotes,
+        } });
+        expect(accepted.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: retainedNotes, revision: item.revision + 1 });
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("edits dependencies and project criteria through revision-bound targeted commands", async () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, { title: "Action", status: "actionable" });
