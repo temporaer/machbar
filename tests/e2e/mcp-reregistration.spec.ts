@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
-test("Pocket ID duplicate registration and eligible reset are actionable", async ({
+test("revoked and reset-era Pocket ID mappings show the new-client fallback", async ({
   page,
   request,
 }) => {
@@ -15,7 +15,7 @@ test("Pocket ID duplicate registration and eligible reset are actionable", async
     localStorage.setItem("machbar:locale", "de");
   }, member.id);
 
-  const original = {
+  const revoked = {
     id: 41,
     name: "Sites reader",
     memberId: member.id,
@@ -25,32 +25,27 @@ test("Pocket ID duplicate registration and eligible reset are actionable", async
     clientId: "resettable-site",
     canRead: true,
     canWrite: false,
-    canReregister: true,
+    canReregister: false,
     createdAt: "2026-09-15T08:00:00.000Z",
     lastUsedAt: null,
     revokedAt: "2026-09-16T08:00:00.000Z",
   };
-  let reregistered = false;
-  let resetPayload: Record<string, unknown> | null = null;
+  const oldReplacement = {
+    ...revoked,
+    id: 42,
+    name: "Old replacement",
+    clientId: "old-replacement",
+    canReregister: false,
+    resetUnsafe: true,
+    revokedAt: null,
+  };
+  let resetRequested = false;
   await page.route("**/api/integrations/mcp/agents**", async (route) => {
     const url = new URL(route.request().url());
     const method = route.request().method();
     if (method === "GET" && url.pathname === "/api/integrations/mcp/agents") {
       await route.fulfill({
-        json: reregistered
-          ? [
-              { ...original, canReregister: false },
-              {
-                ...original,
-                id: 42,
-                name: "Sites household writer",
-                scope: "household",
-                canWrite: true,
-                canReregister: false,
-                revokedAt: null,
-              },
-            ]
-          : [original],
+        json: [revoked, oldReplacement],
       });
       return;
     }
@@ -60,34 +55,15 @@ test("Pocket ID duplicate registration and eligible reset are actionable", async
         json: {
           error: {
             code: "mcp_agent_client_already_registered",
-            message: "This Pocket ID client is already reserved.",
+            message: "Provision a new Pocket ID client with a new client ID.",
           },
         },
       });
       return;
     }
-    if (
-      method === "POST" &&
-      url.pathname === "/api/integrations/mcp/agents/41/reregister"
-    ) {
-      resetPayload = route.request().postDataJSON() as Record<string, unknown>;
-      reregistered = true;
-      await route.fulfill({
-        status: 201,
-        json: {
-          agent: {
-            ...original,
-            id: 42,
-            name: "Sites household writer",
-            scope: "household",
-            canWrite: true,
-            canReregister: false,
-            revokedAt: null,
-          },
-          token: null,
-          endpoint: "/api/mcp",
-        },
-      });
+    if (url.pathname.endsWith("/reregister")) {
+      resetRequested = true;
+      await route.fulfill({ status: 409, json: { error: { code: "unexpected" } } });
       return;
     }
     await route.continue();
@@ -95,36 +71,23 @@ test("Pocket ID duplicate registration and eligible reset are actionable", async
 
   await page.goto("/#/more/integrations/mcp");
   await expect(page.getByText("Sites reader")).toBeVisible();
+  await expect(page.getByText(/Zurücksetzen ist nicht möglich/)).toBeVisible();
+  await expect(page.getByText("Old replacement")).toBeVisible();
+  await expect(page.getByText(/Diese Ersatz-Zuordnung ist deaktiviert/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Widerrufen" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Erneut registrieren" })).toHaveCount(0);
   await page.getByRole("combobox", { name: "Anmeldetyp" }).selectOption("pocket_id");
   await page.getByLabel("Pocket-ID-Aussteller").fill("https://id.example");
   await page.getByLabel("Pocket-ID-Client-ID").fill("resettable-site");
   await page.getByRole("button", { name: "Pocket-ID-Client registrieren" }).click();
   const registrationError = page.getByRole("alert");
   await expect(registrationError).toContainText("bereits reserviert");
-  await expect(registrationError).toContainText("Erneut registrieren");
-
-  await page.getByRole("button", { name: "Erneut registrieren" }).click();
-  const confirmation = page.getByRole("status", { name: "Erneut registrieren" });
-  await expect(confirmation).toContainText(member.name);
-  await expect(confirmation).toContainText("Arbeit");
-  await expect(confirmation).toContainText("Lesen");
-  await expect(confirmation).toContainText("60-sekündigen Uhrabweichung");
-  await page.getByRole("combobox", { name: "Fester Bereich" }).selectOption("household");
-  await page.getByLabel("Schreiben").check();
-  await page.getByRole("button", { name: "Ersatz-Zuordnung speichern" }).click();
-
-  await expect.poll(() => resetPayload).toEqual({
-    name: "Sites reader",
-    scope: "household",
-    canRead: true,
-    canWrite: true,
-  });
-  await expect(page.getByText(/Client-Zuordnung gespeichert/)).toBeVisible();
-  await expect(page.getByLabel("Zugriffstoken")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Erneut registrieren" })).toHaveCount(0);
+  await expect(registrationError).toContainText("neuen Pocket-ID-Client");
+  await expect(registrationError).toContainText("neuen Client-ID");
+  expect(resetRequested).toBe(false);
 });
 
-test("reset target switching is locked and cancelling restores the creation draft", async ({
+test("a fresh Pocket ID client can be registered without changing revoked history", async ({
   page,
   request,
 }) => {
@@ -138,57 +101,57 @@ test("reset target switching is locked and cancelling restores the creation draf
     localStorage.setItem("machbar:locale", "de");
   }, member.id);
 
-  const agent = (id: number, name: string) => ({
-    id,
-    name,
+  const revoked = {
+    id: 51,
+    name: "Revoked history",
     memberId: member.id,
     scope: "work",
     credentialType: "pocket_id",
     issuerUrl: "https://id.example",
-    clientId: `reset-${id}`,
+    clientId: "old-client-id",
     canRead: true,
     canWrite: false,
-    canReregister: true,
+    canReregister: false,
     createdAt: "2026-09-15T08:00:00.000Z",
     lastUsedAt: null,
     revokedAt: "2026-09-16T08:00:00.000Z",
-  });
-  let mutationRequests = 0;
+  };
+  let registeredClientId: string | undefined;
   await page.route("**/api/integrations/mcp/agents**", async (route) => {
     if (route.request().method() === "GET") {
       await route.fulfill({
-        json: [
-          agent(51, "First reset target"),
-          agent(52, "Second reset target"),
-        ],
+        json: [revoked],
       });
       return;
     }
-    mutationRequests += 1;
-    await route.fulfill({ status: 409, json: { error: { code: "test_error" } } });
+    const body = route.request().postDataJSON() as { clientId?: string };
+    registeredClientId = body.clientId;
+    await route.fulfill({
+      status: 201,
+      json: {
+        agent: {
+          ...revoked,
+          id: 52,
+          name: "New client",
+          clientId: body.clientId,
+          revokedAt: null,
+        },
+        token: null,
+        endpoint: "/api/mcp",
+      },
+    });
   });
 
   await page.goto("/#/more/integrations/mcp");
-  await page.getByLabel("Name").fill("Pending creation");
   await page.getByRole("combobox", { name: "Anmeldetyp" }).selectOption("pocket_id");
-  await page.getByLabel("Pocket-ID-Aussteller").fill("https://pending.example");
-  await page.getByLabel("Pocket-ID-Client-ID").fill("pending-client");
+  await page.getByLabel("Pocket-ID-Aussteller").fill("https://id.example");
+  await page.getByLabel("Pocket-ID-Client-ID").fill("new-client-id");
+  await page.getByLabel("Name").fill("New client");
   await page.getByRole("combobox", { name: "Fester Bereich" }).selectOption("household");
   await page.getByLabel("Schreiben").check();
-
-  const firstTarget = page.locator("li").filter({ hasText: "First reset target" });
-  const secondTarget = page.locator("li").filter({ hasText: "Second reset target" });
-  await firstTarget.getByRole("button", { name: "Erneut registrieren" }).click();
-  await page.getByLabel("Name").fill("Uncommitted reset edit");
-  await expect(secondTarget.getByRole("button", {
-    name: "Erneut registrieren",
-  })).toBeDisabled();
-  await page.getByRole("button", { name: "Erneute Registrierung abbrechen" }).click();
-
-  await expect(page.getByLabel("Name")).toHaveValue("Pending creation");
-  await expect(page.getByLabel("Pocket-ID-Aussteller")).toHaveValue("https://pending.example");
-  await expect(page.getByLabel("Pocket-ID-Client-ID")).toHaveValue("pending-client");
-  await expect(page.getByRole("combobox", { name: "Fester Bereich" })).toHaveValue("household");
-  await expect(page.getByLabel("Schreiben")).toBeChecked();
-  expect(mutationRequests).toBe(0);
+  await page.getByRole("button", { name: "Pocket-ID-Client registrieren" }).click();
+  await expect(page.getByText(/Client-Zuordnung gespeichert/)).toBeVisible();
+  await expect.poll(() => registeredClientId).toBe("new-client-id");
+  await expect(page.getByText("Revoked history")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Erneut registrieren" })).toHaveCount(0);
 });
