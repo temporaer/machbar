@@ -746,6 +746,7 @@ const extra = {
   handoffInheritedWork: (count: number) => `${count} geerbte ${count === 1 ? "Aufgabe folgt" : "Aufgaben folgen"} der Übergabe`,
   handoffWaitingFor: (name: string) => `Wartet auf Antwort von ${name}`,
   handoffDeclinedBy: (name: string) => `${name} hat abgelehnt – bitte neu planen`,
+  handoffKeepResponsibility: "Zuständigkeit behalten",
   handoffAccept: "Übernehmen",
   handoffDecline: "Ablehnen",
   handoffWithdraw: "Zurückziehen",

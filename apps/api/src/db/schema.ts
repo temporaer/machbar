@@ -829,6 +829,7 @@ export const responsibilityHandoffs = sqliteTable(
     resolvedByMemberId: integer("resolved_by_member_id").references(() => members.id, { onDelete: "set null" }),
     revisionAtRequest: integer("revision_at_request").notNull(),
     overduePushCoveredAt: text("overdue_push_covered_at"),
+    attentionAcknowledgedAt: text("attention_acknowledged_at"),
   },
   (t) => [
     index("responsibility_handoffs_recipient_idx").on(t.recipientMemberId, t.status, t.requestedAt),

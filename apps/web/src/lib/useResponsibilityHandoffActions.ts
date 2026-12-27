@@ -7,7 +7,7 @@ export function useResponsibilityHandoffActions() {
   const { run, ...feedback } = useItemMutations();
   const offer = (entityType: "task" | "project", workItemId: number, recipientMemberId: number, expectedRevision: number) =>
     run({ id: workItemId, throwOnError: true, mutate: () => api.offerResponsibility({ entityType, workItemId, recipientMemberId, expectedRevision }) });
-  const resolve = (id: number, decision: "accept" | "decline" | "withdraw") =>
+  const resolve = (id: number, decision: "accept" | "decline" | "withdraw" | "retain") =>
     run({
       id,
       throwOnError: true,

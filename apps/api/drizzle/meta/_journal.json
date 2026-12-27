@@ -267,6 +267,13 @@
       "when": 1798324396833,
       "tag": "0037_responsibility_handoffs",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1798333495053,
+      "tag": "0038_acknowledge_responsibility_handoff_attention",
+      "breakpoints": true
     }
   ]
 }

@@ -25,6 +25,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useTaskDetail, type WorkRefinementOrigin } from "../lib/taskDetailContext";
 import { BottomSheet } from "./BottomSheet";
 import { isReadAccessError, isStaleWriteConflict, localizedErrorMessage } from "../lib/errorMessage";
+import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
+import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
 
 /**
  * The single host for every focused task workflow reachable through a
@@ -81,10 +83,15 @@ function TaskWorkflowContent({ state, openingId }: {
   const strings = useStrings();
   const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const taskActions = useTaskActions();
+  const handoffs = useResponsibilityHandoffs(authEnabled && authenticated && state.kind === "assignOwner", currentMemberId);
+  const handoffActions = useResponsibilityHandoffActions();
   const taskDetail = useTaskDetail();
   const location = useLocation();
   const navigate = useNavigate();
   const taskId = state.taskId;
+  const pendingHandoff = handoffs.find((handoff) =>
+    handoff.entityType === "task" && handoff.workItemId === taskId &&
+    handoff.direction === "outgoing" && handoff.status === "pending");
   const initialLocationKey = useRef(location.key);
   const [endedError, setEndedError] = useState<string | null>(null);
   const [requirementsEpoch, setRequirementsEpoch] = useState(0);
@@ -210,6 +217,12 @@ function TaskWorkflowContent({ state, openingId }: {
           }
           canOffer={authEnabled && authenticated && task.effectiveOwnerId === currentMemberId}
           excludeMemberId={currentMemberId}
+          pendingRecipientName={pendingHandoff
+            ? members.find((member) => member.id === pendingHandoff.recipientMemberId)?.name ?? strings.unknownMember
+            : null}
+          onWithdraw={pendingHandoff
+            ? async () => { await handoffActions.resolve(pendingHandoff.id, "withdraw"); }
+            : undefined}
           onClose={close}
           onOffer={async (recipientMemberId) => {
             await run(() => taskActions.offerResponsibility(task, recipientMemberId));

@@ -11,7 +11,7 @@ const offerSchema = z.object({
   recipientMemberId: z.number().int().positive(),
   expectedRevision: z.number().int().positive(),
 });
-const decisionSchema = z.object({ decision: z.enum(["accept", "decline", "withdraw"]) });
+const decisionSchema = z.object({ decision: z.enum(["accept", "decline", "withdraw", "retain"]) });
 
 function member(request: { authMember?: { id: number } | null }): number {
   const id = request.authMember?.id;

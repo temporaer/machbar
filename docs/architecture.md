@@ -25,6 +25,21 @@ Moving a root captured Inbox action into a task or project remains an explicit
 classification: the moved action becomes actionable and its clarification flag
 clears. This does not activate the destination or any parked ancestor.
 
+## Responsibility handoffs
+
+Handoffs are durable participant-scoped requests, not an ownership change until
+the recipient accepts. `responsibilityHandoffs.ts` owns offer, accept, decline,
+withdrawal, acknowledgement, and history; acceptance delegates to the existing
+revision-safe task or project mutation. Task/project CRUD, lifecycle commands,
+scope changes, structural moves, conversions, and deletion retire pending
+requests when their item, revision, effective owner, or actionability changes.
+List reads and overdue notification enqueue/dispatch reconcile stale requests
+before exposing or notifying them. The participant-filtered API keeps private
+work details hidden until the recipient has access, while declined sender
+attention can be acknowledged without removing either participant's history.
+Today and the task/project owner workflow hosts share the same handoff read and
+resolution actions.
+
 ## AI clarification and reviewed application
 
 `canBreakDownTask` in the shared intake contract owns target eligibility for

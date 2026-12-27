@@ -129,6 +129,7 @@ export function listResponsibilityHandoffs(db: Db, context?: MutationContext) {
       recipientMemberId: row.recipientMemberId,
       requestedAt: row.requestedAt,
       resolvedAt: row.resolvedAt,
+      attentionAcknowledgedAt: row.attentionAcknowledgedAt,
       status: row.status,
       revisionAtRequest: row.revisionAtRequest,
       direction: row.recipientMemberId === memberId ? "incoming" as const : "outgoing" as const,
@@ -152,7 +153,7 @@ export function listResponsibilityHandoffs(db: Db, context?: MutationContext) {
 export function resolveResponsibilityHandoff(
   db: Db,
   handoffId: number,
-  decision: "accept" | "decline" | "withdraw",
+  decision: "accept" | "decline" | "withdraw" | "retain",
   context?: MutationContext,
 ) {
   const memberId = requireActor(context);
@@ -160,8 +161,22 @@ export function resolveResponsibilityHandoff(
     const txDb = tx as unknown as Db;
     const handoff = tx.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, handoffId)).get();
     if (!handoff) throw AppError.notFound("handoff_not_found", "The handoff request was not found.");
-    const allowed = decision === "withdraw" ? handoff.requesterMemberId === memberId : handoff.recipientMemberId === memberId;
+    const allowed = decision === "withdraw" || decision === "retain"
+      ? handoff.requesterMemberId === memberId
+      : handoff.recipientMemberId === memberId;
     if (!allowed) throw AppError.forbidden("handoff_participant_required", "Only a participant can resolve this request.");
+    if (decision === "retain") {
+      if (handoff.status !== "declined") throw AppError.conflict("handoff_already_resolved", "Only a declined request can be acknowledged.");
+      if (handoff.attentionAcknowledgedAt !== null) return handoff;
+      const acknowledgedAt = nowIso();
+      tx.update(schema.responsibilityHandoffs)
+        .set({ attentionAcknowledgedAt: acknowledgedAt })
+        .where(and(
+          eq(schema.responsibilityHandoffs.id, handoffId),
+          eq(schema.responsibilityHandoffs.status, "declined"),
+        )).run();
+      return { ...handoff, attentionAcknowledgedAt: acknowledgedAt };
+    }
     if (handoff.status !== "pending") throw AppError.conflict("handoff_already_resolved", "This handoff request is no longer pending.");
     const current = tx.select({ role: schema.workItems.role, privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId })
       .from(schema.workItems).where(eq(schema.workItems.id, handoff.workItemId)).get();

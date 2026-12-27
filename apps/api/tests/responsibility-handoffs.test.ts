@@ -56,6 +56,24 @@ describe("responsibility handoffs", () => {
     expect(listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: sender }).find((entry) => entry.id === offer.id)?.status).toBe("declined");
   });
 
+  it("acknowledges declined sender attention without removing participant history", () => {
+    const task = insertTestTask(ctx.handle.db, { title: "Keep responsibility", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
+    resolveResponsibilityHandoff(ctx.handle.db, offer.id, "decline", { actorMemberId: recipient });
+    const before = listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: sender }).find((row) => row.id === offer.id)!;
+
+    expect(() => resolveResponsibilityHandoff(ctx.handle.db, offer.id, "retain", { actorMemberId: recipient })).toThrow();
+    const acknowledged = resolveResponsibilityHandoff(ctx.handle.db, offer.id, "retain", { actorMemberId: sender });
+    const repeated = resolveResponsibilityHandoff(ctx.handle.db, offer.id, "retain", { actorMemberId: sender });
+
+    expect(acknowledged).toMatchObject({ status: "declined", resolvedAt: before.resolvedAt });
+    expect(acknowledged.attentionAcknowledgedAt).toBeTruthy();
+    expect(repeated.attentionAcknowledgedAt).toBe(acknowledged.attentionAcknowledgedAt);
+    expect(listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: sender }).find((row) => row.id === offer.id))
+      .toMatchObject({ status: "declined", attentionAcknowledgedAt: acknowledged.attentionAcknowledgedAt });
+    expect(listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: recipient }).find((row) => row.id === offer.id)?.status).toBe("declined");
+  });
+
   it("rejects private and terminal work before creating a request", () => {
     const privateTask = insertTestTask(ctx.handle.db, { title: "Durably private", scope: "work", privacyOwnerMemberId: sender, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     expect(() => offerResponsibility(ctx.handle.db, "task", privateTask.id, recipient, privateTask.revision, { actorMemberId: sender })).toThrow();

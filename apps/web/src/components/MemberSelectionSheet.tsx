@@ -20,6 +20,8 @@ export function MemberSelectionSheet({
   canOffer = false,
   excludeMemberId,
   onOffer,
+  pendingRecipientName,
+  onWithdraw,
 }: {
   title: string;
   label: string;
@@ -35,6 +37,8 @@ export function MemberSelectionSheet({
   canOffer?: boolean;
   excludeMemberId?: number | null;
   onOffer?: (memberId: number) => Promise<void>;
+  pendingRecipientName?: string | null | undefined;
+  onWithdraw?: (() => Promise<void>) | undefined;
 }) {
   const strings = useStrings();
   const [saving, setSaving] = useState(false);
@@ -75,7 +79,18 @@ export function MemberSelectionSheet({
           disabled={saving}
           autoFocus
         />
-        {canOffer && onOffer ? (
+        {pendingRecipientName && onWithdraw ? (
+          <div className="stack">
+            <p className="text-muted">{strings.handoffWaitingFor(pendingRecipientName)}</p>
+            <button type="button" className="btn" disabled={saving} onClick={async () => {
+              setSaving(true);
+              setError(null);
+              try { await onWithdraw(); }
+              catch (cause) { setError(localizedErrorMessage(cause, strings)); }
+              finally { setSaving(false); }
+            }}>{strings.handoffWithdraw}</button>
+          </div>
+        ) : canOffer && onOffer ? (
           <div className="stack">
             <label className="field-label" htmlFor={`${idPrefix}-handoff`}>{strings.handoffOffer}</label>
             <select id={`${idPrefix}-handoff`} value={offerTarget} onChange={(event) => setOfferTarget(event.target.value)} disabled={saving}>

@@ -519,6 +519,7 @@ export interface ResponsibilityHandoff {
   recipientMemberId: number;
   requestedAt: string;
   resolvedAt: string | null;
+  attentionAcknowledgedAt: string | null;
   status: "pending" | "accepted" | "declined" | "withdrawn" | "superseded" | "stale";
   direction: "incoming" | "outgoing";
   item: {
@@ -630,7 +631,7 @@ export const api = {
   getResponsibilityHandoffs: () => request<ResponsibilityHandoff[]>("/responsibility-handoffs"),
   offerResponsibility: (input: { entityType: "task" | "project"; workItemId: number; recipientMemberId: number; expectedRevision: number }) =>
     request<ResponsibilityHandoff>("/responsibility-handoffs", { method: "POST", body: JSON.stringify(input) }),
-  resolveResponsibilityHandoff: (id: number, decision: "accept" | "decline" | "withdraw") =>
+  resolveResponsibilityHandoff: (id: number, decision: "accept" | "decline" | "withdraw" | "retain") =>
     request<ResponsibilityHandoff>(`/responsibility-handoffs/${id}/resolve`, { method: "POST", body: JSON.stringify({ decision }) }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   getPushConfig: () => request<PushConfig>("/push/config"),

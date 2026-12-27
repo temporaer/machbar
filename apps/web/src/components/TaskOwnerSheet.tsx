@@ -41,6 +41,8 @@ export function TaskOwnerSheet({
   canOffer = false,
   onOffer,
   excludeMemberId,
+  pendingRecipientName,
+  onWithdraw,
 }: {
   title: string;
   taskTitle: string;
@@ -55,6 +57,8 @@ export function TaskOwnerSheet({
   canOffer?: boolean;
   onOffer?: (recipientMemberId: number) => Promise<void>;
   excludeMemberId?: number | null;
+  pendingRecipientName?: string | null | undefined;
+  onWithdraw?: (() => Promise<void>) | undefined;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -130,7 +134,18 @@ export function TaskOwnerSheet({
           inheritanceSource={inheritanceSource}
           onChange={(choice) => void choose(choice)}
         />
-        {canOffer && onOffer ? (
+        {pendingRecipientName && onWithdraw ? (
+          <div className="stack">
+            <p className="text-muted">{strings.handoffWaitingFor(pendingRecipientName)}</p>
+            <button type="button" className="btn" disabled={saving} onClick={async () => {
+              setSaving(true);
+              setError(null);
+              try { await onWithdraw(); }
+              catch (cause) { setError(localizedErrorMessage(cause, strings)); }
+              finally { setSaving(false); }
+            }}>{strings.handoffWithdraw}</button>
+          </div>
+        ) : canOffer && onOffer ? (
           <div className="stack">
             <label className="field-label" htmlFor="handoff-recipient">{strings.handoffOffer}</label>
             <select id="handoff-recipient" value={offerTarget} onChange={(event) => setOfferTarget(event.target.value)} disabled={saving}>

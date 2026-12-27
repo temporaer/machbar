@@ -544,6 +544,7 @@ describe("TodayPage", () => {
     ): ResponsibilityHandoff => ({
       id, entityType: "task", workItemId, requesterMemberId, recipientMemberId,
       requestedAt, resolvedAt: status === "pending" ? null : requestedAt,
+      attentionAcknowledgedAt: null,
       status, direction, item: {
         title, status: "actionable", dueDate: null, scheduledDate: null,
         revisitAt: null, currentOwnerMemberId: requester.id, inheritedTaskCount: 0,
@@ -551,7 +552,9 @@ describe("TodayPage", () => {
     });
     mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
     mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
     mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
     mockedApi.getResponsibilityHandoffs.mockResolvedValue([
       handoff(1, 77, "2026-01-01T10:00:00.000Z", "declined", "outgoing"),
       handoff(2, 77, "2026-01-02T10:00:00.000Z", "accepted", "outgoing"),
@@ -576,6 +579,62 @@ describe("TodayPage", () => {
     await userEvent.click(within(staleCard).getByRole("button", { name: "Übernehmen" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Die Aufgabe hat sich geändert. Bitte frage eine neue Übergabe an.");
     expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(4, "accept");
+  });
+
+  it("keeps declines in history but only asks current owners of open work to replan", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const row = (
+      id: number,
+      workItemId: number,
+      title: string,
+      direction: ResponsibilityHandoff["direction"],
+      item: ResponsibilityHandoff["item"],
+      attentionAcknowledgedAt: string | null = null,
+    ): ResponsibilityHandoff => ({
+      id, entityType: "task", workItemId,
+      requesterMemberId: requester.id, recipientMemberId: recipient.id,
+      requestedAt: `2026-01-${String(id).padStart(2, "0")}T10:00:00.000Z`,
+      resolvedAt: `2026-01-${String(id).padStart(2, "0")}T10:00:00.000Z`,
+      attentionAcknowledgedAt, status: "declined", direction, item,
+    });
+    const item = (title: string, status: string, owner: number | null): ResponsibilityHandoff["item"] => ({
+      title, status, dueDate: null, scheduledDate: null, revisitAt: null,
+      currentOwnerMemberId: owner, inheritedTaskCount: 0,
+    });
+    const currentDecline = row(11, 111, "Still mine", "outgoing", item("Still mine", "actionable", requester.id));
+    const reassigned = row(12, 112, "Reassigned", "outgoing", item("Reassigned", "actionable", recipient.id));
+    const completed = row(13, 113, "Completed", "outgoing", item("Completed", "done", requester.id));
+    const deleted = row(14, 114, "Deleted", "outgoing", null);
+    const acknowledged = row(15, 115, "Kept", "outgoing", item("Kept", "actionable", requester.id), "2026-01-15T10:00:00.000Z");
+    const incoming = row(16, 116, "Incoming decline", "incoming", item("Incoming decline", "actionable", requester.id));
+    const retainedCurrentDecline = { ...currentDecline, attentionAcknowledgedAt: "2026-02-01T10:00:00.000Z" };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    mockedApi.getResponsibilityHandoffs
+      .mockResolvedValueOnce([currentDecline, reassigned, completed, deleted, acknowledged, incoming])
+      .mockResolvedValue([retainedCurrentDecline, reassigned, completed, deleted, acknowledged, incoming]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue(retainedCurrentDecline);
+
+    renderWithProviders(<TodayPage />);
+
+    const attentionCard = (await screen.findByText("Still mine")).closest(".card")!;
+    expect(attentionCard).toHaveTextContent(/Jonas hat abgelehnt/);
+    expect(screen.getAllByText("Still mine")).toHaveLength(1);
+    await userEvent.click(screen.getByText("Letzte Übergaben"));
+    for (const title of ["Reassigned", "Completed", "Kept", "Incoming decline"]) {
+      expect(screen.getByText(title)).toBeVisible();
+    }
+    expect(screen.queryByText("Deleted")).not.toBeInTheDocument();
+    expect(screen.getByText("Privater Arbeitseintrag")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Zuständigkeit behalten" }));
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(11, "retain"));
+    await waitFor(() => expect((screen.getByText("Still mine").closest(".card") as HTMLElement)).not.toHaveTextContent(/Jonas hat abgelehnt/));
+    expect(screen.getByText("Still mine")).toBeVisible();
   });
 
   it("never labels stale personal data as the household view after a failed switch", async () => {

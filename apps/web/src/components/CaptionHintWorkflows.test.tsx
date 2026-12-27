@@ -109,6 +109,42 @@ describe("caption hints in focused task workflows", () => {
     );
   });
 
+  it("shows a pending task recipient and offers withdrawal before a replacement request", async () => {
+    const anna = makeMember({ id: 7, name: "Anna" });
+    const onOffer = vi.fn().mockResolvedValue(undefined);
+    const onWithdraw = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      title: "Zuweisen",
+      taskTitle: "Task title",
+      members: [anna],
+      ownerMemberId: 1,
+      ownerInheritanceMode: "explicit" as const,
+      inheritedOwnerId: null,
+      inheritanceSource: null,
+      onClose: vi.fn(),
+      onSelect: vi.fn().mockResolvedValue(undefined),
+      canOffer: true,
+      onOffer,
+      excludeMemberId: 1,
+      onWithdraw,
+    };
+    const view = renderWithProviders(
+      <TaskOwnerSheet {...props} pendingRecipientName="Anna" />,
+    );
+
+    expect(screen.getByText("Wartet auf Antwort von Anna")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Zurückziehen" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Übergabe anfragen" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Zurückziehen" }));
+    expect(onWithdraw).toHaveBeenCalledOnce();
+    expect(onOffer).not.toHaveBeenCalled();
+
+    view.rerender(
+      <TaskOwnerSheet {...props} pendingRecipientName={null} />,
+    );
+    expect(screen.getByRole("button", { name: "Übergabe anfragen" })).toBeVisible();
+  });
+
   it("adds an existing tag and cleans only its source phrase", async () => {
     const tag = makeTag({ id: 8, name: "Heizung" });
     const task = makeTask({

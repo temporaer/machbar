@@ -26,6 +26,7 @@ import type { AttentionTone } from "../lib/attentionTone";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
 import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
 import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
+import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
 
 export function TodayPage() {
   const strings = useStrings();
@@ -64,17 +65,16 @@ export function TodayPage() {
     async () => ({
       selectionKey: agendaSelectionKey,
       agenda: await api.getAgenda(currentMemberId, scope),
-      handoffs: authEnabled && authenticated ? await api.getResponsibilityHandoffs() : [],
     }),
-    [currentMemberId, scope, authEnabled, authenticated],
+    [currentMemberId, scope],
     accessResource,
   );
   useVisibleRefreshInterval(reload);
+  const handoffs = useResponsibilityHandoffs(authEnabled && authenticated, currentMemberId);
   const agenda =
     loadedAgenda?.selectionKey === agendaSelectionKey
       ? loadedAgenda.agenda
       : null;
-  const handoffs = loadedAgenda?.selectionKey === agendaSelectionKey ? loadedAgenda.handoffs : [];
   const incomingHandoffs = handoffs.filter((handoff) => handoff.direction === "incoming" && handoff.status === "pending");
   const latestHandoffByItem = new Map<string, { id: number; requestedAt: string }>();
   for (const handoff of handoffs) {
@@ -87,12 +87,24 @@ export function TodayPage() {
   }
   const isLatestHandoff = (handoff: typeof handoffs[number]) =>
     latestHandoffByItem.get(`${handoff.entityType}:${handoff.workItemId}`)?.id === handoff.id;
+  const needsReplan = (handoff: typeof handoffs[number]) =>
+    handoff.status === "declined" &&
+    handoff.direction === "outgoing" &&
+    handoff.attentionAcknowledgedAt === null &&
+    handoff.item !== null &&
+    handoff.item.currentOwnerMemberId === currentMemberId &&
+    (handoff.entityType === "task"
+      ? !["done", "cancelled"].includes(handoff.item.status)
+      : !["completed", "archived"].includes(handoff.item.status));
   const outgoingHandoffs = handoffs.filter((handoff) =>
     handoff.direction === "outgoing" &&
-    (handoff.status === "pending" || (handoff.status === "declined" && isLatestHandoff(handoff))));
+    (handoff.status === "pending" || (needsReplan(handoff) && isLatestHandoff(handoff))));
+  const actionableDeclineIds = new Set(outgoingHandoffs
+    .filter((handoff) => handoff.status === "declined")
+    .map((handoff) => handoff.id));
   const handoffHistory = handoffs.filter((handoff) =>
     handoff.status !== "pending" &&
-    (handoff.direction !== "outgoing" || handoff.status !== "declined" || !isLatestHandoff(handoff))).slice(0, 10);
+    !actionableDeclineIds.has(handoff.id)).slice(0, 10);
   const selectScope = (nextScope: AgendaScope) => {
     setScope(nextScope);
     writeTodayScope(nextScope);
@@ -300,7 +312,8 @@ export function TodayPage() {
                               <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {handoff.status === "declined" ? strings.handoffDeclinedBy(recipient) : strings.handoffWaitingFor(recipient)}</div>
                               {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
                             </div>
-                            {handoff.status === "pending" ? <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "withdraw").catch(() => undefined); }}>{strings.handoffWithdraw}</button> : null}
+                            {handoff.status === "pending" ? <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "withdraw").catch(() => undefined); }}>{strings.handoffWithdraw}</button> :
+                              <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "retain").catch(() => undefined); }}>{strings.handoffKeepResponsibility}</button>}
                           </div>;
                         })}
                       </div>

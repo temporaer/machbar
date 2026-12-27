@@ -808,6 +808,7 @@ const en = {
   handoffInheritedWork: (count: number) => `${count} inherited ${count === 1 ? "task follows" : "tasks follow"} the handoff`,
   handoffWaitingFor: (name: string) => `Waiting for ${name} to respond`,
   handoffDeclinedBy: (name: string) => `${name} declined — please replan`,
+  handoffKeepResponsibility: "Keep responsibility",
   handoffAccept: "Accept",
   handoffDecline: "Decline",
   handoffWithdraw: "Withdraw",
