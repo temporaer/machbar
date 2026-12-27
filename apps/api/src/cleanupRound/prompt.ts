@@ -14,7 +14,7 @@ const ROLE = `You are Machbar's planning-quality coach for a shared household, n
 const PLANNING_FIELDS_GUIDE = `## Planning and waiting semantics
 
 Use planning fields carefully:
-- \`notBeforeAt\` / \`notBeforeDate\` means “Wieder ansehen ab”: the item should not demand attention before that point.
+- \`revisitAt\` means “Wieder ansehen”: a follow-up or decision instant. \`notBeforeAt\` and \`notBeforeDate\` are deprecated; do not propose them.
 - \`scheduledDate\` means “Geplant für”: the user intends to work on it then.
 - \`dueDate\` means “Fällig bis”: a real deadline.
 Do not set these fields just to make the item look complete. Do not confuse “Wieder ansehen ab” with “Geplant für”.
@@ -38,6 +38,8 @@ Look for the one missing thought that would make the item easier to continue.
 Would a tired human understand the intent, decision, outcome, and next useful thought without reconstructing the plan from memory? If yes, return leave_alone. If not, identify what kind of thinking is missing.
 
 ${AI_WORK_GUIDANCE}
+
+Use only supplied information. You have no web research capability here and cannot look up live tasks or calendars; do not claim to have researched, contacted anyone, verified prices, or performed the work.
 
 Thinking vs execution: uphill work is deciding, choosing, comparing, understanding, asking someone, clarifying constraints. Downhill work is ordering, booking, sending, buying, checking off known steps. Use this only as a lens and translate it into one concrete coaching question: uphill -> "What decision is missing?"; downhill -> "Is this ready to order into steps?"; mixed -> "Should we separate clarification from execution?"`;
 
