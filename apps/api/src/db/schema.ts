@@ -90,6 +90,7 @@ const notificationKinds = [
   "task_reminder",
   "context_entered",
   "responsibility_handoff_batch",
+  "critical_attention_batch",
 ] as const satisfies readonly NotificationKind[];
 
 const notificationEntityTypes = [
@@ -107,6 +108,13 @@ export const members = sqliteTable("members", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull().unique(),
   color: text("color").notNull(),
+});
+
+export const memberForegroundPresence = sqliteTable("member_foreground_presence", {
+  memberId: integer("member_id")
+    .primaryKey()
+    .references(() => members.id, { onDelete: "cascade" }),
+  lastForegroundAt: text("last_foreground_at").notNull(),
 });
 
 export const memberActivityDigestState = sqliteTable(
@@ -1121,6 +1129,24 @@ export const notificationDeliveries = sqliteTable(
       t.notificationEventId,
       t.pushSubscriptionId,
     ),
+  ],
+);
+
+export const criticalAttentionCoverage = sqliteTable(
+  "critical_attention_coverage",
+  {
+    memberId: integer("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    coverageKey: text("coverage_key").notNull(),
+    notificationEventId: integer("notification_event_id")
+      .notNull()
+      .references(() => notificationEvents.id, { onDelete: "cascade" }),
+    coveredAt: text("covered_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.memberId, t.coverageKey] }),
+    index("critical_attention_coverage_event_idx").on(t.notificationEventId),
   ],
 );
 

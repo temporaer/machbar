@@ -28,6 +28,32 @@ describe("api request() Content-Type handling", () => {
     vi.unstubAllGlobals();
   });
 
+  it("only reports a presence authentication failure for a live request", async () => {
+    let resolveFetch!: (response: Partial<Response>) => void;
+    const fetchMock = vi.fn().mockImplementation(() => new Promise<Partial<Response>>((resolve) => {
+      resolveFetch = resolve;
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onAuthenticationRequired = vi.fn();
+    window.addEventListener("machbar:authentication-required", onAuthenticationRequired);
+    try {
+      const controller = new AbortController();
+      const stale = api.recordForegroundPresence(controller.signal);
+      expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ signal: controller.signal });
+      controller.abort();
+      resolveFetch({ ok: false, status: 401 });
+      await expect(stale).rejects.toThrow();
+      expect(onAuthenticationRequired).not.toHaveBeenCalled();
+
+      const current = api.recordForegroundPresence(new AbortController().signal);
+      resolveFetch({ ok: false, status: 401 });
+      await expect(current).rejects.toThrow();
+      expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("machbar:authentication-required", onAuthenticationRequired);
+    }
+  });
+
   it("omits Content-Type for a bodyless deleteMember request", async () => {
     const fetchMock = mockFetchOnce();
     await api.deleteMember(1);

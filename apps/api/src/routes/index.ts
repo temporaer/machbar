@@ -26,6 +26,7 @@ import { registerGoalRoutes } from "./goals.js";
 import { registerAiContextRoutes } from "./aiContext.js";
 import { registerReflectionRoutes } from "./reflection.js";
 import { registerResponsibilityHandoffRoutes } from "./responsibilityHandoffs.js";
+import { registerPresenceRoutes } from "./presence.js";
 
 export function registerRoutes(
   app: FastifyInstance,
@@ -37,6 +38,7 @@ export function registerRoutes(
   homeAssistantRequestSignal?: HomeAssistantRequestSignal,
 ) {
   registerActivityRoutes(app, db);
+  registerPresenceRoutes(app, db);
   registerReflectionRoutes(app, db);
   registerResponsibilityHandoffRoutes(app, db);
   registerContributionRoutes(app, db);
