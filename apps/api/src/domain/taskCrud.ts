@@ -940,7 +940,7 @@ export function updateTask(
           : { waitingFor: input.externalWait.waitingFor?.trim() ?? "" };
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
-    const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined
+    const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined
       ? repoGetDescendantIds(txDb, id)
       : [];
     const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
@@ -1403,7 +1403,10 @@ export function updateTask(
     }
     if (patch.scope !== undefined) {
       const descendantIds = repoGetDescendantIds(txDb, id);
-      cascadeDescendantScope(txDb, descendantIds, patch.scope);
+      const clearedProjectIds = cascadeDescendantScope(txDb, descendantIds, patch.scope);
+      if (clearedProjectIds.length > 0) {
+        closePendingResponsibilityHandoffs(txDb, "project", clearedProjectIds, actor(context));
+      }
     }
     if (removingExternalWait) {
       if (!changedFields.includes("externalWait")) {
@@ -1485,7 +1488,7 @@ export function updateTask(
         actor(context),
       );
     }
-    if (updated.status !== currentTask.status && (updated.status === "done" || updated.status === "cancelled")) {
+    if (recurringCompletion || (updated.status !== currentTask.status && (updated.status === "done" || updated.status === "cancelled"))) {
       closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));
     }
     const effectiveOwnerAfter = effectiveOwnerId(txDb, id);

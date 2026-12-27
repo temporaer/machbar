@@ -229,6 +229,22 @@ describe("responsibility handoffs", () => {
     expect(ctx.handle.db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, batch.id)).get()?.processedAt).not.toBeNull();
   });
 
+  it("counts only unresolved requests in the overdue batch when newer requests exist", async () => {
+    const now = new Date("2026-12-25T12:00:02.000Z");
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
+    ctx.handle.db.insert(schema.responsibilityHandoffs).values([
+      { workItemId: 9301, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T11:00:00.000Z", revisionAtRequest: 1 },
+      { workItemId: 9302, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T11:00:01.000Z", revisionAtRequest: 1 },
+      { workItemId: 9303, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-25T11:00:00.000Z", revisionAtRequest: 1 },
+    ]).run();
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "declined" }).where(eq(schema.responsibilityHandoffs.workItemId, 9301)).run();
+    const payloads: string[] = [];
+    await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => { payloads.push(payload); } }, { error: () => undefined }, now);
+    expect(payloads).toHaveLength(1);
+    expect(JSON.parse(payloads[0]!).body).toContain("A responsibility handoff has been waiting");
+  });
+
   it("does not dispatch a queued batch after every covered request is resolved", async () => {
     const now = new Date("2026-12-25T12:00:02.000Z");
     ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();

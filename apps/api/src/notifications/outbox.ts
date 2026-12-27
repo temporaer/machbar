@@ -66,10 +66,7 @@ export function pendingResponsibilityHandoffBatchCount(
     .where(and(inArray(schema.responsibilityHandoffs.id, ids),
       eq(schema.responsibilityHandoffs.recipientMemberId, recipientMemberId),
       eq(schema.responsibilityHandoffs.status, "pending"))).all();
-  if (liveBatch.length === 0) return null;
-  return db.select({ count: sql<number>`count(*)` }).from(schema.responsibilityHandoffs)
-    .where(and(eq(schema.responsibilityHandoffs.recipientMemberId, recipientMemberId),
-      eq(schema.responsibilityHandoffs.status, "pending"))).get()?.count ?? liveBatch.length;
+  return liveBatch.length || null;
 }
 
 export interface NotificationIntent {

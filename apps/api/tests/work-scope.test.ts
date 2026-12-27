@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
 import { createProject, updateProject } from "../src/domain/storyCrud.js";
@@ -10,8 +11,11 @@ import {
 import { moveTask } from "../src/domain/structuralMoves.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
 import { completeTask } from "../src/domain/taskWorkflow.js";
+import { offerResponsibility } from "../src/domain/responsibilityHandoffs.js";
+import { effectiveOwnerId } from "../src/domain/workItemShared.js";
+import { activateProject } from "../src/domain/storyWorkflow.js";
 import { getContributionSummary } from "../src/repo/contributionRepo.js";
-import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
+import { closeTestContext, createTestContext, insertTestProject, type TestContext } from "./helpers.js";
 
 describe("work-task scope", () => {
   let ctx: TestContext;
@@ -168,6 +172,279 @@ describe("work-task scope", () => {
       .find((row) => row.id === subtask.id)!;
     expect(reloadedTask.scope).toBe("work");
     expect(reloadedSubtask.scope).toBe("work");
+  });
+
+  it("cascades scope on a root task while preserving inherited and explicit descendant ownership", () => {
+    const anna = member("Anna");
+    const ben = member("Ben");
+    const root = createTask(ctx.handle.db, {
+      title: "Arbeitsaufgabe",
+      scope: "work",
+      ownerMemberId: anna.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const inherited = createChildTask(ctx.handle.db, root.id, {
+      title: "Geerbte Unteraufgabe",
+    });
+    const explicit = createChildTask(ctx.handle.db, root.id, {
+      title: "Eigene Unteraufgabe",
+      ownerMemberId: ben.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const nested = insertTestProject(ctx.handle.db, {
+      title: "Arbeits-Backlog unter Aufgabe",
+      parentId: root.id,
+      scope: "work",
+      status: "backlog",
+      ownerMemberId: anna.id,
+    });
+    const nestedInheritedTask = createTask(ctx.handle.db, {
+      title: "Geerbte Aufgabe im verschachtelten Backlog",
+      projectId: nested.id,
+      scope: "work",
+      ownerInheritanceMode: "inherit",
+    });
+    const nestedProjectOffer = offerResponsibility(
+      ctx.handle.db,
+      "project",
+      nested.id,
+      ben.id,
+      nested.revision,
+      { actorMemberId: anna.id },
+    );
+    const nestedTaskOffer = offerResponsibility(
+      ctx.handle.db,
+      "task",
+      nestedInheritedTask.id,
+      ben.id,
+      nestedInheritedTask.revision,
+      { actorMemberId: anna.id },
+    );
+    const currentRoot = ctx.handle.db
+      .select()
+      .from(schema.workItems)
+      .where(eq(schema.workItems.id, root.id))
+      .get()!;
+    const rootOffer = offerResponsibility(
+      ctx.handle.db,
+      "task",
+      root.id,
+      ben.id,
+      currentRoot.revision,
+      { actorMemberId: anna.id },
+    );
+
+    updateTask(
+      ctx.handle.db,
+      root.id,
+      { scope: "household", expectedRevision: currentRoot.revision },
+      { actorMemberId: anna.id, viewerMemberId: anna.id },
+    );
+
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, root.id)).get()?.scope).toBe("household");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, inherited.id)).get()?.scope).toBe("household");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, explicit.id)).get()?.scope).toBe("household");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.scope).toBe("household");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.ownerMemberId).toBeNull();
+    expect(effectiveOwnerId(ctx.handle.db, inherited.id)).toBe(anna.id);
+    expect(effectiveOwnerId(ctx.handle.db, explicit.id)).toBe(ben.id);
+    expect(effectiveOwnerId(ctx.handle.db, nestedInheritedTask.id)).toBeNull();
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedProjectOffer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedTaskOffer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, rootOffer.id)).get()?.status).toBe("pending");
+
+    const householdRoot = ctx.handle.db
+      .select()
+      .from(schema.workItems)
+      .where(eq(schema.workItems.id, root.id))
+      .get()!;
+    updateTask(
+      ctx.handle.db,
+      root.id,
+      { scope: "work", expectedRevision: householdRoot.revision },
+      { actorMemberId: anna.id, viewerMemberId: anna.id },
+    );
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.scope).toBe("work");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.ownerMemberId).toBeNull();
+    expect(effectiveOwnerId(ctx.handle.db, explicit.id)).toBe(ben.id);
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedProjectOffer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedTaskOffer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, rootOffer.id)).get()?.status).toBe("pending");
+  });
+
+  it("clears nested work-backlog ownership and descendant handoffs when a root project becomes household", () => {
+    const anna = member("Anna");
+    const ben = member("Ben");
+    const root = createProject(ctx.handle.db, {
+      title: "Arbeit",
+      scope: "work",
+      ownerMemberId: anna.id,
+    });
+    createTask(ctx.handle.db, {
+      title: "Aktiver Nächster Schritt",
+      projectId: root.id,
+      scope: "work",
+      status: "actionable",
+      ownerInheritanceMode: "inherit",
+    });
+    const activated = activateProject(ctx.handle.db, root.id, {
+      ownerMemberId: anna.id,
+      expectedRevision: root.revision,
+      nextActionTitle: "Aktiver Nächster Schritt",
+    }, { actorMemberId: anna.id, viewerMemberId: anna.id });
+    const rootOffer = offerResponsibility(
+      ctx.handle.db,
+      "project",
+      root.id,
+      ben.id,
+      activated.revision,
+      { actorMemberId: anna.id },
+    );
+    const nested = createProject(ctx.handle.db, {
+      title: "Arbeits-Backlog",
+      parentId: root.id,
+      scope: "work",
+      status: "backlog",
+      ownerMemberId: anna.id,
+    });
+    const inheritedTask = createTask(ctx.handle.db, {
+      title: "Geerbte Projektaufgabe",
+      projectId: nested.id,
+      scope: "work",
+      ownerInheritanceMode: "inherit",
+    });
+    const explicitTask = createTask(ctx.handle.db, {
+      title: "Explizite Projektaufgabe",
+      projectId: nested.id,
+      scope: "work",
+      ownerMemberId: ben.id,
+      ownerInheritanceMode: "explicit",
+    });
+    const nestedProjectOffer = offerResponsibility(
+      ctx.handle.db,
+      "project",
+      nested.id,
+      ben.id,
+      nested.revision,
+      { actorMemberId: anna.id },
+    );
+    const inheritedTaskOffer = offerResponsibility(
+      ctx.handle.db,
+      "task",
+      inheritedTask.id,
+      ben.id,
+      inheritedTask.revision,
+      { actorMemberId: anna.id },
+    );
+    const explicitTaskOffer = offerResponsibility(
+      ctx.handle.db,
+      "task",
+      explicitTask.id,
+      anna.id,
+      explicitTask.revision,
+      { actorMemberId: ben.id },
+    );
+    updateProject(
+      ctx.handle.db,
+      root.id,
+      { scope: "household", expectedRevision: activated.revision },
+      { actorMemberId: anna.id, viewerMemberId: anna.id },
+    );
+
+    const reloadedNested = ctx.handle.db
+      .select()
+      .from(schema.workItems)
+      .where(eq(schema.workItems.id, nested.id))
+      .get();
+    expect(reloadedNested?.scope).toBe("household");
+    expect(reloadedNested?.ownerMemberId).toBeNull();
+    expect(effectiveOwnerId(ctx.handle.db, inheritedTask.id)).toBeNull();
+    expect(effectiveOwnerId(ctx.handle.db, explicitTask.id)).toBe(ben.id);
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, nestedProjectOffer.id))
+        .get()
+        ?.status,
+    ).toBe("stale");
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, inheritedTaskOffer.id))
+        .get()
+        ?.status,
+    ).toBe("stale");
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, explicitTaskOffer.id))
+        .get()
+        ?.status,
+    ).toBe("pending");
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, rootOffer.id))
+        .get()
+        ?.status,
+    ).toBe("pending");
+
+    const householdRoot = ctx.handle.db
+      .select()
+      .from(schema.workItems)
+      .where(eq(schema.workItems.id, root.id))
+      .get()!;
+    updateProject(
+      ctx.handle.db,
+      root.id,
+      { scope: "work", expectedRevision: householdRoot.revision },
+      { actorMemberId: anna.id, viewerMemberId: anna.id },
+    );
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.workItems)
+        .where(eq(schema.workItems.id, nested.id))
+        .get()
+        ?.ownerMemberId,
+    ).toBeNull();
+    expect(effectiveOwnerId(ctx.handle.db, explicitTask.id)).toBe(ben.id);
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, nestedProjectOffer.id))
+        .get()
+        ?.status,
+    ).toBe("stale");
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, inheritedTaskOffer.id))
+        .get()
+        ?.status,
+    ).toBe("stale");
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, explicitTaskOffer.id))
+        .get()
+        ?.status,
+    ).toBe("pending");
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.responsibilityHandoffs)
+        .where(eq(schema.responsibilityHandoffs.id, rootOffer.id))
+        .get()
+        ?.status,
+    ).toBe("pending");
   });
 
   it("hides a work item from other members but keeps it visible to its owner across list/aggregate endpoints", async () => {

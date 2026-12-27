@@ -91,7 +91,8 @@ export function TodayPage() {
     handoff.direction === "outgoing" &&
     (handoff.status === "pending" || (handoff.status === "declined" && isLatestHandoff(handoff))));
   const handoffHistory = handoffs.filter((handoff) =>
-    handoff.status !== "pending" && (handoff.status !== "declined" || !isLatestHandoff(handoff))).slice(0, 10);
+    handoff.status !== "pending" &&
+    (handoff.direction !== "outgoing" || handoff.status !== "declined" || !isLatestHandoff(handoff))).slice(0, 10);
   const selectScope = (nextScope: AgendaScope) => {
     setScope(nextScope);
     writeTodayScope(nextScope);

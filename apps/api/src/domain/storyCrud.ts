@@ -387,7 +387,10 @@ export function updateProject(
     }
     if (patch.scope !== undefined) {
       const descendantIds = repoGetDescendantIds(txDb, id);
-      cascadeDescendantScope(txDb, descendantIds, patch.scope);
+      const clearedProjectIds = cascadeDescendantScope(txDb, descendantIds, patch.scope);
+      if (clearedProjectIds.length > 0) {
+        closePendingResponsibilityHandoffs(txDb, "project", clearedProjectIds, actor(context));
+      }
     }
 
     if (tagsChanged) {
@@ -414,12 +417,12 @@ export function updateProject(
     const updated = getProjectOrThrow(txDb, id);
     if (patch.ownerMemberId !== undefined && patch.ownerMemberId !== project.ownerMemberId) {
       closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
+    }
+    if (ownersBefore) {
       const ownerAfter = getEffectiveOwners(txDb);
-      if (ownersBefore) {
-        closePendingResponsibilityHandoffsForOwnerChanges(
-          txDb, descendantTaskIds, ownersBefore, ownerAfter, actor(context),
-        );
-      }
+      closePendingResponsibilityHandoffsForOwnerChanges(
+        txDb, descendantTaskIds, ownersBefore, ownerAfter, actor(context),
+      );
     }
     if (changedFields.length > 0) {
       const activityEventId = recordActivity(txDb, {

@@ -557,6 +557,7 @@ describe("TodayPage", () => {
       handoff(2, 77, "2026-01-02T10:00:00.000Z", "accepted", "outgoing"),
       handoff(3, 78, "2026-01-03T10:00:00.000Z", "declined", "outgoing", requester.id, recipient.id, "Latest decline"),
       handoff(4, 99, "2026-01-04T10:00:00.000Z", "pending", "incoming", recipient.id, requester.id, "Changed task"),
+      handoff(5, 100, "2026-01-05T10:00:00.000Z", "declined", "incoming", recipient.id, requester.id, "Incoming decline"),
     ]);
     mockedApi.resolveResponsibilityHandoff.mockResolvedValue(
       handoff(4, 99, "2026-01-04T10:00:00.000Z", "stale", "incoming", recipient.id, requester.id, "Changed task"),
@@ -566,7 +567,8 @@ describe("TodayPage", () => {
 
     expect(await screen.findByText(/Jonas hat abgelehnt/)).toBeVisible();
     await userEvent.click(screen.getByText("Letzte Übergaben"));
-    expect(screen.getByText("Status: abgelehnt")).toBeVisible();
+    expect(screen.getByText("Incoming decline")).toBeVisible();
+    expect(screen.getAllByText("Status: abgelehnt")).toHaveLength(2);
     expect(screen.getByText("Status: übernommen")).toBeVisible();
     expect(screen.getAllByText(/Jonas hat abgelehnt/)).toHaveLength(1);
 
