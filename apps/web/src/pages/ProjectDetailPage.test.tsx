@@ -311,6 +311,75 @@ describe("ProjectDetailPage task explanations", () => {
     expect(input).toHaveValue("Sommerfest planen authored draft");
   });
 
+  it("renders refreshed persisted notes while preserving an open draft until cancel", async () => {
+    function RefreshControl() {
+      const { bump } = useRefresh();
+      return <button onClick={bump}>Refresh project notes</button>;
+    }
+    const initial = { ...makeProject({ id: 42, title: "Notes project", notes: "Initial persisted notes" }), tasks: [] };
+    const refreshed = { ...initial, revision: 2, notes: "Refreshed persisted notes" };
+    const newest = { ...refreshed, revision: 3, notes: "Latest persisted notes" };
+    mockedApi.getProject
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(refreshed)
+      .mockResolvedValueOnce(newest);
+    renderWithProviders(<><ProjectDetailPage /><RefreshControl /></>);
+
+    await screen.findByRole("heading", { name: initial.title });
+    const section = screen.getByRole("heading", { name: strings.notes }).closest("section")!;
+    expect(within(section).getByText(initial.notes)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh project notes" }));
+    await screen.findByText(refreshed.notes);
+
+    await userEvent.click(within(section).getByRole("button", { name: strings.edit }));
+    const input = within(section).getByRole("textbox");
+    setMarkdownValue(input, "Unsaved authored draft");
+    expect(markdownValue(input)).toBe("Unsaved authored draft");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh project notes" }));
+    await waitFor(() => expect(mockedApi.getProject).toHaveBeenCalledTimes(3));
+    expect(markdownValue(input)).toBe("Unsaved authored draft");
+
+    await userEvent.click(screen.getByRole("button", { name: strings.cancel }));
+    expect(await within(section).findByText(newest.notes)).toBeVisible();
+    expect(within(section).queryByText("Unsaved authored draft")).not.toBeInTheDocument();
+  });
+
+  it("retires a project notes draft when navigating to another project", async () => {
+    const first = { ...makeProject({ id: 42, title: "First project", notes: "First persisted notes" }), tasks: [] };
+    const second = { ...makeProject({ id: 43, title: "Second project", notes: "Second persisted notes" }), tasks: [] };
+    mockedApi.getProject.mockImplementation(async id => id === first.id ? first : second);
+    renderProjectRoute("/projects/42");
+
+    await screen.findByText(first.notes);
+    const section = screen.getByRole("heading", { name: strings.notes }).closest("section")!;
+    await userEvent.click(within(section).getByRole("button", { name: strings.edit }));
+    setMarkdownValue(within(section).getByRole("textbox"), "Retired private draft");
+    await userEvent.click(screen.getByRole("button", { name: "Navigate to another project" }));
+
+    expect(await screen.findByText(second.notes)).toBeVisible();
+    const nextSection = screen.getByRole("heading", { name: strings.notes }).closest("section")!;
+    expect(within(nextSection).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(within(nextSection).queryByText("Retired private draft")).not.toBeInTheDocument();
+  });
+
+  it("saves checklist changes from the persisted project notes", async () => {
+    let current = { ...makeProject({ id: 42, title: "Checklist project", notes: "- [ ] Keep checklist" }), tasks: [] };
+    mockedApi.getProject.mockImplementation(async () => current);
+    mockedApi.updateProject.mockImplementation(async (_id, input) => {
+      current = { ...current, ...input, revision: current.revision + 1 };
+      return current;
+    });
+    renderWithProviders(<ProjectDetailPage />);
+
+    const checkbox = await screen.findByRole("checkbox", { name: "Keep checklist" });
+    await userEvent.click(checkbox);
+    await waitFor(() => expect(mockedApi.updateProject).toHaveBeenCalledWith(42, {
+      notes: "- [x] Keep checklist",
+      expectedRevision: 1,
+    }));
+    expect(await screen.findByRole("checkbox", { name: "Keep checklist" })).toBeChecked();
+  });
+
   it.each(
     (["title", "notes"] as const).flatMap(field => [401, 403, 404].map(status => ({ field, status }))),
   )("discards the project $field draft on mutation $status even when GET remains authorized", async ({ field, status }) => {
