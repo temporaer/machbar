@@ -7,6 +7,7 @@ import { assertWorkItemAccessible, effectiveOwnerId, nowIso, type MutationContex
 import { recordActivity } from "../repo/activityRepo.js";
 import { updateTask } from "./taskCrud.js";
 import { getProjectOrThrow, updateProject } from "./storyCrud.js";
+import { reconcileStalePendingResponsibilityHandoffs } from "../repo/responsibilityHandoffRepo.js";
 
 type EntityType = "task" | "project";
 
@@ -97,6 +98,7 @@ function recordHandoffActivity(
 
 export function listResponsibilityHandoffs(db: Db, context?: MutationContext) {
   const memberId = requireActor(context);
+  reconcileStalePendingResponsibilityHandoffs(db);
   const participant = or(eq(schema.responsibilityHandoffs.requesterMemberId, memberId), eq(schema.responsibilityHandoffs.recipientMemberId, memberId));
   const pendingRows = db.select().from(schema.responsibilityHandoffs)
     .where(and(participant, eq(schema.responsibilityHandoffs.status, "pending")))

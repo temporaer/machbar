@@ -6,7 +6,7 @@ import { offerResponsibility, resolveResponsibilityHandoff, listResponsibilityHa
 import { enqueueOverdueResponsibilityHandoffs } from "../src/notifications/outbox.js";
 import { buildNotificationPayload } from "../src/notifications/delivery.js";
 import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
-import { updateTask } from "../src/domain/taskCrud.js";
+import { deleteTask, updateTask } from "../src/domain/taskCrud.js";
 import { updateProject } from "../src/domain/storyCrud.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
 import { activateProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
@@ -76,6 +76,53 @@ describe("responsibility handoffs", () => {
     expect(second.id).not.toBe(first.id);
     expect(second.revisionAtRequest).toBe(updated.revision);
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, first.id)).get()?.status).toBe("superseded");
+  });
+
+  it("retires edited offers before list presentation and overdue notification enqueue", () => {
+    const task = insertTestTask(ctx.handle.db, { title: "Needs review", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ requestedAt: "2026-12-24T11:00:00.000Z" })
+      .where(eq(schema.responsibilityHandoffs.id, offer.id)).run();
+
+    updateTask(ctx.handle.db, task.id, {
+      title: "Updated task",
+      dueDate: "2026-12-28",
+      expectedRevision: task.revision,
+    }, { actorMemberId: sender, viewerMemberId: sender });
+
+    expect(listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: recipient }).find((row) => row.id === offer.id)?.status).toBe("stale");
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/stale", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, new Date("2026-12-25T12:00:00.000Z"))).toBe(0);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(0);
+  });
+
+  it("does not transfer after an item edit races with acceptance", () => {
+    const task = insertTestTask(ctx.handle.db, { title: "Before edit", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
+
+    updateTask(ctx.handle.db, task.id, { title: "After edit", expectedRevision: task.revision }, { actorMemberId: sender, viewerMemberId: sender });
+    const result = resolveResponsibilityHandoff(ctx.handle.db, offer.id, "accept", { actorMemberId: recipient });
+
+    expect(result.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.ownerMemberId).toBe(sender);
+  });
+
+  it("retires task and project offers when deleting a mixed-role subtree", () => {
+    const root = insertTestTask(ctx.handle.db, { title: "Container", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const nestedProject = insertTestProject(ctx.handle.db, { title: "Nested project", status: "active", ownerMemberId: sender, parentId: root.id });
+    const nestedTask = insertTestTask(ctx.handle.db, { title: "Nested project task", projectId: nestedProject.id, ownerInheritanceMode: "inherit" });
+    const taskOffer = offerResponsibility(ctx.handle.db, "task", root.id, recipient, root.revision, { actorMemberId: sender });
+    const projectOffer = offerResponsibility(ctx.handle.db, "project", nestedProject.id, recipient, nestedProject.revision, { actorMemberId: sender });
+    const nestedTaskOffer = offerResponsibility(ctx.handle.db, "task", nestedTask.id, recipient, nestedTask.revision, { actorMemberId: sender });
+
+    deleteTask(ctx.handle.db, root.id, { actorMemberId: sender, viewerMemberId: sender });
+
+    const history = listResponsibilityHandoffs(ctx.handle.db, { actorMemberId: recipient });
+    expect(history.find((row) => row.id === taskOffer.id)).toMatchObject({ status: "stale", item: null });
+    expect(history.find((row) => row.id === projectOffer.id)).toMatchObject({ status: "stale", item: null });
+    expect(history.find((row) => row.id === nestedTaskOffer.id)).toMatchObject({ status: "stale", item: null });
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/deleted", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, new Date("2026-12-25T12:00:00.000Z"))).toBe(0);
   });
 
   it("retires an inherited child's offer when its effective owner changes", () => {
@@ -196,11 +243,14 @@ describe("responsibility handoffs", () => {
 
   it("queues one push batch at 24 hours and durably covers those requests once", () => {
     const now = new Date("2026-12-25T12:00:02.000Z");
+    const oldTask = insertTestTask(ctx.handle.db, { title: "Overdue task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const oldProject = insertTestProject(ctx.handle.db, { title: "Overdue project", status: "active", ownerMemberId: sender });
+    const freshTask = insertTestTask(ctx.handle.db, { title: "Fresh task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
     ctx.handle.db.insert(schema.responsibilityHandoffs).values([
-      { workItemId: 9001, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: 1 },
-      { workItemId: 9002, entityType: "project", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:01.000Z", revisionAtRequest: 1 },
-      { workItemId: 9003, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-25T11:00:00.000Z", revisionAtRequest: 1 },
+      { workItemId: oldTask.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: oldTask.revision },
+      { workItemId: oldProject.id, entityType: "project", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:01.000Z", revisionAtRequest: oldProject.revision },
+      { workItemId: freshTask.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-25T11:00:00.000Z", revisionAtRequest: freshTask.revision },
     ]).run();
 
     expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
@@ -214,14 +264,16 @@ describe("responsibility handoffs", () => {
 
   it("recounts unresolved batch members at dispatch", async () => {
     const now = new Date("2026-12-25T12:00:02.000Z");
+    const task = insertTestTask(ctx.handle.db, { title: "Overdue task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const project = insertTestProject(ctx.handle.db, { title: "Overdue project", status: "active", ownerMemberId: sender });
     ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
     ctx.handle.db.insert(schema.responsibilityHandoffs).values([
-      { workItemId: 9101, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: 1 },
-      { workItemId: 9102, entityType: "project", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:01.000Z", revisionAtRequest: 1 },
+      { workItemId: task.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: task.revision },
+      { workItemId: project.id, entityType: "project", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:01.000Z", revisionAtRequest: project.revision },
     ]).run();
     expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
     const batch = ctx.handle.db.select().from(schema.notificationEvents).get()!;
-    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "declined" }).where(eq(schema.responsibilityHandoffs.workItemId, 9101)).run();
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "declined" }).where(eq(schema.responsibilityHandoffs.workItemId, task.id)).run();
     const payloads: string[] = [];
     await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => { payloads.push(payload); } }, { error: () => undefined }, now);
     expect(payloads).toHaveLength(1);
@@ -231,27 +283,51 @@ describe("responsibility handoffs", () => {
 
   it("counts only unresolved requests in the overdue batch when newer requests exist", async () => {
     const now = new Date("2026-12-25T12:00:02.000Z");
+    const overdueTask = insertTestTask(ctx.handle.db, { title: "Overdue task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const secondOverdueTask = insertTestTask(ctx.handle.db, { title: "Second overdue task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const freshTask = insertTestTask(ctx.handle.db, { title: "Fresh task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
     ctx.handle.db.insert(schema.responsibilityHandoffs).values([
-      { workItemId: 9301, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T11:00:00.000Z", revisionAtRequest: 1 },
-      { workItemId: 9302, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T11:00:01.000Z", revisionAtRequest: 1 },
-      { workItemId: 9303, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-25T11:00:00.000Z", revisionAtRequest: 1 },
+      { workItemId: overdueTask.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T11:00:00.000Z", revisionAtRequest: overdueTask.revision },
+      { workItemId: secondOverdueTask.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T11:00:01.000Z", revisionAtRequest: secondOverdueTask.revision },
+      { workItemId: freshTask.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-25T11:00:00.000Z", revisionAtRequest: freshTask.revision },
     ]).run();
     expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
-    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "declined" }).where(eq(schema.responsibilityHandoffs.workItemId, 9301)).run();
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "declined" }).where(eq(schema.responsibilityHandoffs.workItemId, overdueTask.id)).run();
     const payloads: string[] = [];
     await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => { payloads.push(payload); } }, { error: () => undefined }, now);
     expect(payloads).toHaveLength(1);
     expect(JSON.parse(payloads[0]!).body).toContain("A responsibility handoff has been waiting");
   });
 
+  it("does not dispatch an overdue batch after a covered item changes revision", async () => {
+    const now = new Date("2026-12-25T12:00:02.000Z");
+    const task = insertTestTask(ctx.handle.db, { title: "Before edit", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ requestedAt: "2026-12-24T11:00:00.000Z" })
+      .where(eq(schema.responsibilityHandoffs.id, offer.id)).run();
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/changed", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
+
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
+    const event = ctx.handle.db.select().from(schema.notificationEvents).get()!;
+    updateTask(ctx.handle.db, task.id, { title: "After edit", expectedRevision: task.revision }, { actorMemberId: sender, viewerMemberId: sender });
+    const payloads: string[] = [];
+
+    await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => { payloads.push(payload); } }, { error: () => undefined }, now);
+
+    expect(payloads).toHaveLength(0);
+    expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.status).toBe("stale");
+    expect(ctx.handle.db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, event.id)).get()?.processedAt).not.toBeNull();
+  });
+
   it("does not dispatch a queued batch after every covered request is resolved", async () => {
     const now = new Date("2026-12-25T12:00:02.000Z");
+    const task = insertTestTask(ctx.handle.db, { title: "Overdue task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
-    ctx.handle.db.insert(schema.responsibilityHandoffs).values({ workItemId: 9201, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: 1 }).run();
+    ctx.handle.db.insert(schema.responsibilityHandoffs).values({ workItemId: task.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient, status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: task.revision }).run();
     expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, now)).toBe(1);
     const batch = ctx.handle.db.select().from(schema.notificationEvents).get()!;
-    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "withdrawn" }).where(eq(schema.responsibilityHandoffs.workItemId, 9201)).run();
+    ctx.handle.db.update(schema.responsibilityHandoffs).set({ status: "withdrawn" }).where(eq(schema.responsibilityHandoffs.workItemId, task.id)).run();
     const payloads: string[] = [];
     await dispatchNotificationEvents(ctx.handle.db, { send: async (_subscription, payload) => { payloads.push(payload); } }, { error: () => undefined }, now);
     expect(payloads).toHaveLength(0);

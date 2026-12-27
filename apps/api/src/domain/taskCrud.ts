@@ -1940,9 +1940,16 @@ export function deleteTask(db: Db, id: number, context?: MutationContext) {
         },
       },
     });
-    closePendingResponsibilityHandoffs(txDb, "task", [id, ...descendantIds], actor(context));
+    const deletedIds = [id, ...descendantIds];
+    const nestedProjectIds = txDb.select({ id: schema.workItems.id })
+      .from(schema.workItems)
+      .where(and(inArray(schema.workItems.id, deletedIds), eq(schema.workItems.role, "story")))
+      .all()
+      .map((row) => row.id);
+    closePendingResponsibilityHandoffs(txDb, "task", deletedIds, actor(context));
+    closePendingResponsibilityHandoffs(txDb, "project", nestedProjectIds, actor(context));
     tx.delete(schema.workItems)
-      .where(inArray(schema.workItems.id, [id, ...descendantIds]))
+      .where(inArray(schema.workItems.id, deletedIds))
       .run();
     for (const taskId of [id, ...descendantIds]) {
       neutralizeEntityContributions(txDb, {

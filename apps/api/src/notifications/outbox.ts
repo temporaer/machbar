@@ -7,9 +7,11 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { addCalendarDays } from "../domain/calendarDate.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
+import { reconcileStalePendingResponsibilityHandoffs } from "../repo/responsibilityHandoffRepo.js";
 
 /** Queue one durable push reminder for each recipient's currently overdue handoff batch. */
 export function enqueueOverdueResponsibilityHandoffs(db: Db, now = new Date()): number {
+  reconcileStalePendingResponsibilityHandoffs(db);
   const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
   const due = db.select().from(schema.responsibilityHandoffs).where(and(
     eq(schema.responsibilityHandoffs.status, "pending"),
@@ -25,6 +27,7 @@ export function enqueueOverdueResponsibilityHandoffs(db: Db, now = new Date()): 
     if (!subscription) continue;
     db.transaction((tx) => {
       const txDb = tx as unknown as Db;
+      reconcileStalePendingResponsibilityHandoffs(txDb);
       const requestedIds = rows.map((row) => row.id);
       const eligible = tx.select().from(schema.responsibilityHandoffs).where(and(
         inArray(schema.responsibilityHandoffs.id, requestedIds),
@@ -60,6 +63,7 @@ export function pendingResponsibilityHandoffBatchCount(
 ): number | null {
   const prefix = `responsibility-handoff-batch:${recipientMemberId}:`;
   if (!sourceKey.startsWith(prefix)) return null;
+  reconcileStalePendingResponsibilityHandoffs(db);
   const ids = sourceKey.slice(prefix.length).split("-").map(Number);
   if (ids.length === 0 || ids.some((id) => !Number.isSafeInteger(id) || id < 1)) return null;
   const liveBatch = db.select({ id: schema.responsibilityHandoffs.id }).from(schema.responsibilityHandoffs)
