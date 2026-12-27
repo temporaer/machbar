@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "517336fa-9721-4387-82b4-375bfa71bea7",
+  "id": "4a6e60e3-9012-4307-bda0-2c08a1dabb5d",
   "prevId": "375bda2e-ce25-4fb5-8340-404420cdde16",
   "tables": {
     "activity_events": {
@@ -3779,6 +3779,13 @@
         },
         "overdue_push_covered_at": {
           "name": "overdue_push_covered_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "attention_acknowledged_at": {
+          "name": "attention_acknowledged_at",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

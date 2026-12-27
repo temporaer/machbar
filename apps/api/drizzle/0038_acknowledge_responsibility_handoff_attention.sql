@@ -1,1 +1,0 @@
-ALTER TABLE `responsibility_handoffs` ADD `attention_acknowledged_at` text;

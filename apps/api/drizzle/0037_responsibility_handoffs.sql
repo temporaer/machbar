@@ -10,6 +10,7 @@ CREATE TABLE `responsibility_handoffs` (
 	`resolved_by_member_id` integer,
 	`revision_at_request` integer NOT NULL,
 	`overdue_push_covered_at` text,
+	`attention_acknowledged_at` text,
 	FOREIGN KEY (`requester_member_id`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`recipient_member_id`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`resolved_by_member_id`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE set null
