@@ -1954,7 +1954,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
     external_wait_status_invalid:
       "Ein externer Wartepunkt ist für diesen Aufgabenstatus nicht möglich.",
     handoff_already_resolved: "Diese Übergabe wurde bereits beantwortet.",
-    handoff_not_actionable: "Referenzeinträge können nicht übergeben werden.",
+    handoff_not_actionable: "Nur offene Aufgaben und Projekte können übergeben werden, keine Referenzeinträge.",
     handoff_owner_required: "Nur die aktuell zuständige Person kann eine Übergabe anbieten.",
     handoff_participant_required: "Nur Beteiligte können diese Übergabe beantworten.",
     handoff_recipient_invalid: "Wähle eine andere Person für die Übergabe.",

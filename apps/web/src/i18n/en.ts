@@ -1997,7 +1997,7 @@ When the person ends the reflection, provide a concise human-readable summary an
     external_wait_status_invalid:
       "An external wait is not allowed for this task status.",
     handoff_already_resolved: "This handoff has already been answered.",
-    handoff_not_actionable: "Reference items cannot be handed off.",
+    handoff_not_actionable: "Only open tasks and projects can be handed off, not reference entries.",
     handoff_owner_required: "Only the current responsible member can offer a handoff.",
     handoff_participant_required: "Only participants can respond to this handoff.",
     handoff_recipient_invalid: "Choose another person for the handoff.",
