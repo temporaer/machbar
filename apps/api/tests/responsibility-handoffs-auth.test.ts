@@ -201,4 +201,32 @@ describe("authenticated responsibility handoff routes", () => {
     const oldOwnerRead = await ctx.app.inject({ method: "GET", url: `/api/${type === "task" ? "tasks" : "projects"}/${item.id}`, headers: participants[0] });
     expect(oldOwnerRead.statusCode).toBe(404);
   });
+
+  it("does not expose handoff provenance in ordinary household activity", async () => {
+    ctx = createTestContext({ oidc: { issuerUrl: "https://id.example", clientId: "test", clientSecret: "test", publicUrl: "https://app.example", sessionTtlDays: 30 } });
+    const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
+    const sender = member("Sender");
+    const recipient = member("Recipient");
+    const other = member("Other");
+    const headers = (id: number) => ({
+      cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, id, 30).token}`,
+      origin: "https://app.example",
+    });
+    const item = insertTestTask(ctx.handle.db, { title: "Shared task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const offered = await ctx.app.inject({
+      method: "POST", url: "/api/responsibility-handoffs", headers: headers(sender),
+      payload: { entityType: "task", workItemId: item.id, recipientMemberId: recipient, expectedRevision: item.revision },
+    });
+    expect(offered.statusCode, offered.body).toBe(201);
+    const accepted = await ctx.app.inject({
+      method: "POST", url: `/api/responsibility-handoffs/${offered.json().id}/resolve`, headers: headers(recipient),
+      payload: { decision: "accept" },
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const feed = await ctx.app.inject({ method: "GET", url: "/api/activity", headers: headers(other) });
+    const event = feed.json().items.find((entry: { metadata: { changedFields?: string[] } }) =>
+      entry.metadata.changedFields?.includes("responsibility_handoff_accepted"));
+    expect(event.entity.title).toBe("Shared task");
+    expect(event.metadata).not.toHaveProperty("responsibilityHandoffId");
+  });
 });

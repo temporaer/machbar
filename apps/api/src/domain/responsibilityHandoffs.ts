@@ -210,7 +210,7 @@ export function resolveResponsibilityHandoff(
       return { ...handoff, attentionAcknowledgedAt: acknowledgedAt };
     }
     if (handoff.status !== "pending") throw AppError.conflict("handoff_already_resolved", "This handoff request is no longer pending.");
-    const current = tx.select({ role: schema.workItems.role, privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId })
+    const current = tx.select({ role: schema.workItems.role, scope: schema.workItems.scope, privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId })
       .from(schema.workItems).where(eq(schema.workItems.id, handoff.workItemId)).get();
     if (!current || current.role !== (handoff.entityType === "task" ? "task" : "story") ||
       (current.privacyOwnerMemberId != null && current.privacyOwnerMemberId !== memberId)) {
@@ -235,7 +235,7 @@ export function resolveResponsibilityHandoff(
     }
     const status = decision === "accept" ? "accepted" : decision === "decline" ? "declined" : "withdrawn";
     tx.update(schema.responsibilityHandoffs).set({ status, resolvedAt: nowIso(), resolvedByMemberId: memberId }).where(eq(schema.responsibilityHandoffs.id, handoffId)).run();
-    recordHandoffActivity(txDb, handoff.entityType, handoff.workItemId, item.title, memberId, status, status === "accepted" ? handoff.id : undefined);
+    recordHandoffActivity(txDb, handoff.entityType, handoff.workItemId, item.title, memberId, status, status === "accepted" && current.scope === "work" ? handoff.id : undefined);
     return { ...handoff, status, resolvedAt: nowIso(), resolvedByMemberId: memberId };
   });
   return result;
