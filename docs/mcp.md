@@ -287,13 +287,43 @@ Read tools cover Today, member lookup, active Home Assistant contexts, Review,
 Waiting, search, task details, project details, and project lists. Write tools
 cover task and project creation, project and task metadata updates, note
 appending, completion, reminder management, hierarchy moves, setting/resolving
-external waits, and legal project lifecycle commands. Task cancellation is
+external waits, dependency edits, project outcome criteria, and legal project lifecycle commands. Task cancellation is
 available for reconciliations where tracked work was explicitly abandoned rather
 than completed.
 
 MCP tools call the same domain commands and projections as the ordinary API.
 They therefore enforce the same hierarchy rules, project readiness checks,
 calendar-date semantics, and optimistic concurrency revisions.
+
+### Structured refinement
+
+Read the current item before editing and supply its latest `expectedRevision`.
+`machbar_update_task` and `machbar_update_project` preserve notes when `notes`
+is omitted and replace the authored notes field with any other string. `null`
+or `""` clears notes only when they contain no Paperless Markdown attachment
+links or reference definitions. A replacement must retain each existing
+Paperless target, including inline links, images and used reference-style links;
+otherwise it is rejected without changing the item. Existing external
+references and unrelated metadata are not modified. `machbar_append_note`
+remains a separate append operation and does not accept a revision.
+
+`machbar_manage_dependency` takes `taskId`, `dependsOnTaskId`,
+`expectedRevision` for the source task, and `operation: "add" | "remove"`.
+Both tasks must be visible in the credential's fixed scope. The existing
+dependency command enforces graph and action/reference rules; a stale source
+revision fails without changing the edge.
+
+`machbar_manage_project_criterion` takes `projectId`, `expectedRevision`, and
+`operation: "add" | "edit" | "check" | "remove"`. Add requires `text`;
+edit requires `criterionId` and `text`; check requires `criterionId` and
+`checked: true | false`; remove requires `criterionId`. IDs are stable and
+other criteria retain their order. Checking criteria does not complete or
+reopen a project; use `machbar_project_lifecycle_command` for lifecycle
+transitions. Fetch a fresh revision after each successful change.
+
+These are individual commands, not an atomic multi-operation refinement.
+If the requested sequence requires all-or-nothing execution, report it as
+unsupported rather than claiming the separate calls are atomic.
 
 ### Convert a task to a project
 

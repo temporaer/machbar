@@ -73,6 +73,15 @@ describe("Paperless Markdown attachments", () => {
     );
   });
 
+  it("uses the first reference definition even when its destination is empty", () => {
+    const markdown = "[Manual][m]\n\n[m]: <>\n\n[m]: paperless:44";
+
+    expect(extractPaperlessReferences(markdown)).toEqual([]);
+    expect(
+      extractPaperlessReferences("[Manual][m]\n\n[m]: paperless:44"),
+    ).toEqual([{ id: 44, label: "Manual", kind: "document" }]);
+  });
+
   it("accepts only positive safe Paperless IDs", () => {
     expect(paperlessDocumentId("paperless:1")).toBe(1);
     expect(paperlessDocumentId("paperless:0")).toBeNull();

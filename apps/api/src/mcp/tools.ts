@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getHouseholdAiContext } from "../aiContext.js";
 import { eq } from "drizzle-orm";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { z } from "zod";
 import type {
   Agenda,
@@ -38,9 +39,18 @@ import { buildReviewItems } from "../domain/reviewItems.js";
 import { searchTasks } from "../domain/search.js";
 import { moveTask } from "../domain/structuralMoves.js";
 import {
+  addDependency,
+  removeDependency,
   resolveExternalWait,
   upsertExternalWait,
 } from "../domain/taskCapabilities.js";
+import {
+  addCriterion,
+  removeCriterion,
+  setCriterionChecked,
+  updateCriterionText,
+} from "../domain/acceptanceCriteria.js";
+import { assertExpectedRevision } from "../domain/workItemShared.js";
 import {
   appendTaskNotes,
   createTask,
@@ -129,6 +139,8 @@ const toolPolicies = {
   machbar_complete_task: "write",
   machbar_cancel_task: "write",
   machbar_update_task: "write",
+  machbar_manage_dependency: "write",
+  machbar_manage_project_criterion: "write",
   machbar_manage_reminder: "write",
   machbar_move_task: "write",
   machbar_resolve_waiting: "write",
@@ -163,6 +175,73 @@ const calendarDate = z
 const taskId = z.number().int().positive();
 const projectId = z.number().int().positive();
 const expectedRevision = z.number().int().positive();
+type MarkdownNode = {
+  type: string;
+  url?: string;
+  identifier?: string;
+  children?: MarkdownNode[];
+};
+
+function paperlessAttachmentCounts(markdown: string | null): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!markdown) return counts;
+
+  const root = fromMarkdown(markdown) as unknown as MarkdownNode;
+  const definitions = new Map<string, string>();
+  const collectDefinitions = (node: MarkdownNode) => {
+    if (
+      node.type === "definition" &&
+      node.identifier &&
+      !definitions.has(node.identifier)
+    ) {
+      definitions.set(node.identifier, node.url ?? "");
+    }
+    for (const child of node.children ?? []) collectDefinitions(child);
+  };
+  collectDefinitions(root);
+
+  const collectAttachments = (node: MarkdownNode) => {
+    const url =
+      node.type === "definition"
+        ? node.url
+        : node.type === "linkReference" || node.type === "imageReference"
+          ? definitions.get(node.identifier ?? "")
+          : node.type === "link" || node.type === "image"
+            ? node.url
+            : undefined;
+    const match = url?.match(/^paperless:([1-9]\d*)$/);
+    if (match?.[1]) {
+      const kind =
+        node.type === "definition"
+          ? "definition"
+          : node.type === "image" || node.type === "imageReference"
+            ? "image"
+            : "document";
+      const key = `${kind}:${match[1]}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const child of node.children ?? []) collectAttachments(child);
+  };
+  collectAttachments(root);
+  return counts;
+}
+
+function assertPaperlessAttachmentsRetained(
+  currentNotes: string | null,
+  replacementNotes: string,
+): void {
+  const current = paperlessAttachmentCounts(currentNotes);
+  const replacement = paperlessAttachmentCounts(replacementNotes);
+  for (const [key, count] of current) {
+    if ((replacement.get(key) ?? 0) < count) {
+      throw AppError.badRequest(
+        "malformed_request",
+        "Notes replacement must retain existing Paperless attachment references.",
+      );
+    }
+  }
+}
+
 const mcpAbsoluteAtSchema = z.string().min(1).describe(
   "Absolute reminder time as an RFC3339/ISO timestamp; seconds and an offset may be omitted.",
 );
@@ -920,6 +999,7 @@ export function createMachbarMcpServer({
         projectId,
         expectedRevision,
         title: z.string().min(1).optional(),
+        notes: z.string().nullable().optional().describe("Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain."),
         ownerMemberId: z.number().int().positive().nullable().optional(),
         ownerName: z.string().nullable().optional(),
         dueDate: mcpNullableCalendarDate,
@@ -930,7 +1010,11 @@ export function createMachbarMcpServer({
     async ({ projectId, expectedRevision, ...input }) => {
       const dueDate = normalizeMcpCalendarDate(input.dueDate, "dueDate");
       const revisitAt = input.revisitAt;
-      scopedProjectOrThrow(projectId);
+      const currentProject = scopedProjectOrThrow(projectId);
+      if (input.notes !== undefined) {
+        assertExpectedRevision("project", projectId, currentProject.revision, expectedRevision);
+        assertPaperlessAttachmentsRetained(currentProject.notes, input.notes ?? "");
+      }
       if (
         agentScope === "household" &&
         input.ownerMemberId !== undefined &&
@@ -938,7 +1022,7 @@ export function createMachbarMcpServer({
       ) {
         getMemberOrThrow(db, input.ownerMemberId);
       }
-      const { ownerName, contextIds, ...metadata } = input;
+      const { ownerName, contextIds, notes, ...metadata } = input;
       const ownerMemberId =
         agentScope === "work" && input.ownerMemberId !== undefined
           ? memberId
@@ -950,6 +1034,7 @@ export function createMachbarMcpServer({
           projectId,
           {
           ...metadata,
+          ...(notes !== undefined ? { notes: notes ?? "" } : {}),
           dueDate,
           revisitAt,
           ...(contextIds !== null && contextIds !== undefined
@@ -1315,6 +1400,7 @@ export function createMachbarMcpServer({
         taskId,
         expectedRevision,
         title: z.string().min(1).optional(),
+        notes: z.string().nullable().optional().describe("Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain."),
         ownerMemberId: z.number().int().positive().nullable().optional(),
         ownerName: z.string().nullable().optional(),
         dueDate: mcpNullableCalendarDate,
@@ -1335,7 +1421,11 @@ export function createMachbarMcpServer({
       },
     },
     async ({ taskId, ...input }) => {
-      scopedTaskOrThrow(taskId);
+      const currentTask = scopedTaskOrThrow(taskId);
+      if (input.notes !== undefined) {
+        assertExpectedRevision("task", taskId, currentTask.revision, input.expectedRevision);
+        assertPaperlessAttachmentsRetained(currentTask.notes, input.notes ?? "");
+      }
       if (
         agentScope === "household" &&
         input.ownerMemberId !== undefined &&
@@ -1354,6 +1444,7 @@ export function createMachbarMcpServer({
         tagIds,
         contextIds,
         additionalNextAction,
+        notes,
         ...metadata
       } = input;
       const normalizedDueDate = normalizeMcpCalendarDate(dueDate, "dueDate");
@@ -1376,6 +1467,7 @@ export function createMachbarMcpServer({
           taskId,
           {
           ...metadata,
+          ...(notes !== undefined ? { notes: notes ?? "" } : {}),
           dueDate: normalizedDueDate,
           scheduledDate: normalizedScheduledDate,
           ...(tagIds !== null && tagIds !== undefined ? { tagIds } : {}),
@@ -1399,6 +1491,67 @@ export function createMachbarMcpServer({
         );
 
       return result(compactTaskMutation(scopedTaskOrThrow(taskId)));
+    },
+  );
+
+  server.registerTool(
+    "machbar_manage_dependency",
+    {
+      description: "Add or remove one dependency between visible action tasks, using the source task's latest revision.",
+      inputSchema: {
+        taskId,
+        dependsOnTaskId: taskId,
+        expectedRevision,
+        operation: z.enum(["add", "remove"]),
+      },
+    },
+    async ({ taskId, dependsOnTaskId, expectedRevision, operation }) => {
+      scopedTaskOrThrow(taskId);
+      scopedTaskOrThrow(dependsOnTaskId);
+      if (operation === "add") {
+        addDependency(db, taskId, dependsOnTaskId, mutationContext, expectedRevision);
+      } else {
+        removeDependency(db, taskId, dependsOnTaskId, mutationContext, expectedRevision);
+      }
+      return result(compactTaskMutation(scopedTaskOrThrow(taskId)));
+    },
+  );
+
+  server.registerTool(
+    "machbar_manage_project_criterion",
+    {
+      description: "Add, edit, check, uncheck, or remove one project outcome criterion. This does not complete or reopen the project.",
+      inputSchema: {
+        projectId,
+        expectedRevision,
+        operation: z.enum(["add", "edit", "check", "remove"]),
+        criterionId: z.number().int().positive().optional(),
+        text: z.string().optional(),
+        checked: z.boolean().optional(),
+      },
+    },
+    async ({ projectId, expectedRevision, operation, criterionId, text, checked }) => {
+      scopedProjectOrThrow(projectId);
+      if ((operation === "add" || operation === "edit") && text === undefined) {
+        throw AppError.badRequest("acceptance_criterion_text_required", "Criterion text is required.");
+      }
+      if (operation !== "add" && criterionId === undefined) {
+        throw AppError.badRequest("identifier_invalid", "A criterion ID is required.");
+      }
+      if (operation === "check" && checked === undefined) {
+        throw AppError.badRequest("malformed_request", "A checked value is required.");
+      }
+      db.transaction((tx) => {
+        const txDb = tx as unknown as Db;
+        const project = tx.select({ revision: schema.workItems.revision }).from(schema.workItems)
+          .where(eq(schema.workItems.id, projectId)).get()!;
+        assertExpectedRevision("project", projectId, project.revision, expectedRevision);
+        if (operation === "add") addCriterion(txDb, projectId, text!, mutationContext);
+        else if (operation === "edit") updateCriterionText(txDb, projectId, criterionId!, text!, mutationContext);
+        else if (operation === "check") setCriterionChecked(txDb, projectId, criterionId!, checked!, mutationContext);
+        else removeCriterion(txDb, projectId, criterionId!, mutationContext);
+      });
+      return result(scopedProjectOrThrow(projectId));
     },
   );
 
