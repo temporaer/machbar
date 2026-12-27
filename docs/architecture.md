@@ -45,7 +45,11 @@ instructions.
 
 Generation reuses Home Assistant `intake_analyze` and the structured intake plan.
 Intake, breakdown, and cleanup-round prompts share actionability, sizing, and
-finite-outcome guidance from `aiWorkGuidance.ts`, plus household AI context.
+finite-outcome guidance generated into `aiWorkGuidance.ts` from the versioned
+`skills/DOCTRINE.md`, plus household AI context. Portable Intake, Refinement,
+Review and Planning skills share that source; their packaging and limitations
+are described in `skills/README.md`. Planning is a new workflow, not an HA
+prompt migration. HA's lack of live lookup remains an adapter-specific limit.
 Source notes and existing children are data, not instructions. No web research
 is assumed.
 
