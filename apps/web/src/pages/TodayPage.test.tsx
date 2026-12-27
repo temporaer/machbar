@@ -581,6 +581,154 @@ describe("TodayPage", () => {
     expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(4, "accept");
   });
 
+  it("keeps loaded handoffs visible and interactive when the independent agenda initially fails", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 32,
+      entityType: "task",
+      workItemId: 132,
+      requesterMemberId: recipient.id,
+      recipientMemberId: requester.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Independent handoff",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockRejectedValue(new Error("Agenda unavailable"));
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue({ ...pending, status: "accepted", resolvedAt: "2026-01-03T11:00:00.000Z" });
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Independent handoff")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(32, "accept"));
+  });
+
+  it("keeps loaded handoffs visible and interactive after an agenda scope switch fails", async () => {
+    mockedApi.getAgenda.mockReset();
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 33,
+      entityType: "task",
+      workItemId: 133,
+      requesterMemberId: recipient.id,
+      recipientMemberId: requester.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Handoff across scope failure",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockImplementation((_memberId, requestedScope) =>
+      requestedScope === "all"
+        ? Promise.reject(new Error("Scope agenda unavailable"))
+        : Promise.resolve(makeEmptyAgenda()),
+    );
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue({ ...pending, status: "accepted", resolvedAt: "2026-01-03T11:00:00.000Z" });
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Handoff across scope failure")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", {
+      name: "Aufgaben aller Personen anzeigen",
+    }));
+    expect(await screen.findByText("Scope agenda unavailable")).toBeVisible();
+    expect(screen.getByText("Handoff across scope failure")).toBeVisible();
+    const acceptButton = screen.getByRole("button", { name: "Übernehmen" });
+    expect(acceptButton).toBeEnabled();
+    expect(acceptButton.closest("[inert]")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Zuständigkeitsübergaben" }).closest("[inert]")).toBeNull();
+    await userEvent.click(acceptButton);
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(33, "accept"));
+  });
+
+  it("keeps loaded handoffs interactive while an agenda refresh fails", async () => {
+    mockedApi.getAgenda.mockReset();
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 34,
+      entityType: "task",
+      workItemId: 134,
+      requesterMemberId: recipient.id,
+      recipientMemberId: requester.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Handoff during refresh error",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue({ ...pending, status: "accepted", resolvedAt: "2026-01-03T11:00:00.000Z" });
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      dueToday: [makeTask({ title: "Still loaded agenda" })],
+    });
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Still loaded agenda")).toBeVisible();
+    expect(await screen.findByText("Handoff during refresh error")).toBeVisible();
+    mockedApi.getAgenda.mockRejectedValue(new Error("Agenda refresh unavailable"));
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByText("Agenda refresh unavailable")).toBeVisible();
+    expect(screen.getByText("Still loaded agenda")).toBeVisible();
+    expect(screen.getByText("Still loaded agenda").closest("[inert]")).not.toBeNull();
+    expect(screen.getByText("Handoff during refresh error")).toBeVisible();
+    const acceptButton = screen.getByRole("button", { name: "Übernehmen" });
+    expect(acceptButton).toBeEnabled();
+    expect(acceptButton.closest("[inert]")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Zuständigkeitsübergaben" }).closest("[inert]")).toBeNull();
+    await userEvent.click(acceptButton);
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(34, "accept"));
+  });
+
   it("shows a failed handoff load and lets the user retry it", async () => {
     const requester = makeMember({ id: 1, name: "Mira" });
     const recipient = makeMember({ id: 2, name: "Jonas" });

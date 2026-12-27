@@ -126,6 +126,58 @@ export function TodayPage() {
     scope === "all" && ownerMemberId !== null
       ? (members.find((member) => member.id === ownerMemberId) ?? null)
       : null;
+  const handoffQueue =
+    handoffsLoading || handoffsError || handoffsRefreshError ||
+    incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? (
+      <section className="section" aria-labelledby="handoffs-heading">
+        <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
+        {handoffsLoading ? <LoadingState /> : null}
+        {handoffsError ? <ErrorState message={handoffsError} onRetry={reloadHandoffs} /> : null}
+        {handoffsRefreshError ? <ErrorState message={handoffsRefreshError} onRetry={reloadHandoffs} /> : null}
+        {Object.values(handoffActions.errors).length > 0 ? <p className="task-row-error" role="alert">{Object.values(handoffActions.errors)[0]}</p> : null}
+        {incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? <div className="list">
+          {incomingHandoffs.map((handoff) => {
+            const requester = members.find((member) => member.id === handoff.requesterMemberId)?.name ?? strings.unknownMember;
+            return <div className="card row-between" key={handoff.id}>
+              <div>
+                <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
+                <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {strings.handoffRequestedBy(requester)}</div>
+                {handoff.item?.currentOwnerMemberId ? <div className="text-muted">{strings.handoffCurrentOwner(members.find((member) => member.id === handoff.item?.currentOwnerMemberId)?.name ?? strings.unknownMember)}</div> : null}
+                {handoff.item?.inheritedTaskCount ? <div className="text-muted">{strings.handoffInheritedWork(handoff.item.inheritedTaskCount)}</div> : null}
+                {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
+              </div>
+              <div className="row">
+                <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "accept").catch(() => undefined); }}>{strings.handoffAccept}</button>
+                <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "decline").catch(() => undefined); }}>{strings.handoffDecline}</button>
+              </div>
+            </div>;
+          })}
+          {outgoingHandoffs.map((handoff) => {
+            const recipient = members.find((member) => member.id === handoff.recipientMemberId)?.name ?? strings.unknownMember;
+            return <div className="card row-between" key={handoff.id}>
+              <div>
+                <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
+                <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {handoff.status === "declined" ? strings.handoffDeclinedBy(recipient) : strings.handoffWaitingFor(recipient)}</div>
+                {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
+              </div>
+              {handoff.status === "pending" ? <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "withdraw").catch(() => undefined); }}>{strings.handoffWithdraw}</button> :
+                <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "retain").catch(() => undefined); }}>{strings.handoffKeepResponsibility}</button>}
+            </div>;
+          })}
+        </div> : null}
+        {handoffHistory.length > 0 ? (
+          <details className="section">
+            <summary className="section-title disclosure-summary">{strings.handoffHistory}</summary>
+            <div className="list">
+              {handoffHistory.map((handoff) => <div className="card row-between" key={handoff.id}>
+                <span>{handoff.item?.title ?? strings.privateHandoffItem}</span>
+                <span className="text-muted">{strings.handoffStatus(handoff.status as "accepted" | "declined" | "withdrawn" | "superseded" | "stale")}</span>
+              </div>)}
+            </div>
+          </details>
+        ) : null}
+      </section>
+    ) : null;
   const toneBySection: Record<
     "planned" | "overdue" | "dueToday" | "dueSoon",
     AttentionTone
@@ -249,14 +301,7 @@ export function TodayPage() {
         {loading ? <LoadingState /> : null}
         {error ? <ErrorState message={error} onRetry={reload} /> : null}
         {refreshError ? <ErrorState message={refreshError} onRetry={reload} /> : null}
-        {!agenda && (handoffsLoading || handoffsError || handoffsRefreshError) ? (
-          <section className="section" aria-labelledby="handoffs-heading">
-            <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
-            {handoffsLoading ? <LoadingState /> : null}
-            {handoffsError ? <ErrorState message={handoffsError} onRetry={reloadHandoffs} /> : null}
-            {handoffsRefreshError ? <ErrorState message={handoffsRefreshError} onRetry={reloadHandoffs} /> : null}
-          </section>
-        ) : null}
+        {handoffQueue}
         {agenda ? (
           <InterventionFocusStrip focus={agenda.interventions} />
         ) : null}
@@ -278,57 +323,6 @@ export function TodayPage() {
                 return <EmptyState message={strings.todayEmpty} />;
               return (
                 <>
-                  {handoffsLoading || handoffsError || handoffsRefreshError ||
-                  incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? (
-                    <section className="section" aria-labelledby="handoffs-heading">
-                      <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
-                      {handoffsLoading ? <LoadingState /> : null}
-                      {handoffsError ? <ErrorState message={handoffsError} onRetry={reloadHandoffs} /> : null}
-                      {handoffsRefreshError ? <ErrorState message={handoffsRefreshError} onRetry={reloadHandoffs} /> : null}
-                      {Object.values(handoffActions.errors).length > 0 ? <p className="task-row-error" role="alert">{Object.values(handoffActions.errors)[0]}</p> : null}
-                      {incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? <div className="list">
-                        {incomingHandoffs.map((handoff) => {
-                          const requester = members.find((member) => member.id === handoff.requesterMemberId)?.name ?? strings.unknownMember;
-                          return <div className="card row-between" key={handoff.id}>
-                            <div>
-                              <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
-                              <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {strings.handoffRequestedBy(requester)}</div>
-                              {handoff.item?.currentOwnerMemberId ? <div className="text-muted">{strings.handoffCurrentOwner(members.find((member) => member.id === handoff.item?.currentOwnerMemberId)?.name ?? strings.unknownMember)}</div> : null}
-                              {handoff.item?.inheritedTaskCount ? <div className="text-muted">{strings.handoffInheritedWork(handoff.item.inheritedTaskCount)}</div> : null}
-                              {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
-                            </div>
-                            <div className="row">
-                              <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "accept").catch(() => undefined); }}>{strings.handoffAccept}</button>
-                              <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "decline").catch(() => undefined); }}>{strings.handoffDecline}</button>
-                            </div>
-                          </div>;
-                        })}
-                        {outgoingHandoffs.map((handoff) => {
-                          const recipient = members.find((member) => member.id === handoff.recipientMemberId)?.name ?? strings.unknownMember;
-                          return <div className="card row-between" key={handoff.id}>
-                            <div>
-                              <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
-                              <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {handoff.status === "declined" ? strings.handoffDeclinedBy(recipient) : strings.handoffWaitingFor(recipient)}</div>
-                              {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
-                            </div>
-                            {handoff.status === "pending" ? <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "withdraw").catch(() => undefined); }}>{strings.handoffWithdraw}</button> :
-                              <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "retain").catch(() => undefined); }}>{strings.handoffKeepResponsibility}</button>}
-                          </div>;
-                        })}
-                      </div> : null}
-                      {handoffHistory.length > 0 ? (
-                        <details className="section">
-                          <summary className="section-title disclosure-summary">{strings.handoffHistory}</summary>
-                          <div className="list">
-                            {handoffHistory.map((handoff) => <div className="card row-between" key={handoff.id}>
-                              <span>{handoff.item?.title ?? strings.privateHandoffItem}</span>
-                              <span className="text-muted">{strings.handoffStatus(handoff.status as "accepted" | "declined" | "withdrawn" | "superseded" | "stale")}</span>
-                            </div>)}
-                          </div>
-                        </details>
-                      ) : null}
-                    </section>
-                  ) : null}
                   {sections
                     .filter(
                       (section) =>
