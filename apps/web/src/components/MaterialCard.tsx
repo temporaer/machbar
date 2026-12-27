@@ -32,6 +32,11 @@ export function MaterialCard({
   const strings = useStrings();
   const dispatch = useWorkItemCommands();
   const content = parseReferenceContent(task.notes);
+  const icon = content.primaryWebLink
+    ? "openProject"
+    : content.paperlessAttachments.length > 0
+      ? "attachment"
+      : "notes";
 
   return (
     <article
@@ -41,7 +46,7 @@ export function MaterialCard({
     >
       <div className="material-card-heading">
         <span className="material-card-icon" aria-hidden="true">
-          <IconActionGlyph kind="notes" />
+          <IconActionGlyph kind={icon} />
         </span>
         <span className="material-card-kind">{strings.materialLabel}</span>
         <button
@@ -62,14 +67,19 @@ export function MaterialCard({
           rel="noopener noreferrer"
           aria-label={`${strings.openLink}: ${sourceDomain(content.primaryWebLink.url)}`}
         >
-          {sourceDomain(content.primaryWebLink.url)} ↗
+          <span>{content.primaryWebLink.label}</span>
+          {content.primaryWebLink.label !== sourceDomain(content.primaryWebLink.url) ? (
+            <span className="material-card-source-domain">
+              {sourceDomain(content.primaryWebLink.url)}
+            </span>
+          ) : null}
+          <span aria-hidden="true">↗</span>
         </a>
       ) : null}
       {content.remainingText ? (
         <MarkdownNotes
           value={content.remainingText}
           className="material-card-notes"
-          interactive={false}
         />
       ) : null}
       {content.paperlessAttachments.length > 0 ? (

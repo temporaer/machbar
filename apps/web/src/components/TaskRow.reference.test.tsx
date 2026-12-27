@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../test/testUtils";
 import { TaskOutline } from "./TaskOutline";
@@ -18,6 +18,9 @@ vi.mock("../lib/api", () => ({
     moveTask: vi.fn(),
     makeTaskAction: vi.fn(),
   },
+  paperlessDocumentDownloadUrl: (id: number) => `/paperless/${id}/download`,
+  paperlessDocumentPreviewUrl: (id: number) => `/paperless/${id}/preview`,
+  paperlessDocumentThumbnailUrl: (id: number) => `/paperless/${id}/thumbnail`,
 }));
 
 const mockedApi = vi.mocked(api, true);
@@ -42,6 +45,42 @@ describe("TaskRow – reference presentation", () => {
     expect(screen.queryByText("Aktiv")).not.toBeInTheDocument();
   });
 
+  it("uses a neutral material surface in an attention outline without task lifecycle chrome", async () => {
+    const reference = makeTask({
+      id: 1,
+      kind: "reference",
+      title: "Unterkunft",
+      status: "actionable",
+      notes: "Eine ruhige Notiz",
+    });
+    const action = makeTask({
+      id: 2,
+      kind: "action",
+      title: "Buchen",
+      dueDate: "2026-12-27",
+    });
+    const { container } = renderWithProviders(
+      <TaskOutline
+        tasks={[reference, action]}
+        emptyMessage="Nichts da"
+        attentionTone="urgent"
+        attentionDate="2026-12-27"
+      />,
+    );
+
+    await screen.findByText("Unterkunft");
+    const row = container.querySelector(`[data-workitem-id="${reference.id}"]`)!;
+    expect(row).toHaveClass("task-row-reference");
+    expect(row).not.toHaveClass("task-row-attention-urgent");
+    expect(row).not.toHaveClass("task-row-surface-actionable");
+    expect(row.querySelector(".task-row-checkbox")).toBeNull();
+    expect(row.querySelector(".task-row-reference-glyph")).toBeNull();
+    expect(row.querySelector(".material-card-icon svg")).toBeInTheDocument();
+    expect(row.querySelector(".material-card-kind")).toHaveTextContent("Material");
+    expect(container.querySelector(`[data-workitem-id="${action.id}"]`))
+      .toHaveClass("task-row-attention-urgent");
+  });
+
   it("renders the reference's primary web link as an openable link and the remaining text separately", async () => {
     const reference = makeTask({
       id: 1,
@@ -58,8 +97,29 @@ describe("TaskRow – reference presentation", () => {
 
     const link = await screen.findByRole("link", { name: /camping-wang\.ch/ });
     expect(link).toHaveAttribute("href", "https://camping-wang.ch/");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(link.closest("button")).toBeNull();
     expect(await screen.findByText("Direkt am See")).toBeInTheDocument();
+  });
+
+  it("keeps notes, additional safe links, and multiple Paperless attachments in mixed material", async () => {
+    const reference = makeTask({
+      id: 3,
+      kind: "reference",
+      title: "Reiseunterlagen",
+      notes:
+        "[Reiseplan](https://travel.example/plan)\n\nPersönliche Notiz\n\n[Hotel](https://hotel.example)\n\n![Beleg](paperless:41)\n\n[Ticket](paperless:42)",
+    });
+    renderWithProviders(<TaskOutline tasks={[reference]} emptyMessage="Nichts da" />);
+
+    const card = (await screen.findByText("Reiseunterlagen")).closest("article")!;
+    expect(within(card).getByRole("link", { name: "Link öffnen: travel.example" }))
+      .toHaveAttribute("href", "https://travel.example/plan");
+    expect(within(card).getByRole("link", { name: "Hotel" }))
+      .toHaveAttribute("href", "https://hotel.example");
+    expect(within(card).getByText("Persönliche Notiz")).toBeInTheDocument();
+    expect(card.querySelectorAll(".paperless-attachment-tile")).toHaveLength(2);
   });
 
   it("does not offer positional insertion for a reference in an organizable outline", async () => {
