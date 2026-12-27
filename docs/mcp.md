@@ -283,7 +283,10 @@ Read the task and its entire outline first with `machbar_get_task`. Supply
 Optional `dependencyMappings` contains `{ dependencyId, targetTaskId,
 sourceEndpoint }` entries using `sourceEndpoint: "task" | "dependsOnTask"`;
 each target must be an open action in the outline. Unmapped dependencies stay
-on the preserved action, as in the conversion sheet.
+on the preserved action, as in the conversion sheet. Explicit overrides require
+both the other endpoint and target to be visible within the credential's fixed
+scope; unavailable and unknown edges are rejected identically. Hidden unmapped
+dependencies are still preserved automatically.
 
 Activation also requires `driverMemberId` to explicitly confirm the task's
 current effective owner and `progressDecision: "retain_existing"` to confirm

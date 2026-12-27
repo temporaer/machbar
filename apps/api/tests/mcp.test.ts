@@ -398,6 +398,77 @@ describe("MCP integration", () => {
     }
   });
 
+  it.each(["household", "work"] as const)("only permits visible, in-scope dependency overrides for %s conversion", async (scope) => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const ownership = scope === "work" ? { scope, ownerMemberId: member.id, ownerInheritanceMode: "explicit" as const } : { scope };
+    const root = insertTestTask(ctx.handle.db, { title: "Shared source", status: "actionable", taskKind: "action", ...ownership });
+    const first = insertTestTask(ctx.handle.db, { title: "First", taskKind: "action", parentTaskId: root.id, ...ownership });
+    const second = insertTestTask(ctx.handle.db, { title: "Second", taskKind: "action", parentTaskId: root.id, ...ownership });
+    const visible = insertTestTask(ctx.handle.db, { title: "Visible dependent", taskKind: "action", ...ownership });
+    const hidden = insertTestTask(ctx.handle.db, {
+      title: "Private dependent", taskKind: "action", scope,
+      ownerMemberId: other.id, ownerInheritanceMode: "explicit", privacyOwnerMemberId: other.id,
+    });
+    const hiddenPrerequisite = insertTestTask(ctx.handle.db, {
+      title: "Private prerequisite", taskKind: "action", scope,
+      ownerMemberId: other.id, ownerInheritanceMode: "explicit", privacyOwnerMemberId: other.id,
+    });
+    const crossScope = insertTestTask(ctx.handle.db, {
+      title: "Other scope", taskKind: "action", scope: scope === "work" ? "household" : "work",
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+    });
+    const visibleEdge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: visible.id, dependsOnTaskId: root.id }).returning().get();
+    const hiddenEdge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: hidden.id, dependsOnTaskId: root.id }).returning().get();
+    const hiddenOutgoing = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: root.id, dependsOnTaskId: hiddenPrerequisite.id }).returning().get();
+    const crossScopeEdge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: crossScope.id, dependsOnTaskId: root.id }).returning().get();
+    const { client, server } = await connectMcp(member.id, scope);
+    const args = {
+      taskId: root.id, expectedRevision: root.revision, status: "backlog",
+      expectedDescendantRevisions: [{ taskId: first.id, revision: first.revision }, { taskId: second.id, revision: second.revision }],
+    };
+    try {
+      const before = {
+        items: ctx.handle.db.select().from(schema.workItems).all(),
+        edges: ctx.handle.db.select().from(schema.taskDependencies).all(),
+        activity: ctx.handle.db.select().from(schema.activityEvents).all(),
+        notifications: ctx.handle.db.select().from(schema.notificationEvents).all(),
+        contributions: ctx.handle.db.select().from(schema.contributionEvents).all(),
+      };
+      const denied: string[] = [];
+      for (const [dependencyId, sourceEndpoint] of [
+        [hiddenEdge.id, "dependsOnTask"], [hiddenOutgoing.id, "task"],
+        [crossScopeEdge.id, "dependsOnTask"], [visibleEdge.id, "task"], [999999, "dependsOnTask"],
+      ] as const) {
+        const response = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+          ...args, dependencyMappings: [{ dependencyId, targetTaskId: second.id, sourceEndpoint }],
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain("Private dependent");
+        denied.push(JSON.stringify(response.content));
+      }
+      expect(denied.every((content) => content === denied[0])).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual(before.items);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toEqual(before.edges);
+      expect(ctx.handle.db.select().from(schema.activityEvents).all()).toEqual(before.activity);
+      expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(before.notifications);
+      expect(ctx.handle.db.select().from(schema.contributionEvents).all()).toEqual(before.contributions);
+
+      const converted = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        ...args, dependencyMappings: [{ dependencyId: visibleEdge.id, targetTaskId: first.id, sourceEndpoint: "dependsOnTask" }],
+      } });
+      expect(converted.isError, JSON.stringify(converted)).not.toBe(true);
+      const preservedId = (converted.structuredContent as { result: { preservedTaskId: number } }).result.preservedTaskId;
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, visibleEdge.id)).get()).toMatchObject({ dependsOnTaskId: first.id });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, hiddenEdge.id)).get()).toMatchObject({ taskId: hidden.id, dependsOnTaskId: preservedId });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, hiddenOutgoing.id)).get()).toMatchObject({ taskId: preservedId, dependsOnTaskId: hiddenPrerequisite.id });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, crossScopeEdge.id)).get()).toMatchObject({ dependsOnTaskId: preservedId });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("matches the existing conversion route for a planned actionable task", async () => {
     const member = await createMember();
     const makeTask = () => insertTestTask(ctx.handle.db, {

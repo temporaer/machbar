@@ -36,6 +36,71 @@ describe("task <-> story role conversion", () => {
     expect(Graph.load(ctx.handle.db, undefined, other.id).tasksById.has(child!.id)).toBe(false);
   });
 
+  it("rejects hidden explicit dependency mappings at the HTTP boundary without revealing their identity", async () => {
+    const viewer = (await post("/api/members", { name: "Viewer" })).json();
+    const other = (await post("/api/members", { name: "Other" })).json();
+    const root = insertTestTask(ctx.handle.db, { title: "Shared root", status: "actionable", taskKind: "action" });
+    const child = insertTestTask(ctx.handle.db, { title: "Step", taskKind: "action", parentTaskId: root.id });
+    const privateChild = insertTestTask(ctx.handle.db, { title: "Private step", taskKind: "action", parentTaskId: root.id, privacyOwnerMemberId: other.id });
+    const hidden = insertTestTask(ctx.handle.db, { title: "Private dependent", taskKind: "action", privacyOwnerMemberId: other.id });
+    const edge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: hidden.id, dependsOnTaskId: root.id }).returning().get();
+    const visible = insertTestTask(ctx.handle.db, { title: "Visible dependent", taskKind: "action" });
+    const visibleEdge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: visible.id, dependsOnTaskId: root.id }).returning().get();
+    const headers = { [ACTIVITY_ACTOR_HEADER]: String(viewer.id) };
+    const payload = (dependencyId: number) => ({
+      status: "backlog", expectedRevision: root.revision,
+      dependencyMappings: [{ dependencyId, targetTaskId: child.id, sourceEndpoint: "dependsOnTask" }],
+    });
+    const before = {
+      items: ctx.handle.db.select().from(schema.workItems).all(),
+      edges: ctx.handle.db.select().from(schema.taskDependencies).all(),
+      activity: ctx.handle.db.select().from(schema.activityEvents).all(),
+      notifications: ctx.handle.db.select().from(schema.notificationEvents).all(),
+    };
+    const denied = await ctx.app.inject({ method: "POST", url: `/api/tasks/${root.id}/convert-to-story`, headers, payload: payload(edge.id) });
+    const absent = await ctx.app.inject({ method: "POST", url: `/api/tasks/${root.id}/convert-to-story`, headers, payload: payload(999999) });
+    expect(denied.statusCode).toBe(409);
+    expect(denied.json()).toEqual(absent.json());
+    expect(JSON.stringify(denied.json())).not.toContain("Private dependent");
+    const unknownViewer = await ctx.app.inject({ method: "POST", url: `/api/tasks/${root.id}/convert-to-story`, payload: payload(edge.id) });
+    expect(unknownViewer.statusCode).toBe(409);
+    expect(unknownViewer.json()).toEqual(denied.json());
+    const targetPayload = (targetTaskId: number) => ({
+      ...payload(visibleEdge.id),
+      dependencyMappings: [{ dependencyId: visibleEdge.id, targetTaskId, sourceEndpoint: "dependsOnTask" }],
+    });
+    const hiddenTarget = await ctx.app.inject({ method: "POST", url: `/api/tasks/${root.id}/convert-to-story`, headers, payload: targetPayload(privateChild.id) });
+    const absentTarget = await ctx.app.inject({ method: "POST", url: `/api/tasks/${root.id}/convert-to-story`, headers, payload: targetPayload(999999) });
+    expect(hiddenTarget.statusCode).toBe(409);
+    expect(hiddenTarget.json()).toEqual(absentTarget.json());
+    const stale = await ctx.app.inject({ method: "POST", url: `/api/tasks/${root.id}/convert-to-story`, headers, payload: { ...payload(edge.id), expectedRevision: root.revision + 1 } });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("stale_write_conflict");
+    expect(JSON.stringify(stale.json())).not.toContain("Private dependent");
+    expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual(before.items);
+    expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toEqual(before.edges);
+    expect(ctx.handle.db.select().from(schema.activityEvents).all()).toEqual(before.activity);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(before.notifications);
+  });
+
+  it("allows an owner to map their visible private dependent through the HTTP route", async () => {
+    const owner = (await post("/api/members", { name: "Owner" })).json();
+    const root = insertTestTask(ctx.handle.db, { title: "Shared root", status: "actionable", taskKind: "action" });
+    const child = insertTestTask(ctx.handle.db, { title: "Step", taskKind: "action", parentTaskId: root.id });
+    const privateDependent = insertTestTask(ctx.handle.db, { title: "Private dependent", taskKind: "action", privacyOwnerMemberId: owner.id });
+    const edge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: privateDependent.id, dependsOnTaskId: root.id }).returning().get();
+    const response = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${root.id}/convert-to-story`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+      payload: {
+        status: "backlog", expectedRevision: root.revision,
+        dependencyMappings: [{ dependencyId: edge.id, targetTaskId: child.id, sourceEndpoint: "dependsOnTask" }],
+      },
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, edge.id)).get()).toMatchObject({ taskId: privateDependent.id, dependsOnTaskId: child.id });
+  });
+
   it("converts a committed actionable tree to an active story without a wrapper task", async () => {
     const member = (
       await post("/api/members", { name: "Mira" })

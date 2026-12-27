@@ -1223,6 +1223,7 @@ export function createMachbarMcpServer({
         const project = convertTaskToStoryInTransaction(txDb, taskId, input, {
           actorMemberId: memberId,
           viewerMemberId: memberId,
+          mappingScope: agentScope,
         });
         const updatedGraph = graphFor(txDb, memberId);
         const preserved = txDb.select({ id: schema.workItems.id }).from(schema.workItems)
