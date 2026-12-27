@@ -3643,14 +3643,14 @@ details[open] > .disclosure-summary::after {
   min-height: 0;
 }
 
-.task-row-reference .task-row-content {
+.task-row-reference > .task-row-content {
   gap: 8px;
   padding: 2px 0;
   border: 0;
   background: transparent;
 }
 
-.task-row-reference .task-row-leading-controls:not(.has-drag-handle) {
+.task-row-reference > .task-row-content > .task-row-leading-controls:not(.has-drag-handle) {
   flex-basis: 0;
   width: 0;
   gap: 0;
@@ -4532,6 +4532,12 @@ details[open] > .disclosure-summary::after {
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+.material-card-notes:has(a) {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
 }
 
 .project-material-section .row-between {

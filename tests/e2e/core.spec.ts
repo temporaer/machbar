@@ -338,6 +338,25 @@ test("material cards keep mixed content and independent actions in both views", 
   });
   expect(materialResponse.status()).toBe(201);
   const material = await materialResponse.json();
+  const nestedAction = await task(page, {
+    title: `Material child action ${randomUUID()}`,
+    projectId: project.id,
+    parentTaskId: material.id,
+  });
+  const standaloneResponse = await page.request.post("/api/tasks", {
+    data: { title: `Standalone material ${randomUUID()}`, kind: "reference" },
+  });
+  expect(standaloneResponse.status()).toBe(201);
+  const standalone = await standaloneResponse.json();
+  const standaloneChild = await task(page, {
+    title: `Standalone child ${randomUUID()}`,
+    parentTaskId: standalone.id,
+  });
+  const standalonePeer = await task(page, { title: `Standalone peer ${randomUUID()}` });
+
+  await page.context().route("https://other.example/**", route =>
+    route.fulfill({ status: 200, contentType: "text/html", body: "Opened" }),
+  );
 
   for (const route of [`/#/projects/${project.id}`, "/#/more/all"]) {
     await page.goto(route);
@@ -358,8 +377,8 @@ test("material cards keep mixed content and independent actions in both views", 
       expect(await page.locator(".task-row-reference-glyph").count()).toBe(0);
       await expect(page.locator(`[data-workitem-id="${adjacentAction.id}"]`))
         .toHaveClass(/task-row-surface-actionable/);
-      await expect(row.locator(".task-row-checkbox")).toHaveCount(0);
-      await expect(row.locator(".task-row-owner-avatar")).toHaveCount(0);
+      await expect(row.locator(":scope > .task-row-content .task-row-checkbox")).toHaveCount(0);
+      await expect(row.locator(":scope > .task-row-content .task-row-owner-avatar")).toHaveCount(0);
       await expect(row.getByRole("button", { name: `Verschieben: ${title}` }))
         .toBeVisible();
     }
@@ -375,6 +394,23 @@ test("material cards keep mixed content and independent actions in both views", 
       .toHaveAttribute("href", `https://${domain}/plan`);
     await expect(card.getByRole("link", { name: "Further reading" }))
       .toHaveAttribute("href", "https://other.example");
+    const additionalLink = card.getByRole("link", { name: "Further reading" });
+    expect(await additionalLink.evaluate(link => {
+      const bounds = link.getBoundingClientRect();
+      const notes = link.closest(".material-card-notes")!.getBoundingClientRect();
+      return bounds.top >= notes.top && bounds.bottom <= notes.bottom;
+    })).toBe(true);
+    const popupPromise = page.waitForEvent("popup");
+    await additionalLink.click();
+    const popup = await popupPromise;
+    await popup.waitForURL("https://other.example/");
+    await popup.close();
+    if (route.includes("/projects/")) {
+      const childContent = page.locator(`[data-workitem-id="${nestedAction.id}"] > .task-row-content`);
+      const peerContent = page.locator(`[data-workitem-id="${adjacentAction.id}"] > .task-row-content`);
+      await expect(childContent).toHaveCSS("border-top-width", await peerContent.evaluate(node => getComputedStyle(node).borderTopWidth));
+      await expect(childContent).toHaveCSS("padding-left", await peerContent.evaluate(node => getComputedStyle(node).paddingLeft));
+    }
     await expect(card.locator(".paperless-attachment-tile")).toHaveCount(2);
     expect(await source.evaluate(node => node.closest("button"))).toBeNull();
     expect(await open.evaluate(node => node.closest("a"))).toBeNull();
@@ -396,9 +432,33 @@ test("material cards keep mixed content and independent actions in both views", 
       await expect(source).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(source).not.toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(additionalLink).toBeFocused();
+      const keyboardPopupPromise = page.waitForEvent("popup");
+      await page.keyboard.press("Enter");
+      const keyboardPopup = await keyboardPopupPromise;
+      await keyboardPopup.waitForURL("https://other.example/");
+      await keyboardPopup.close();
     }
   }
   expect(unsolicitedImageRequests).toEqual([]);
+
+  await page.goto("/#/more/all");
+  await page.getByRole("button", { name: "Filter zurücksetzen" }).click();
+  const childContent = page.locator(`[data-workitem-id="${standaloneChild.id}"] > .task-row-content`);
+  const peerContent = page.locator(`[data-workitem-id="${standalonePeer.id}"] > .task-row-content`);
+  await expect(childContent).toBeVisible();
+  await expect(peerContent).toBeVisible();
+  for (const property of ["border-top-width", "padding-left"] as const) {
+    await expect(childContent).toHaveCSS(property, await peerContent.evaluate(
+      (node, name) => getComputedStyle(node).getPropertyValue(name), property,
+    ));
+  }
+  const childControls = childContent.locator(":scope > .task-row-leading-controls");
+  const peerControls = peerContent.locator(":scope > .task-row-leading-controls");
+  await expect(childControls).toHaveCSS("flex-basis", await peerControls.evaluate(
+    node => getComputedStyle(node).flexBasis,
+  ));
 
   await page.goto(`/#/projects/${project.id}`);
   const projectCard = page.locator(".material-card").filter({ hasText: title });
@@ -446,6 +506,8 @@ test("material cards keep mixed content and independent actions in both views", 
 
   const deletion = await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
   expect(deletion.ok()).toBe(true);
+  await page.request.delete(`/api/tasks/${standalone.id}`);
+  await page.request.delete(`/api/tasks/${standalonePeer.id}`);
 });
 
 async function prerequisiteDestination(page: Page) {
