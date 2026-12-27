@@ -13,7 +13,7 @@ import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { Graph } from "../domain/graph.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
-import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, loadHandoffAcceptanceParticipants } from "../repo/handoffActivity.js";
+import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, isWorkHandoffActivity, loadHandoffAcceptanceParticipants } from "../repo/handoffActivity.js";
 
 interface DigestEvent {
   id: number;
@@ -1167,7 +1167,8 @@ export function getActivityDigest(
       ...makeEntry(`handoff-accepted:${event.metadata.responsibilityHandoffId}`, "personal", 2, "responsibility_handoff_accepted", [event]),
       primary: null,
     }));
-    const visible = allEvents.filter((event) => !isWorkHandoffAcceptance(event)).filter((event) =>
+    const visible = allEvents.filter((event) => !isWorkHandoffAcceptance(event) &&
+      (!isWorkHandoffActivity(event) || authenticatedMemberId === viewerMemberId)).filter((event) =>
       visibleToViewer(event, viewerMemberId, rows),
     );
     const classifiedEntries = groupEvents(visible).flatMap((group) =>

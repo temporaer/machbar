@@ -11,6 +11,71 @@ describe("authenticated responsibility handoff routes", () => {
   let ctx: TestContext;
   afterEach(async () => closeTestContext(ctx));
 
+  it.each(["task", "project"] as const)("requires a session for all work %s handoff transitions", async (type) => {
+    ctx = createTestContext();
+    const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
+    const sender = member("Sender");
+    const recipient = member("Recipient");
+    const other = member("Other");
+    await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${sender}` });
+    const shared = insertTestTask(ctx.handle.db, { title: "Ordinary household activity" });
+    recordActivity(ctx.handle.db, {
+      kind: "task_updated", entityType: "task", entityTitle: shared.title, taskId: shared.id,
+      actorMemberId: sender, metadata: { scope: "household", changedFields: ["notes"] },
+    });
+    const makeItem = () => type === "task"
+      ? insertTestTask(ctx.handle.db, { title: "Work secret", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(ctx.handle.db, { title: "Work secret", scope: "work", status: "active", ownerMemberId: sender });
+    const offer = (item: ReturnType<typeof makeItem>, to = recipient) =>
+      offerResponsibility(ctx.handle.db, type, item.id, to, item.revision, { actorMemberId: sender });
+    const pending = makeItem();
+    offer(pending);
+    const declined = offer(makeItem());
+    resolveResponsibilityHandoff(ctx.handle.db, declined.id, "decline", { actorMemberId: recipient });
+    const withdrawn = offer(makeItem());
+    resolveResponsibilityHandoff(ctx.handle.db, withdrawn.id, "withdraw", { actorMemberId: sender });
+    const replaced = makeItem();
+    offer(replaced);
+    offer(replaced, other);
+    const staleItem = makeItem();
+    const stale = offer(staleItem);
+    ctx.handle.sqlite.prepare("UPDATE work_items SET revision = revision + 1 WHERE id = ?").run(staleItem.id);
+    resolveResponsibilityHandoff(ctx.handle.db, stale.id, "accept", { actorMemberId: recipient });
+
+    const transitions = ctx.handle.db.select().from(schema.activityEvents).all().filter(event =>
+      (event.metadata as { changedFields?: string[] }).changedFields?.some(field => field.startsWith("responsibility_handoff_")));
+    expect(transitions.flatMap(event => (event.metadata as { changedFields: string[] }).changedFields)).toEqual(
+      expect.arrayContaining(["responsibility_handoff_offered", "responsibility_handoff_declined", "responsibility_handoff_withdrawn", "responsibility_handoff_superseded", "responsibility_handoff_stale"]),
+    );
+    for (const options of [
+      { url: "/api/activity" },
+      { url: `/api/activity?memberId=${sender}` },
+      { url: "/api/activity", headers: { [ACTIVITY_ACTOR_HEADER]: String(sender) } },
+      { url: `/api/activity?memberId=${sender}`, headers: { cookie: `${SESSION_COOKIE}=forged` } },
+    ]) {
+      const response = await ctx.app.inject({ method: "GET", ...options });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain("Ordinary household activity");
+      expect(response.body).not.toContain("responsibility_handoff_");
+      expect(response.body).not.toContain("Work secret");
+    }
+    const digest = await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${sender}` });
+    expect(digest.statusCode).toBe(200);
+    expect(digest.body).not.toContain("Work secret");
+    expect(digest.body).not.toContain("responsibility_handoff_");
+    expect(JSON.stringify(getActivityPage(ctx.handle.db, { limit: 50 }))).not.toContain("responsibility_handoff_");
+    expect(JSON.stringify(getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: sender }))).not.toContain("responsibility_handoff_");
+    const visible = getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: sender, authenticatedMemberId: sender });
+    expect(visible.items.filter(event => event.metadata.changedFields?.some(field => field.startsWith("responsibility_handoff_")))).toHaveLength(transitions.length);
+    expect(JSON.stringify(getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: sender, authenticatedMemberId: other }))).not.toContain("responsibility_handoff_");
+
+    const { id: _id, ...event } = transitions[0]!;
+    for (let i = 0; i < 51; i++) ctx.handle.db.insert(schema.activityEvents).values(event).run();
+    const page = getActivityPage(ctx.handle.db, { limit: 1, viewerMemberId: sender });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]!.entity.title).toBe("Ordinary household activity");
+  });
+
   it.each(["task", "project"] as const)("hides %s acceptance provenance without a session when OIDC is disabled", async (type) => {
     ctx = createTestContext();
     const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
@@ -109,6 +174,10 @@ describe("authenticated responsibility handoff routes", () => {
     const created = await offer(item.id, item.revision);
     expect(created.statusCode, created.body).toBe(201);
     expect(created.json()).toMatchObject({ requesterMemberId: sender, recipientMemberId: recipient, status: "pending" });
+    const pendingActivity = await ctx.app.inject({ method: "GET", url: "/api/activity", headers: senderHeaders });
+    expect(pendingActivity.body).toContain("responsibility_handoff_offered");
+    const otherActivity = await ctx.app.inject({ method: "GET", url: "/api/activity", headers: otherHeaders });
+    expect(otherActivity.body).not.toContain("responsibility_handoff_offered");
     const id = created.json().id as number;
     const senderList = await ctx.app.inject({ method: "GET", url: "/api/responsibility-handoffs", headers: senderHeaders });
     const recipientList = await ctx.app.inject({ method: "GET", url: "/api/responsibility-handoffs", headers: recipientHeaders });
@@ -167,6 +236,9 @@ describe("authenticated responsibility handoff routes", () => {
     expect(withdrawnOffer.statusCode, withdrawnOffer.body).toBe(201);
     const withdrawnId = withdrawnOffer.json().id as number;
     expect((await resolve(withdrawnId, "withdraw", senderHeaders)).json().status).toBe("withdrawn");
+    const resolvedActivity = await ctx.app.inject({ method: "GET", url: "/api/activity", headers: senderHeaders });
+    expect(resolvedActivity.body).toContain("responsibility_handoff_declined");
+    expect(resolvedActivity.body).toContain("responsibility_handoff_withdrawn");
     const withdrawnSnapshot = snapshot();
     expect((await resolve(withdrawnId, "decline", recipientHeaders)).statusCode).toBe(409);
     expect(snapshot()).toEqual(withdrawnSnapshot);

@@ -14,6 +14,11 @@ export function isWorkHandoffAcceptance(event: HandoffActivity): boolean {
   return metadata.scope === "work" && metadata.changedFields?.includes("responsibility_handoff_accepted") === true;
 }
 
+export function isWorkHandoffActivity(event: HandoffActivity): boolean {
+  const metadata = (event.metadata ?? {}) as ActivityEventMetadata;
+  return metadata.scope === "work" && metadata.changedFields?.some(field => field.startsWith("responsibility_handoff_")) === true;
+}
+
 export function loadHandoffAcceptanceParticipants(db: Db, events: HandoffActivity[]) {
   const ids = events.filter(isWorkHandoffAcceptance)
     .map(event => (event.metadata as ActivityEventMetadata).responsibilityHandoffId)
