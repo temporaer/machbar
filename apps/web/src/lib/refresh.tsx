@@ -93,6 +93,7 @@ export function RefreshProvider({
       lastPresenceWriteAt.current = null;
       return;
     }
+    const presenceLifetime = new AbortController();
     const recordIfDue = () => {
       if (document.visibilityState !== "visible") return;
       const now = Date.now();
@@ -101,7 +102,7 @@ export function RefreshProvider({
         now - lastPresenceWriteAt.current < FOREGROUND_PRESENCE_INTERVAL_MS
       ) return;
       lastPresenceWriteAt.current = now;
-      void api.recordForegroundPresence().catch(() => undefined);
+      void api.recordForegroundPresence(presenceLifetime.signal).catch(() => undefined);
     };
     recordIfDue();
     const onForeground = () => recordIfDue();
@@ -109,6 +110,7 @@ export function RefreshProvider({
     document.addEventListener("visibilitychange", onForeground);
     const interval = window.setInterval(recordIfDue, FOREGROUND_PRESENCE_INTERVAL_MS);
     return () => {
+      presenceLifetime.abort();
       window.removeEventListener("focus", onForeground);
       document.removeEventListener("visibilitychange", onForeground);
       window.clearInterval(interval);

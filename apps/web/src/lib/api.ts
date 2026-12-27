@@ -637,11 +637,12 @@ export function paperlessDocumentDownloadUrl(id: number): string {
 }
 
 export const api = {
-  recordForegroundPresence: async () => {
+  recordForegroundPresence: async (signal: AbortSignal) => {
     const response = await fetch(apiUrl("/presence/foreground"), {
       method: "POST",
+      signal,
     });
-    if (response.status === 401 && typeof window !== "undefined") {
+    if (response.status === 401 && !signal.aborted && typeof window !== "undefined") {
       window.dispatchEvent(new Event("machbar:authentication-required"));
     }
     if (!response.ok) throw new Error("Foreground presence update failed.");

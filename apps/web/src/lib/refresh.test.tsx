@@ -11,7 +11,7 @@ import {
   useVisibleRefreshInterval,
 } from "./refresh";
 
-const recordPresenceMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const recordPresenceMock = vi.hoisted(() => vi.fn<(signal: AbortSignal) => Promise<void>>().mockResolvedValue(undefined));
 
 vi.mock("./api", () => ({
   changeStreamUrl: () => "/api/changes?clientId=tab-a",
@@ -219,6 +219,23 @@ describe("RefreshProvider synchronization", () => {
     rendered.unmount();
     act(() => vi.advanceTimersByTime(FOREGROUND_PRESENCE_INTERVAL_MS));
     expect(recordPresenceMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("retires every in-flight presence request when the identity scope is replaced", () => {
+    const rendered = render(<RefreshProvider key="first" trackForeground><Version /></RefreshProvider>);
+    const firstSignal = recordPresenceMock.mock.calls[0]?.[0] as AbortSignal;
+    act(() => vi.advanceTimersByTime(FOREGROUND_PRESENCE_INTERVAL_MS));
+    const secondSignal = recordPresenceMock.mock.calls[1]?.[0] as AbortSignal;
+    expect(firstSignal.aborted).toBe(false);
+    expect(secondSignal.aborted).toBe(false);
+
+    rendered.rerender(<RefreshProvider key="replacement" trackForeground><Version /></RefreshProvider>);
+    expect(firstSignal.aborted).toBe(true);
+    expect(secondSignal.aborted).toBe(true);
+    const replacementSignal = recordPresenceMock.mock.calls[2]?.[0] as AbortSignal;
+    expect(replacementSignal.aborted).toBe(false);
+    rendered.rerender(<RefreshProvider key="replacement"><Version /></RefreshProvider>);
+    expect(replacementSignal.aborted).toBe(true);
   });
   it("bounds sustained mixed external events and delivers the final trailing refresh", () => {
     const rendered = render(<RefreshProvider remoteSyncEnabled><Version /></RefreshProvider>);

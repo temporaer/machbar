@@ -9,7 +9,12 @@ import * as schema from "../db/schema.js";
 import type { VapidConfig } from "../env.js";
 import { hasOpenDescendants, pendingResponsibilityHandoffBatchEntries } from "./outbox.js";
 import { notificationCatalog } from "./locales.js";
-import { countsFor, criticalAttentionBatchEntries, type AttentionEntry } from "./criticalAttention.js";
+import {
+  countsFor,
+  criticalAttentionBatchEntries,
+  liveAttentionMap,
+  type AttentionEntry,
+} from "./criticalAttention.js";
 
 export interface PushSendOptions {
   /** Web Push TTL in seconds — how long the push service should retain an
@@ -181,6 +186,10 @@ async function dispatchAttentionGroup(
   logger: PushLogger,
   now: Date,
 ): Promise<void> {
+  // Coalescing is recipient-wide: two compatible pending rows must form one
+  // push and preserve their per-device receipts, even if one row is beyond
+  // the outer dispatch limit. Bounding this query per row would break the
+  // no-duplicate coalescing contract.
   const events = db.select().from(schema.notificationEvents).where(and(
     eq(schema.notificationEvents.recipientMemberId, recipientMemberId),
     isNull(schema.notificationEvents.processedAt),
@@ -188,11 +197,21 @@ async function dispatchAttentionGroup(
   )).orderBy(asc(schema.notificationEvents.id)).all();
   const subscriptions = db.select().from(schema.pushSubscriptions)
     .where(eq(schema.pushSubscriptions.memberId, recipientMemberId)).all();
-  const entriesFor = (event: typeof events[number]): AttentionEntry[] =>
-    event.kind === "critical_attention_batch"
-      ? criticalAttentionBatchEntries(db, event, now)
-      : pendingResponsibilityHandoffBatchEntries(db, recipientMemberId, event.sourceKey)
-        .map((handoff) => ({ key: `incoming:${handoff.id}`, category: "incoming", workItemId: handoff.workItemId }));
+  const hasCriticalEvents = events.some((event) => event.kind === "critical_attention_batch");
+  let liveEntries = hasCriticalEvents
+    ? liveAttentionMap(db, recipientMemberId, now)
+    : null;
+  let handoffEntries = new Map<string, AttentionEntry[]>();
+  const entriesFor = (event: typeof events[number], currentLiveEntries: Map<string, AttentionEntry> | null): AttentionEntry[] => {
+    if (event.kind === "critical_attention_batch") {
+      return criticalAttentionBatchEntries(db, event, now, currentLiveEntries ?? liveAttentionMap(db, recipientMemberId, now));
+    }
+    if (!handoffEntries.has(event.sourceKey)) {
+      handoffEntries.set(event.sourceKey, pendingResponsibilityHandoffBatchEntries(db, recipientMemberId, event.sourceKey)
+        .map((handoff) => ({ key: `incoming:${handoff.id}`, category: "incoming", workItemId: handoff.workItemId })));
+    }
+    return handoffEntries.get(event.sourceKey)!;
+  };
 
   for (const subscription of subscriptions) {
     const current = db.select().from(schema.pushSubscriptions).where(and(
@@ -204,7 +223,7 @@ async function dispatchAttentionGroup(
       .from(schema.notificationDeliveries)
       .where(eq(schema.notificationDeliveries.pushSubscriptionId, current.id)).all().map((row) => row.eventId));
     const participants = events.filter((event) => !delivered.has(event.id))
-      .map((event) => ({ event, entries: entriesFor(event) }))
+      .map((event) => ({ event, entries: entriesFor(event, liveEntries) }))
       .filter((item) => item.entries.length > 0);
     if (!participants.length) continue;
     const entries = participants.flatMap((item) => item.entries);
@@ -236,9 +255,14 @@ async function dispatchAttentionGroup(
         logger.error("Web Push delivery failed.", { notificationEventId: first.id, subscriptionId: current.id, error });
       }
     }
+    if (hasCriticalEvents) {
+      liveEntries = liveAttentionMap(db, recipientMemberId, now);
+    }
+    handoffEntries.clear();
   }
+  handoffEntries.clear();
   for (const event of events) {
-    const live = entriesFor(event);
+    const live = entriesFor(event, liveEntries);
     const remaining = db.select({ id: schema.pushSubscriptions.id }).from(schema.pushSubscriptions)
       .where(eq(schema.pushSubscriptions.memberId, recipientMemberId)).all();
     const delivered = new Set(db.select({ id: schema.notificationDeliveries.pushSubscriptionId })

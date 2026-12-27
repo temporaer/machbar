@@ -146,6 +146,10 @@ function liveAttentionEntries(db: Db, memberId: number, now: Date): AttentionEnt
   return [...entries.values()];
 }
 
+export function liveAttentionMap(db: Db, memberId: number, now: Date): Map<string, AttentionEntry> {
+  return new Map(liveAttentionEntries(db, memberId, now).map((entry) => [entry.key, entry]));
+}
+
 export function countsFor(entries: readonly AttentionEntry[]): CriticalAttentionCounts {
   const distinct = new Map(entries.map((entry) => [entry.key, entry]));
   const priority: Record<AttentionCategory, number> = {
@@ -249,6 +253,7 @@ export function criticalAttentionBatchEntries(
   db: Db,
   event: typeof schema.notificationEvents.$inferSelect,
   now = new Date(),
+  liveEntries: ReadonlyMap<string, AttentionEntry> = liveAttentionMap(db, event.recipientMemberId, now),
 ): AttentionEntry[] {
   const covered = db.select({
     coverageKey: schema.criticalAttentionCoverage.coverageKey,
@@ -257,10 +262,8 @@ export function criticalAttentionBatchEntries(
     eq(schema.criticalAttentionCoverage.notificationEventId, event.id),
   )).all();
   if (!covered.length) return [];
-  const live = new Map(liveAttentionEntries(db, event.recipientMemberId, now)
-    .map((entry) => [entry.key, entry]));
   const stillEligible = covered
-    .map((row) => live.get(row.coverageKey))
+    .map((row) => liveEntries.get(row.coverageKey))
     .filter((entry): entry is AttentionEntry => entry !== undefined);
   return stillEligible;
 }
