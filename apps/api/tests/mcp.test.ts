@@ -2561,6 +2561,48 @@ describe("MCP integration", () => {
     await server.close();
   });
 
+  it("exposes a revisit-only project's compact date alias separately from child work dates", async () => {
+    const member = await createMember();
+    const project = insertTestProject(ctx.handle.db, {
+      title: "School planning",
+      scope: "household",
+      revisitAt: "2026-10-10T23:30:00.000Z",
+    });
+    const child = insertTestTask(ctx.handle.db, {
+      title: "Prepare school form",
+      projectId: project.id,
+      scheduledDate: "2026-10-14",
+    });
+    const { client, server } = await connectMcp(member.id);
+    const before = ctx.handle.sqlite.serialize();
+    try {
+      const projects = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "School planning" },
+      });
+      expect(projects.structuredContent).toMatchObject({
+        result: { items: [expect.objectContaining({
+          id: project.id,
+          revisitAt: "2026-10-10T23:30:00.000Z",
+          scheduledDate: "2026-10-10",
+        })] },
+      });
+      expect(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin" }).format(new Date("2026-10-10T23:30:00.000Z")))
+        .toBe("2026-10-11");
+      const tasks = await client.callTool({
+        name: "machbar_search",
+        arguments: { projectId: project.id },
+      });
+      expect(tasks.structuredContent).toMatchObject({
+        result: { items: [expect.objectContaining({ id: child.id, scheduledDate: "2026-10-14" })] },
+      });
+      expect(ctx.handle.sqlite.serialize()).toEqual(before);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("keeps a future plan out of MCP Today despite a reached revisit", async () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, {
@@ -3287,6 +3329,45 @@ describe("MCP integration", () => {
       expect(hierarchy).not.toHaveBeenCalled();
     } finally {
       hierarchy.mockRestore();
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("finds a completed school project despite a truncated default search", async () => {
+    const member = await createMember();
+    insertTestProject(ctx.handle.db, { title: "School form open one" });
+    insertTestProject(ctx.handle.db, { title: "School form open two" });
+    const completed = insertTestProject(ctx.handle.db, {
+      title: "School form already submitted",
+      status: "completed",
+    });
+    const archived = insertTestProject(ctx.handle.db, {
+      title: "School form old year",
+      status: "archived",
+    });
+    const { client, server } = await connectMcp(member.id);
+    const before = ctx.handle.sqlite.serialize();
+    try {
+      const partial = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "School form", limit: 1 },
+      });
+      expect(partial.structuredContent).toMatchObject({
+        result: { returned: 1, truncated: true, nextCursor: expect.any(Number) },
+      });
+      expect(JSON.stringify(partial.structuredContent)).not.toContain(completed.title);
+      for (const [status, id] of [["completed", completed.id], ["archived", archived.id]] as const) {
+        const found = await client.callTool({
+          name: "machbar_search_projects",
+          arguments: { query: "School form", status },
+        });
+        expect(found.structuredContent).toMatchObject({
+          result: { items: [expect.objectContaining({ id, status })], truncated: false },
+        });
+      }
+      expect(ctx.handle.sqlite.serialize()).toEqual(before);
+    } finally {
       await client.close();
       await server.close();
     }
