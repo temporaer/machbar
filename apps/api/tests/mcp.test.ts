@@ -231,7 +231,7 @@ describe("MCP integration", () => {
     const { client, server } = await connectMcp(member.id);
     try {
       const tools = await client.listTools();
-      expect(tools.tools).toHaveLength(40);
+      expect(tools.tools).toHaveLength(42);
       expect(tools.tools.map(({ name }) => name)).toContain(
         "machbar_project_lifecycle_command",
       );
@@ -2367,5 +2367,285 @@ describe("MCP integration", () => {
 
     await client.close();
     await server.close();
+  });
+
+  it("searches visible projects with stable pagination and explicit terminal filters", async () => {
+    const member = await createMember();
+    const otherMember = await createMember("Other");
+    const expectedProjects = Array.from({ length: 52 }, (_, index) =>
+      insertTestProject(ctx.handle.db, {
+        title: `Discovery needle ${index}`,
+        status: index % 2 === 0 ? "active" : "backlog",
+        scope: "household",
+      }),
+    );
+    const parentOne = insertTestProject(ctx.handle.db, {
+      title: "First parent",
+      scope: "household",
+    });
+    const parentTwo = insertTestProject(ctx.handle.db, {
+      title: "Second parent",
+      scope: "household",
+    });
+    const duplicateOne = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle duplicate",
+      scope: "household",
+      parentId: parentOne.id,
+    });
+    const duplicateTwo = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle duplicate",
+      scope: "household",
+      parentId: parentTwo.id,
+    });
+    const notesMatch = insertTestProject(ctx.handle.db, {
+      title: "Notes-only project",
+      notes: "Discovery needle in relevant notes",
+      scope: "household",
+    });
+    const workParent = insertTestProject(ctx.handle.db, {
+      title: "Work-only parent title",
+      scope: "work",
+      ownerMemberId: member.id,
+    });
+    const householdChild = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle household child",
+      scope: "household",
+      parentId: workParent.id,
+    });
+    const completed = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle completed",
+      status: "completed",
+      scope: "household",
+    });
+    const archived = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle archived",
+      status: "archived",
+      scope: "household",
+    });
+    const privateProject = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle private",
+      scope: "household",
+      privacyOwnerMemberId: otherMember.id,
+    });
+    const otherMemberWork = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle other member work",
+      scope: "work",
+      ownerMemberId: otherMember.id,
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const firstPage = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", limit: 50 },
+      });
+      const firstResult = (firstPage.structuredContent as {
+        result: {
+          items: Array<{ id: number; revision: number; title: string; notes?: string }>;
+          returned: number;
+          truncated: boolean;
+          nextCursor: number | null;
+        };
+      }).result;
+      expect(firstResult).toMatchObject({
+        returned: 50,
+        truncated: true,
+        nextCursor: expect.any(Number),
+      });
+      expect(firstResult.items).not.toContainEqual(
+        expect.objectContaining({ id: privateProject.id }),
+      );
+      expect(firstResult.items).not.toContainEqual(
+        expect.objectContaining({ id: otherMemberWork.id }),
+      );
+      expect(firstResult.items[0]).toMatchObject({
+        id: expectedProjects[0]!.id,
+        revision: 1,
+      });
+      expect(firstResult.items[0]).not.toHaveProperty("notes");
+
+      const secondPage = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: {
+          query: "Discovery needle",
+          limit: 50,
+          cursor: firstResult.nextCursor,
+        },
+      });
+      const secondResult = (secondPage.structuredContent as {
+        result: {
+          items: Array<{
+            id: number;
+            title: string;
+            parent: { id: number; title: string; role: string } | null;
+          }>;
+          returned: number;
+          truncated: boolean;
+          nextCursor: number | null;
+        };
+      }).result;
+      expect(secondResult).toMatchObject({
+        returned: 6,
+        truncated: false,
+        nextCursor: null,
+      });
+      const traversedIds = [
+        ...firstResult.items.map(({ id }) => id),
+        ...secondResult.items.map(({ id }) => id),
+      ];
+      expect(traversedIds).toEqual(
+        [
+          ...expectedProjects.map(({ id }) => id),
+          duplicateOne.id,
+          duplicateTwo.id,
+          notesMatch.id,
+          householdChild.id,
+        ].sort((a, b) => a - b),
+      );
+      expect(secondResult.items.filter(
+        ({ title }) => title === "Discovery needle duplicate",
+      )).toHaveLength(2);
+      expect(secondResult.items.find(({ id }) => id === duplicateOne.id)?.parent)
+        .toEqual({ id: parentOne.id, title: parentOne.title, role: "story" });
+      expect(secondResult.items.find(({ id }) => id === duplicateTwo.id)?.parent)
+        .toEqual({ id: parentTwo.id, title: parentTwo.title, role: "story" });
+      expect(secondResult.items.find(({ id }) => id === householdChild.id)?.parent)
+        .toBeNull();
+      expect(secondResult.items).toContainEqual(
+        expect.objectContaining({ id: notesMatch.id }),
+      );
+
+      const defaultStatuses = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", limit: 50 },
+      });
+      const defaultItems = (
+        defaultStatuses.structuredContent as {
+          result: { items: Array<{ id: number }> };
+        }
+      ).result.items;
+      expect(defaultItems).not.toContainEqual(
+        expect.objectContaining({ id: completed.id }),
+      );
+      expect(defaultItems).not.toContainEqual(
+        expect.objectContaining({ id: archived.id }),
+      );
+      const empty = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "no visible matching project" },
+      });
+      expect((empty.structuredContent as {
+        result: {
+          items: unknown[];
+          returned: number;
+          truncated: boolean;
+          nextCursor: number | null;
+        };
+      }).result).toEqual({
+        items: [],
+        returned: 0,
+        truncated: false,
+        nextCursor: null,
+      });
+      for (const [status, id] of [
+        ["completed", completed.id],
+        ["archived", archived.id],
+      ] as const) {
+        const terminal = await client.callTool({
+          name: "machbar_search_projects",
+          arguments: { query: "Discovery needle", status },
+        });
+        expect(
+          (terminal.structuredContent as {
+            result: { items: Array<{ id: number }> };
+          }).result.items,
+        ).toEqual([expect.objectContaining({ id })]);
+      }
+      const active = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", status: "active", limit: 50 },
+      });
+      expect(
+        (active.structuredContent as {
+          result: { items: Array<{ id: number }> };
+        }).result.items.every(({ id }) =>
+          expectedProjects.some((project) => project.id === id && project.status === "active"),
+        ),
+      ).toBe(true);
+      const backlog = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", status: "backlog", limit: 50 },
+      });
+      expect(
+        (backlog.structuredContent as {
+          result: { items: Array<{ id: number }> };
+        }).result.items.map(({ id }) => id),
+      ).toEqual(
+        [
+          ...expectedProjects
+            .filter((project) => project.status === "backlog")
+            .map(({ id }) => id),
+          duplicateOne.id,
+          duplicateTwo.id,
+          notesMatch.id,
+          householdChild.id,
+        ].sort((a, b) => a - b),
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("exposes configured household AI context only to household readers", async () => {
+    const member = await createMember();
+    const household = await connectMcp(member.id, "household");
+    try {
+      const initial = await household.client.callTool({
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      });
+      expect(initial.structuredContent).toEqual({
+        result: {
+          householdDescription: null,
+          longTermDirection: null,
+          suggestionGuidance: null,
+        },
+      });
+
+      ctx.handle.db.insert(schema.householdAiContext).values({
+        id: 1,
+        householdDescription: "Household context",
+        longTermDirection: "Long-term direction",
+        suggestionGuidance: "Suggestion preferences",
+      }).run();
+      const configured = await household.client.callTool({
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      });
+      expect(configured.structuredContent).toEqual({
+        result: {
+          householdDescription: "Household context",
+          longTermDirection: "Long-term direction",
+          suggestionGuidance: "Suggestion preferences",
+        },
+      });
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+
+    const work = await connectMcp(member.id, "work");
+    try {
+      expect(
+        (await work.client.listTools()).tools.map(({ name }) => name),
+      ).not.toContain("machbar_get_household_ai_context");
+      expect((await work.client.callTool({
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      })).isError).toBe(true);
+    } finally {
+      await work.client.close();
+      await work.server.close();
+    }
   });
 });
