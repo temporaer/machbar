@@ -3,11 +3,67 @@ import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
 import * as schema from "../src/db/schema.js";
+import { offerResponsibility, resolveResponsibilityHandoff } from "../src/domain/responsibilityHandoffs.js";
+import { getActivityPage, recordActivity } from "../src/repo/activityRepo.js";
 import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
 describe("authenticated responsibility handoff routes", () => {
   let ctx: TestContext;
   afterEach(async () => closeTestContext(ctx));
+
+  it.each(["task", "project"] as const)("hides %s acceptance provenance without a session when OIDC is disabled", async (type) => {
+    ctx = createTestContext();
+    const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#123456" }).returning().get().id;
+    const sender = member("Sender");
+    const recipient = member("Recipient");
+    const item = type === "task"
+      ? insertTestTask(ctx.handle.db, { title: "Work secret", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(ctx.handle.db, { title: "Work secret", scope: "work", status: "active", ownerMemberId: sender });
+    for (const id of [sender, recipient]) {
+      expect((await ctx.app.inject({ method: "GET", url: `/api/activity/digest?memberId=${id}` })).statusCode).toBe(200);
+    }
+    const shared = insertTestTask(ctx.handle.db, { title: "Ordinary household activity" });
+    recordActivity(ctx.handle.db, {
+      kind: "task_updated", entityType: "task", entityTitle: shared.title, taskId: shared.id,
+      actorMemberId: sender, metadata: { scope: "household", changedFields: ["notes"] },
+    });
+    const offer = offerResponsibility(ctx.handle.db, type, item.id, recipient, item.revision, { actorMemberId: sender });
+    resolveResponsibilityHandoff(ctx.handle.db, offer.id, "accept", { actorMemberId: recipient });
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([]);
+    const anonymous = await ctx.app.inject({ method: "GET", url: "/api/activity" });
+    expect(anonymous.statusCode).toBe(200);
+    expect(anonymous.body).toContain("Ordinary household activity");
+    const responses = [];
+    responses.push(anonymous.body);
+    for (const id of [sender, recipient]) {
+      for (const path of ["/api/activity", "/api/activity/digest"]) {
+        for (const options of [
+          { url: `${path}?memberId=${id}` },
+          { url: path, headers: { [ACTIVITY_ACTOR_HEADER]: String(id) } },
+          { url: `${path}?memberId=${id}`, headers: { cookie: `${SESSION_COOKIE}=forged` } },
+        ]) {
+          const response = await ctx.app.inject({ method: "GET", ...options });
+          expect(response.statusCode, response.body).toBe(200);
+          responses.push(response.body);
+        }
+      }
+    }
+    responses.push(JSON.stringify(getActivityPage(ctx.handle.db, { limit: 50 })));
+    for (const body of responses) {
+      expect(body).not.toContain("responsibilityHandoffId");
+      expect(body).not.toContain("responsibility_handoff_accepted");
+      expect(body).not.toContain(`handoff-accepted:${offer.id}`);
+    }
+    const acceptance = ctx.handle.db.select().from(schema.activityEvents).all().find(event =>
+      (event.metadata as { responsibilityHandoffId?: number }).responsibilityHandoffId === offer.id)!;
+    for (let i = 0; i < 51; i++) {
+      const { id: _id, ...event } = acceptance;
+      ctx.handle.db.insert(schema.activityEvents).values(event).run();
+    }
+    const page = getActivityPage(ctx.handle.db, { limit: 1 });
+    expect(page.items).toHaveLength(1);
+    expect(JSON.stringify(page)).not.toContain("responsibilityHandoffId");
+  });
 
   it.each(["task", "project"] as const)("uses the session for %s handoff reads and decisions", async (type) => {
     ctx = createTestContext({ oidc: { issuerUrl: "https://id.example", clientId: "test", clientSecret: "test", publicUrl: "https://app.example", sessionTtlDays: 30 } });
@@ -196,6 +252,8 @@ describe("authenticated responsibility handoff routes", () => {
       expect(spoofed.body).not.toContain("secret");
       const anonymous = await ctx.app.inject({ method: "GET", url: `${path}?memberId=${sender}` });
       expect(anonymous.statusCode).toBe(401);
+      const forged = await ctx.app.inject({ method: "GET", url: `${path}?memberId=${sender}`, headers: { cookie: `${SESSION_COOKIE}=forged` } });
+      expect(forged.statusCode).toBe(401);
     }
     expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([]);
     const oldOwnerRead = await ctx.app.inject({ method: "GET", url: `/api/${type === "task" ? "tasks" : "projects"}/${item.id}`, headers: participants[0] });

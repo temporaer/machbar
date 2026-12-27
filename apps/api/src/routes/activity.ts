@@ -24,6 +24,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db) {
         query.memberId ??
         request.activityActor?.id ??
         null,
+      authenticatedMemberId: request.authMember?.id ?? null,
     });
   });
 
@@ -52,7 +53,7 @@ export function registerActivityRoutes(app: FastifyInstance, db: Db) {
       );
     }
     getMemberOrThrow(db, memberId);
-    return getActivityDigest(db, memberId, query.timezone);
+    return getActivityDigest(db, memberId, query.timezone, request.authMember?.id ?? null);
   });
 
   app.post("/api/activity/digest/ack", async (request) => {

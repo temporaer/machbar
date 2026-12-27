@@ -1122,6 +1122,7 @@ export function getActivityDigest(
   db: Db,
   viewerMemberId: number,
   timezone = "UTC",
+  authenticatedMemberId: number | null = null,
 ): ActivityDigest {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
@@ -1160,7 +1161,8 @@ export function getActivityDigest(
     const allEvents = loadEvents(txDb, acknowledgedThroughEventId, maximum);
     const handoffs = loadHandoffAcceptanceParticipants(txDb, allEvents);
     const accepted = allEvents.filter((event) =>
-      isWorkHandoffAcceptance(event) && canSeeHandoffAcceptance(event, viewerMemberId, handoffs),
+      isWorkHandoffAcceptance(event) && authenticatedMemberId === viewerMemberId &&
+      canSeeHandoffAcceptance(event, authenticatedMemberId, handoffs),
     ).map((event) => ({
       ...makeEntry(`handoff-accepted:${event.metadata.responsibilityHandoffId}`, "personal", 2, "responsibility_handoff_accepted", [event]),
       primary: null,

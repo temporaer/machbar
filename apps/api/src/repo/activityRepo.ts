@@ -21,6 +21,7 @@ export interface ActivityFilters {
   cursor?: string;
   limit: number;
   viewerMemberId?: number | null;
+  authenticatedMemberId?: number | null;
   actorId?: number;
   taskId?: number;
   projectId?: number;
@@ -285,10 +286,7 @@ export function getActivityPage(
 ): ActivityPage {
   let cursor = filters.cursor === undefined ? undefined : decodeCursor(filters.cursor);
   const visibleRows: ActivityQueryRow[] = [];
-  const batchSize =
-    filters.viewerMemberId === undefined
-      ? filters.limit + 1
-      : Math.max(filters.limit * 4, 50);
+  const batchSize = Math.max(filters.limit * 4, 50);
   let fetchedRows: ActivityQueryRow[] = [];
   do {
     const conditions: SQL[] = [];
@@ -347,20 +345,17 @@ export function getActivityPage(
     const currentRows = loadVisibilityRows(db, fetchedRows);
     const handoffs = loadHandoffAcceptanceParticipants(db, fetchedRows);
     visibleRows.push(
-      ...(filters.viewerMemberId === undefined
-        ? fetchedRows
-        : fetchedRows.filter((row) =>
-            isWorkHandoffAcceptance(row)
-              ? canSeeHandoffAcceptance(row, filters.viewerMemberId ?? null, handoffs)
-              : visibleToViewer(row, filters.viewerMemberId ?? null, currentRows),
-          )),
+      ...fetchedRows.filter((row) =>
+        isWorkHandoffAcceptance(row)
+          ? canSeeHandoffAcceptance(row, filters.authenticatedMemberId ?? null, handoffs)
+          : filters.viewerMemberId === undefined || visibleToViewer(row, filters.viewerMemberId ?? null, currentRows),
+      ),
     );
     const lastFetched = fetchedRows.at(-1);
     cursor = lastFetched
       ? { createdAt: lastFetched.createdAt, id: lastFetched.id }
       : undefined;
   } while (
-    filters.viewerMemberId !== undefined &&
     visibleRows.length <= filters.limit &&
     fetchedRows.length === batchSize
   );
