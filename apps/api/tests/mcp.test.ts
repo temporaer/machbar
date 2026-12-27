@@ -227,6 +227,135 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it("replaces and clears notes without losing other content or accepting stale revisions", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Material", taskKind: "reference", notes: "Original" });
+    const project = insertTestProject(ctx.handle.db, { title: "Project", notes: "Original" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        const args = { [idField]: item.id, expectedRevision: item.revision };
+        const updated = await client.callTool({ name, arguments: { ...args, notes: "## Grüße 🏡\n- [x] Fertig" } });
+        expect(updated.isError).not.toBe(true);
+        const current = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!;
+        expect(current.notes).toBe("## Grüße 🏡\n- [x] Fertig");
+        expect(current.title).toBe(item.title);
+        const noOp = await client.callTool({ name, arguments: { ...args, expectedRevision: current.revision } });
+        expect(noOp.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.revision).toBe(current.revision);
+        const stale = await client.callTool({ name, arguments: { ...args, notes: "" } });
+        expect(stale.isError).toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.notes).toBe(current.notes);
+        const cleared = await client.callTool({ name, arguments: { ...args, expectedRevision: current.revision, notes: "" } });
+        expect(cleared.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.notes).toBe("");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("edits dependencies and project criteria through revision-bound targeted commands", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Action", status: "actionable" });
+    const dependency = insertTestTask(ctx.handle.db, { title: "Before", status: "actionable" });
+    const project = insertTestProject(ctx.handle.db, { title: "Outcome" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const add = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: task.revision, operation: "add",
+      } });
+      expect(add.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const stale = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: task.revision, operation: "remove",
+      } });
+      expect(stale.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const readTask = await client.callTool({ name: "machbar_get_task", arguments: { taskId: task.id } });
+      expect(readTask.structuredContent).toEqual({ result: expect.objectContaining({ blocked: true }) });
+      const cycle = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: dependency.id, dependsOnTaskId: task.id, expectedRevision: dependency.revision, operation: "add",
+      } });
+      expect(cycle.isError).toBe(true);
+      const taskNow = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()!;
+      const removed = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: taskNow.revision, operation: "remove",
+      } });
+      expect(removed.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(0);
+      const criterion = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Outcome",
+      } });
+      expect(criterion.isError).not.toBe(true);
+      const rows = ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all();
+      expect(rows).toHaveLength(1);
+      const projectNow = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const checked = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: projectNow.revision, operation: "check", criterionId: rows[0]!.id, checked: true,
+      } });
+      expect(checked.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]!.checked).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!.status).toBe("backlog");
+      const afterCheck = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const staleEdit = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: projectNow.revision, operation: "edit", criterionId: rows[0]!.id, text: "Stale",
+      } });
+      expect(staleEdit.isError).toBe(true);
+      const unknown = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: afterCheck.revision, operation: "remove", criterionId: rows[0]!.id + 1000,
+      } });
+      expect(unknown.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]!.text).toBe("Outcome");
+      const edited = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: afterCheck.revision, operation: "edit", criterionId: rows[0]!.id, text: "Updated",
+      } });
+      expect(edited.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]).toMatchObject({ text: "Updated", checked: true });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("restricts new writes by visibility, credential scope and operation permission", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const task = insertTestTask(ctx.handle.db, { title: "Visible", status: "actionable" });
+    const hidden = insertTestTask(ctx.handle.db, { title: "Private", status: "actionable", privacyOwnerMemberId: other.id });
+    const work = insertTestTask(ctx.handle.db, { title: "Work", status: "actionable", scope: "work", ownerMemberId: member.id, ownerInheritanceMode: "explicit" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const target of [hidden.id, work.id, 999999, task.id]) {
+        const denied = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+          taskId: task.id, dependsOnTaskId: target, expectedRevision: task.revision, operation: "add",
+        } });
+        expect(denied.isError).toBe(true);
+      }
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(0);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    const readOnly = await connectMcp(member.id, "household", { canRead: true, canWrite: false });
+    try {
+      const names = (await readOnly.client.listTools()).tools.map((tool) => tool.name);
+      expect(names).not.toContain("machbar_manage_dependency");
+      expect(names).not.toContain("machbar_manage_project_criterion");
+      const denied = await readOnly.client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: work.id, expectedRevision: task.revision, operation: "add",
+      } });
+      expect(denied.isError).toBe(true);
+    } finally {
+      await readOnly.client.close();
+      await readOnly.server.close();
+    }
+  });
+
   it("converts standalone tasks without losing commitments or private visibility", async () => {
     const member = await createMember();
     const other = await createMember("Other");
