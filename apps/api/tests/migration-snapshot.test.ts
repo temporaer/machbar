@@ -35,12 +35,10 @@ it("upgrades the released schema without backfilling foreground presence or losi
     cpSync(resolve("drizzle"), output, { recursive: true });
     const journalPath = join(output, "meta/_journal.json");
     const journal = JSON.parse(readFileSync(journalPath, "utf8"));
-    journal.entries.splice(-2);
+    journal.entries.splice(-1);
     writeFileSync(journalPath, JSON.stringify(journal, null, 2));
-    unlinkSync(join(output, "0038_member_foreground_presence.sql"));
-    unlinkSync(join(output, "0039_critical_attention_coverage.sql"));
+    unlinkSync(join(output, "0038_critical_attention.sql"));
     unlinkSync(join(output, "meta/0038_snapshot.json"));
-    unlinkSync(join(output, "meta/0039_snapshot.json"));
 
     oldDb.sqlite.pragma("foreign_keys = OFF");
     try {
@@ -53,6 +51,7 @@ it("upgrades the released schema without backfilling foreground presence or losi
     const session = createSession(oldDb.db, member.id, 30, new Date("2026-04-01T12:00:00.000Z"));
 
     runMigrations(oldDb.db);
+    runMigrations(oldDb.db);
     runMigrations(freshDb.db);
 
     expect(oldDb.db.select().from(schema.members).all()).toHaveLength(1);
@@ -64,6 +63,8 @@ it("upgrades the released schema without backfilling foreground presence or losi
     const upgradeSchema = oldDb.sqlite.prepare(schemaSql).all();
     const freshSchema = freshDb.sqlite.prepare(schemaSql).all();
     expect(upgradeSchema).toEqual(freshSchema);
+    expect(oldDb.sqlite.pragma("foreign_key_check")).toEqual([]);
+    expect(freshDb.sqlite.pragma("foreign_key_check")).toEqual([]);
   } finally {
     oldDb.close();
     freshDb.close();

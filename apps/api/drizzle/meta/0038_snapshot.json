@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0c050bb9-9f2d-4921-ac1b-40add7429806",
+  "id": "a09a03ac-75fc-42e1-b9be-f2d5a7dcf82f",
   "prevId": "4a6e60e3-9012-4307-bda0-2c08a1dabb5d",
   "tables": {
     "activity_events": {
@@ -691,6 +691,87 @@
             "viewer_key"
           ],
           "name": "creation_receipts_request_key_route_viewer_key_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "critical_attention_coverage": {
+      "name": "critical_attention_coverage",
+      "columns": {
+        "member_id": {
+          "name": "member_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "coverage_key": {
+          "name": "coverage_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "notification_event_id": {
+          "name": "notification_event_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "covered_at": {
+          "name": "covered_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "critical_attention_coverage_event_idx": {
+          "name": "critical_attention_coverage_event_idx",
+          "columns": [
+            "notification_event_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "critical_attention_coverage_member_id_members_id_fk": {
+          "name": "critical_attention_coverage_member_id_members_id_fk",
+          "tableFrom": "critical_attention_coverage",
+          "tableTo": "members",
+          "columnsFrom": [
+            "member_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "critical_attention_coverage_notification_event_id_notification_events_id_fk": {
+          "name": "critical_attention_coverage_notification_event_id_notification_events_id_fk",
+          "tableFrom": "critical_attention_coverage",
+          "tableTo": "notification_events",
+          "columnsFrom": [
+            "notification_event_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "critical_attention_coverage_member_id_coverage_key_pk": {
+          "columns": [
+            "member_id",
+            "coverage_key"
+          ],
+          "name": "critical_attention_coverage_member_id_coverage_key_pk"
         }
       },
       "uniqueConstraints": {},

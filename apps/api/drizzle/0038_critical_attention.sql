@@ -8,4 +8,9 @@ CREATE TABLE `critical_attention_coverage` (
 	FOREIGN KEY (`notification_event_id`) REFERENCES `notification_events`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
-CREATE INDEX `critical_attention_coverage_event_idx` ON `critical_attention_coverage` (`notification_event_id`);
+CREATE INDEX `critical_attention_coverage_event_idx` ON `critical_attention_coverage` (`notification_event_id`);--> statement-breakpoint
+CREATE TABLE `member_foreground_presence` (
+	`member_id` integer PRIMARY KEY NOT NULL,
+	`last_foreground_at` text NOT NULL,
+	FOREIGN KEY (`member_id`) REFERENCES `members`(`id`) ON UPDATE no action ON DELETE cascade
+);

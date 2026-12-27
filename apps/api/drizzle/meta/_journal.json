@@ -271,15 +271,8 @@
     {
       "idx": 38,
       "version": "6",
-      "when": 1798400797835,
-      "tag": "0038_member_foreground_presence",
-      "breakpoints": true
-    },
-    {
-      "idx": 39,
-      "version": "6",
-      "when": 1798401044985,
-      "tag": "0039_critical_attention_coverage",
+      "when": 1798403944582,
+      "tag": "0038_critical_attention",
       "breakpoints": true
     }
   ]
