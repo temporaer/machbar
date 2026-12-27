@@ -5,7 +5,7 @@
  * notifications, and activity history stay attached to the same row.
  */
 import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
-import type { TaskStatus } from "@machbar/shared";
+import type { TaskStatus, WorkItemScope } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
@@ -16,6 +16,7 @@ import {
 } from "../repo/index.js";
 import { getProjectOrThrow } from "./storyCrud.js";
 import { getTaskOrThrow, nextPositionForGroup } from "./taskCrud.js";
+import { Graph } from "./graph.js";
 import { insertTaskRow, storedTaskStatus } from "./taskRowInsert.js";
 import { assertHierarchySnapshot } from "./structuralMoves.js";
 import { getAncestorIds } from "../repo/treeRepo.js";
@@ -68,6 +69,8 @@ export interface ConvertTaskToStoryInput {
   expectedHierarchyRevisions?: Array<{ id: number; revision: number }>;
 }
 
+type TaskToStoryContext = MutationContext & { mappingScope?: WorkItemScope };
+
 type TaskToStoryInvalidReason =
   | "is_reference"
   | "unsupported_status"
@@ -94,7 +97,7 @@ export function convertTaskToStory(
   db: Db,
   taskId: number,
   input: ConvertTaskToStoryInput,
-  context?: MutationContext,
+  context?: TaskToStoryContext,
 ) {
   return db.transaction((tx) =>
     convertTaskToStoryInTransaction(tx as unknown as Db, taskId, input, context),
@@ -107,7 +110,7 @@ export function convertTaskToStoryInTransaction(
   txDb: Db,
   taskId: number,
   input: ConvertTaskToStoryInput,
-  context?: MutationContext,
+  context?: TaskToStoryContext,
 ) {
     const task = getTaskOrThrow(txDb, taskId);
     assertExpectedRevision("task", taskId, task.revision, input.expectedRevision);
@@ -169,6 +172,23 @@ export function convertTaskToStoryInTransaction(
       reject("unsupported_obligation_mapping", "A task cannot carry both an external wait and recurrence.");
     }
     const preservedStepTitle = input.preservedStepTitle?.trim() || task.title;
+    const mappings = input.dependencyMappings ?? [];
+    if (mappings.length > 0) {
+      const graph = Graph.load(txDb, undefined, context?.viewerMemberId ?? undefined);
+      const source = graph.tasksById.get(taskId);
+      for (const mapping of mappings) {
+        const edge = mapping.sourceEndpoint === "task"
+          ? source?.dependencies.find((dependency) => dependency.id === mapping.dependencyId)
+          : source?.incomingDependencies.find((dependency) => dependency.id === mapping.dependencyId);
+        const otherId = mapping.sourceEndpoint === "task" ? edge?.dependsOnTaskId : edge?.taskId;
+        const other = otherId === undefined ? undefined : graph.tasksById.get(otherId);
+        const target = graph.tasksById.get(mapping.targetTaskId);
+        if (!edge || !other || !target || (context?.mappingScope !== undefined &&
+          (other.scope !== context.mappingScope || target.scope !== context.mappingScope))) {
+          reject("invalid_dependency_mapping", "A dependency mapping is unavailable. Reload the task before converting.");
+        }
+      }
+    }
     const mappingByDependency = new Map(
       (input.dependencyMappings ?? []).map((mapping) => [mapping.dependencyId, mapping.targetTaskId]),
     );

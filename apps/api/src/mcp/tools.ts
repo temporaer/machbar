@@ -47,7 +47,8 @@ import {
   updateTask,
 } from "../domain/taskCrud.js";
 import { cancelTask, completeTask } from "../domain/taskWorkflow.js";
-import { makeTaskAction } from "../domain/roleConversion.js";
+import { convertTaskToStoryInTransaction, makeTaskAction } from "../domain/roleConversion.js";
+import { getDescendantIds } from "../repo/treeRepo.js";
 import { buildWaitingEntries } from "../domain/waiting.js";
 import { isIsoCalendarDate } from "../domain/calendarDate.js";
 import { householdToday } from "../domain/householdCalendar.js";
@@ -124,6 +125,7 @@ const toolPolicies = {
   machbar_create_task: "write",
   machbar_create_reference: "write",
   machbar_make_action: "write",
+  machbar_convert_task_to_project: "write",
   machbar_complete_task: "write",
   machbar_cancel_task: "write",
   machbar_update_task: "write",
@@ -1170,6 +1172,65 @@ export function createMachbarMcpServer({
         mutationContext,
       );
       return result(compactTaskMutation(scopedTaskOrThrow(created.id)));
+    },
+  );
+
+  server.registerTool(
+    "machbar_convert_task_to_project",
+    {
+      description:
+        "Explicitly convert a standalone open task to a project, preserving its commitments through the canonical conversion. Read the task and its full outline first. Choose backlog or explicitly confirm the existing driver and progress for activation; activation still requires project readiness. Retry after a conflict only after rereading the task and outline.",
+      inputSchema: {
+        taskId,
+        expectedRevision,
+        status: z.enum(["backlog", "active"]),
+        expectedDescendantRevisions: z.array(z.object({ taskId, revision: expectedRevision }).strict()),
+        preservedStepTitle: z.string().trim().min(1).optional(),
+        dependencyMappings: z.array(z.object({
+          dependencyId: z.number().int().positive(),
+          targetTaskId: taskId,
+          sourceEndpoint: z.enum(["task", "dependsOnTask"]),
+        }).strict()).optional(),
+        driverMemberId: z.number().int().positive().optional(),
+        progressDecision: z.literal("retain_existing").optional(),
+      },
+    },
+    async ({ taskId, driverMemberId, progressDecision, ...input }) => {
+      return db.transaction((tx) => {
+        const txDb = tx as unknown as Db;
+        const graph = graphFor(txDb, memberId);
+        const task = graph.tasksById.get(taskId);
+        if (!task || task.scope !== agentScope) {
+          throw AppError.notFound("task_not_found", "The requested task was not found.", { taskId });
+        }
+        const row = txDb.select({ parentId: schema.workItems.parentId }).from(schema.workItems)
+          .where(eq(schema.workItems.id, taskId)).get();
+        if (!row || row.parentId !== null) {
+          throw AppError.conflict("role_conversion_invalid", "Only standalone tasks can be converted by this tool.");
+        }
+        if (getDescendantIds(txDb, taskId).some((id) => !graph.tasksById.has(id) && !graph.projectsById.has(id))) {
+          throw AppError.conflict("role_conversion_invalid", "The complete task outline must be accessible before conversion.");
+        }
+        if (input.status === "active" && (
+          driverMemberId === undefined ||
+          driverMemberId !== task.effectiveOwnerId ||
+          progressDecision !== "retain_existing"
+        )) {
+          throw AppError.badRequest("role_conversion_invalid", "Confirm the current driver and existing progress before activation.");
+        }
+        const previousChildren = new Set(txDb.select({ id: schema.workItems.id }).from(schema.workItems)
+          .where(eq(schema.workItems.parentId, taskId)).all().map(({ id }) => id));
+        const project = convertTaskToStoryInTransaction(txDb, taskId, input, {
+          actorMemberId: memberId,
+          viewerMemberId: memberId,
+          mappingScope: agentScope,
+        });
+        const updatedGraph = graphFor(txDb, memberId);
+        const preserved = txDb.select({ id: schema.workItems.id }).from(schema.workItems)
+          .where(eq(schema.workItems.parentId, taskId)).all()
+          .find(({ id }) => !previousChildren.has(id) && updatedGraph.tasksById.has(id));
+        return result({ projectId: project.id, revision: project.revision, preservedTaskId: preserved?.id ?? null });
+      });
     },
   );
 

@@ -19,7 +19,11 @@ import {
 import { eq } from "drizzle-orm";
 import * as schema from "../src/db/schema.js";
 import { McpOAuthProvider } from "../src/integrations/mcpOAuth.js";
-import { createMcpAgent, listMcpAgents } from "../src/integrations/mcp.js";
+import {
+  createMcpAgent,
+  listMcpAgents,
+  revokeMcpAgent,
+} from "../src/integrations/mcp.js";
 import type { OidcConfig } from "../src/env.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
@@ -651,6 +655,7 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(toolNames).toContain("machbar_today");
     expect(toolNames).toContain("machbar_search");
     expect(toolNames).not.toContain("machbar_create_task");
+    expect(toolNames).not.toContain("machbar_convert_task_to_project");
     expect(toolNames).not.toContain("machbar_list_goals");
 
     const search = await mcpRequest(authorization, 3, "tools/call", {
@@ -677,6 +682,11 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     });
     expect(write.statusCode).toBe(200);
     expect(write.json().result.isError).toBe(true);
+    const deniedConversion = await mcpRequest(authorization, 60, "tools/call", {
+      name: "machbar_convert_task_to_project",
+      arguments: { taskId: householdTask.id, expectedRevision: householdTask.revision, status: "backlog", expectedDescendantRevisions: [] },
+    });
+    expect(deniedConversion.json().result.isError).toBe(true);
     expect(
       ctx.handle.db
         .select()
@@ -1561,6 +1571,28 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       expect(response.json().result.structuredContent).toEqual({ result: { ok: true } });
     }
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.dueDate).toBe("2027-01-01");
+    const current = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()!;
+    const converted = await mcpRequest(auth, 3, "tools/call", {
+      name: "machbar_convert_task_to_project",
+      arguments: { taskId: task.id, expectedRevision: current.revision, status: "backlog", expectedDescendantRevisions: [] },
+    });
+    expect(converted.json().result.structuredContent).toEqual({ result: { ok: true } });
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.role).toBe("story");
+  });
+
+  it("rejects conversion after revoking the machine mapping", async () => {
+    const member = await createLinkedMember();
+    const mapping = createMachineMapping("conversion-revoked", member.id, "household", true, true);
+    const auth = oauthAuthorization(await machineToken("conversion-revoked", [MCP_OPERATION_SCOPES.household.read, MCP_OPERATION_SCOPES.household.write]));
+    const task = ctx.handle.db.insert(schema.workItems).values({ title: "Not converted", role: "task", status: "captured" }).returning().get();
+    expect((await mcpRequest(auth, 1, "tools/list")).json().result.tools.map((tool: { name: string }) => tool.name)).toContain("machbar_convert_task_to_project");
+    revokeMcpAgent(ctx.handle.db, mapping.id, member.id);
+    const denied = await mcpRequest(auth, 2, "tools/call", {
+      name: "machbar_convert_task_to_project",
+      arguments: { taskId: task.id, expectedRevision: task.revision, status: "backlog", expectedDescendantRevisions: [] },
+    });
+    expect(denied.statusCode).toBe(401);
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()).toMatchObject({ role: "task", revision: task.revision });
   });
 
   it("requires a Pocket ID write scope for direct writes and audits mapped attribution", async () => {
