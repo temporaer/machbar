@@ -192,6 +192,8 @@ function useTaskActionsState() {
     ownerInheritanceMode: Task["ownerInheritanceMode"] = ownerMemberId === null ? "none" : "explicit",
     companionPatch: Pick<UpdateTaskInput, "title"> = {},
   ) => update(task, { ...ownerAssignmentPatch(ownerMemberId, ownerInheritanceMode), ...companionPatch }, true), [update]);
+  const offerResponsibility = useCallback((task: Task, recipientMemberId: number) =>
+    run({ id: task.id, throwOnError: true, mutate: () => api.offerResponsibility({ entityType: "task", workItemId: task.id, recipientMemberId, expectedRevision: task.revision }) }), [run]);
   const setContexts = useCallback((
     task: Task, contextInheritanceMode: Task["contextInheritanceMode"], contextIds: number[],
     companionPatch: Pick<UpdateTaskInput, "title"> = {},
@@ -294,7 +296,7 @@ function useTaskActionsState() {
     pendingAction: pending?.action ?? null,
     pendingCommandEligibilityId: pending?.commandEligibility?.id ?? null,
     requestToggle, requestCancel, setStatus, clarify, deferClarification, makeAction,
-    update, appendNotes, assignOwner, setContexts, acknowledgeReview, setExternalWait,
+    update, appendNotes, assignOwner, offerResponsibility, setContexts, acknowledgeReview, setExternalWait,
     resolveExternalWait, followUpExternalWait, resolvePolicy, cancelPrompt, complete,
     cancel, reopen, transitionStatus, move, registerCompletionFeedback, retirePendingDecisions,
   };

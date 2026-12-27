@@ -10,6 +10,7 @@ import { localizedErrorMessage } from "../lib/errorMessage";
 import { useLocale } from "../lib/locale";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
+import { ErrorState, LoadingState } from "./AsyncStates";
 import { CaptionHintSuggestions } from "./CaptionHintSuggestions";
 import {
   TaskOwnerChoiceGroup,
@@ -38,6 +39,14 @@ export function TaskOwnerSheet({
   inheritanceSource,
   onClose,
   onSelect,
+  canOffer = false,
+  onOffer,
+  excludeMemberId,
+  pendingRecipientName,
+  onWithdraw,
+  handoffLoading = false,
+  handoffError = null,
+  onRetryHandoffs,
 }: {
   title: string;
   taskTitle: string;
@@ -49,11 +58,20 @@ export function TaskOwnerSheet({
   inheritanceSource: "parent" | "project" | null;
   onClose: () => void;
   onSelect: (choice: TaskOwnerChoice, cleanedTitle?: string) => Promise<void>;
+  canOffer?: boolean;
+  onOffer?: (recipientMemberId: number) => Promise<void>;
+  excludeMemberId?: number | null;
+  pendingRecipientName?: string | null | undefined;
+  onWithdraw?: (() => Promise<void>) | undefined;
+  handoffLoading?: boolean;
+  handoffError?: string | null;
+  onRetryHandoffs?: () => void;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offerTarget, setOfferTarget] = useState("");
   const hints = useMemo(
     () =>
       strongestCaptionHints(
@@ -123,6 +141,38 @@ export function TaskOwnerSheet({
           inheritanceSource={inheritanceSource}
           onChange={(choice) => void choose(choice)}
         />
+        {handoffLoading ? <LoadingState /> : null}
+        {handoffError ? <ErrorState message={handoffError} {...(onRetryHandoffs ? { onRetry: onRetryHandoffs } : {})} /> : null}
+        {pendingRecipientName && onWithdraw ? (
+          <div className="stack">
+            <p className="text-muted">{strings.handoffWaitingFor(pendingRecipientName)}</p>
+            <button type="button" className="btn" disabled={saving} onClick={async () => {
+              setSaving(true);
+              setError(null);
+              try { await onWithdraw(); }
+              catch (cause) { setError(localizedErrorMessage(cause, strings)); }
+              finally { setSaving(false); }
+            }}>{strings.handoffWithdraw}</button>
+          </div>
+        ) : canOffer && onOffer ? (
+          <div className="stack">
+            <label className="field-label" htmlFor="handoff-recipient">{strings.handoffOffer}</label>
+            <select id="handoff-recipient" value={offerTarget} onChange={(event) => setOfferTarget(event.target.value)} disabled={saving}>
+              <option value="">{strings.selectHandoffMember}</option>
+              {members.filter((member) => member.id !== excludeMemberId).map((member) => (
+                <option key={member.id} value={member.id}>{member.name}</option>
+              ))}
+            </select>
+            <button type="button" className="btn" disabled={saving || !offerTarget} onClick={async () => {
+              if (!offerTarget) return;
+              setSaving(true);
+              setError(null);
+              try { await onOffer(Number(offerTarget)); onClose(); }
+              catch (cause) { setError(localizedErrorMessage(cause, strings)); }
+              finally { setSaving(false); }
+            }}>{strings.handoffSend}</button>
+          </div>
+        ) : null}
         {error ? (
           <div className="task-row-error" role="alert">
             {error}

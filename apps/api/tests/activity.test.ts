@@ -191,6 +191,27 @@ describe("activity repository", () => {
     ).toBe(false);
   });
 
+  it.each(["before", "after"] as const)("requires authentication for a deleted household handoff with recorded %s privacy", (snapshot) => {
+    const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#111111" }).returning().get();
+    ctx.handle.db.insert(schema.activityEvents).values({
+      kind: "task_updated",
+      entityType: "task",
+      entityId: null,
+      entityTitle: "Deleted private handoff",
+      metadata: {
+        scope: "household",
+        affectedWorkItemId: 999,
+        changedFields: ["responsibility_handoff_withdrawn"],
+        [snapshot]: { privacyOwnerMemberId: owner.id },
+      },
+    }).run();
+
+    expect(getActivityPage(ctx.handle.db, { limit: 50, viewerMemberId: owner.id }).items).toEqual([]);
+    expect(getActivityPage(ctx.handle.db, {
+      limit: 50, viewerMemberId: owner.id, authenticatedMemberId: owner.id,
+    }).items.map((event) => event.entity.title)).toContain("Deleted private handoff");
+  });
+
   it("fills a visible page past invisible private events without leaking them", () => {
     const viewer = ctx.handle.db
       .insert(schema.members)

@@ -71,6 +71,7 @@ export const notificationKinds = [
   "project_assigned",
   "task_reminder",
   "context_entered",
+  "responsibility_handoff_batch",
 ] as const;
 export const pushNotificationPreferenceKinds = [
   "task_reminder",
@@ -135,6 +136,14 @@ export type ApiErrorCode =
   | "descendants_policy_required"
   | "external_wait_recurring_forbidden"
   | "external_wait_status_invalid"
+  | "handoff_already_resolved"
+  | "handoff_not_actionable"
+  | "handoff_owner_required"
+  | "handoff_participant_required"
+  | "handoff_recipient_invalid"
+  | "handoff_stale"
+  | "handoff_not_found"
+  | "member_required"
   | "internal_error"
   | "integration_authentication_required"
   | "integration_token_revoked"
@@ -314,6 +323,7 @@ export interface PaperlessIntegrationStatus {
 
 export interface ActivityEventMetadata {
   changedFields?: string[];
+  responsibilityHandoffId?: number;
   previousStatus?: TaskStatus | ProjectStatus;
   nextStatus?: TaskStatus | ProjectStatus;
   before?: ActivityStateSnapshot;
@@ -370,6 +380,7 @@ export const activityDigestCategories = [
 export type ActivityDigestCategory = (typeof activityDigestCategories)[number];
 
 export const activityDigestEntryKinds = [
+  "responsibility_handoff_accepted",
   "task_assigned",
   "task_unassigned",
   "task_executable",

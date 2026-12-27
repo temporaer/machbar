@@ -20,6 +20,17 @@ describe("localizedErrorMessage", () => {
     );
   });
 
+  it("explains handoff restrictions for closed work and reference entries", () => {
+    const error = new ApiError(409, "Server fallback", "handoff_not_actionable");
+
+    expect(localizedErrorMessage(error, de)).toBe(
+      "Nur offene Aufgaben und Projekte können übergeben werden, keine Referenzeinträge.",
+    );
+    expect(localizedErrorMessage(error, en)).toBe(
+      "Only open tasks and projects can be handed off, not reference entries.",
+    );
+  });
+
   it("preserves local network and browser errors", () => {
     expect(localizedErrorMessage(new Error("offline"), de)).toBe("offline");
   });
