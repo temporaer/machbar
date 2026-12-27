@@ -10,6 +10,8 @@ describe("MCP contract comparison", () => {
     expect(first).toEqual(second);
     expect(compareContracts(first, second).refreshWarranted).toBe(false);
     expect(buildContract({ profile: [{ ...tool, examples: [1, 2] }] })).not.toEqual(buildContract({ profile: [{ ...tool, examples: [2, 1] }] }));
+    expect(buildContract({ profile: [{ ...tool, inputSchema: { default: { required: ["a", "b"] } } }] }))
+      .not.toEqual(buildContract({ profile: [{ ...tool, inputSchema: { default: { required: ["b", "a"] } } }] }));
   });
 
   it("reports additions, removals, schemas and annotations per profile", () => {

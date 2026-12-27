@@ -194,6 +194,54 @@ URL is not access control. It forwards initialization, discovery and tool calls
 while preserving schemas, annotations, structured results and errors; it uses
 the existing endpoint, not a second issuer or task model.
 
+### Contract comparison and existing Site refresh
+
+The checked-in `tests/contracts/mcp-tools.json` is generated from isolated,
+migrated fixtures using signed test credentials and the actual authenticated
+`tools/list` endpoint. It contains no production data or credentials. Profiles
+separate named-agent household/work, delegated household, and Pocket ID
+household/work read, write, and read-write grants. The hash covers the
+canonical profile contracts, not server/package versions. Object keys, tool
+order, and JSON Schema `required` order are normalized; other arrays retain
+their order. All advertised tool fields are retained.
+
+After building the shared workspace, run `npm run mcp:export` to update the
+artifact and `npm run mcp:check` to reject stale output. Save the base and
+candidate artifacts separately and run
+`npm run mcp:diff -- /path/to/base.json /path/to/candidate.json`. The JSON
+report identifies added, removed and changed tools and top-level fields per
+profile. Changes or removals are conservatively potentially incompatible;
+review the schemas rather than treating that flag as a compatibility proof.
+No semantic tool difference means no refresh request. CI checks freshness,
+uploads the candidate and comparison, and summarizes the base comparison;
+when no base artifact exists it explicitly requires owner comparison.
+Profile differences reflect permissions, not permission to expand grants.
+
+After a verified release, the owner should:
+
+1. Deploy the verified build privately and apply pending migrations. Keep the
+   existing credentials, scopes, grants and Site identity unchanged.
+2. Verify deployed MCP discovery and the authentication/authorization boundary
+   for each existing authorized profile, including rejected unauthenticated
+   requests. Compare discovery with the installed plugin tool lists. The
+   owner-managed Machbar (personal read/write) and Machbar Tasks (read-only)
+   Sites and their installed lists are separate evidence, not repository source.
+3. If there is a genuine difference, check whether the existing private Site
+   forwards discovery dynamically. Only if needed, synchronize its adapter from
+   the canonical deployed catalog; do not copy schemas by hand. Republish the
+   **same** Site to refresh its connected plugin, following
+   [OpenAI's Sites tool-update guidance](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites).
+4. In a fresh chat, inspect the actual installed tool schemas and invoke a safe
+   read-only tool. Test new write capabilities only when already explicitly
+   granted and using an agreed disposable fixture.
+5. If refresh fails or installed schemas differ, record the mismatch and ask
+   the owner to act. Do not delete/recreate plugins, broaden permissions, or
+   assume success. Skills version/installation and Home Assistant contract
+   checks are separate release checks, not evidence that the Site refreshed.
+
+Live Site sources, installed lists, upstream connectivity, refresh and smoke
+results are owner-environment evidence and are not verified by this repository.
+
 Use this order before enabling live forwarding:
 
 1. Configure a dedicated Pocket ID confidential client and federated public

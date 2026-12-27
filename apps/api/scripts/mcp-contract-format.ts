@@ -7,16 +7,25 @@ export interface Contract {
   profiles: Record<string, Tool[]>;
 }
 
-function canonical(value: unknown, schema = false): unknown {
-  if (Array.isArray(value)) return value.map((item) => canonical(item, schema));
+type Context = "value" | "tool" | "schema" | "schema-map" | "schema-array";
+
+function canonical(value: unknown, context: Context = "value"): unknown {
+  if (Array.isArray(value)) return value.map((item) => canonical(item, context === "schema-array" ? "schema" : "value"));
   if (value === null || typeof value !== "object") return value;
   const result: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
-    if (schema && key === "required" && Array.isArray(child) && child.every((item) => typeof item === "string")) {
+    if (context === "schema" && key === "required" && Array.isArray(child) && child.every((item) => typeof item === "string")) {
       result[key] = [...child].sort();
     } else {
-      const nestedSchema = schema && !["default", "examples", "enum", "const"].includes(key);
-      result[key] = canonical(child, key === "inputSchema" || key === "outputSchema" || nestedSchema);
+      let next: Context = "value";
+      if (context === "tool" && (key === "inputSchema" || key === "outputSchema")) next = "schema";
+      if (context === "schema-map") next = "schema";
+      if (context === "schema") {
+        if (["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"].includes(key)) next = "schema-map";
+        else if (["items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"].includes(key)) next = "schema";
+        else if (["allOf", "anyOf", "oneOf", "prefixItems"].includes(key)) next = "schema-array";
+      }
+      result[key] = canonical(child, next);
     }
   }
   return result;
@@ -25,7 +34,7 @@ function canonical(value: unknown, schema = false): unknown {
 export function buildContract(profiles: Record<string, unknown[]>): Contract {
   const normalized: Record<string, Tool[]> = {};
   for (const profile of Object.keys(profiles).sort()) {
-    const tools = profiles[profile]!.map((item) => canonical(item) as Tool);
+    const tools = profiles[profile]!.map((item) => canonical(item, "tool") as Tool);
     if (tools.some((tool) => !tool || typeof tool.name !== "string")) throw new Error(`Invalid tool in ${profile}`);
     tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     if (new Set(tools.map((tool) => tool.name)).size !== tools.length) throw new Error(`Duplicate tool in ${profile}`);
