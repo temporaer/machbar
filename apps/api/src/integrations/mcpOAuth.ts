@@ -1,5 +1,6 @@
 import {
   createRemoteJWKSet,
+  customFetch,
   errors,
   jwtVerify,
   type JWTPayload,
@@ -45,6 +46,7 @@ export interface McpOAuthMetadata {
 
 export interface McpOAuthProviderOptions {
   discover?: (issuerUrl: string) => Promise<McpOAuthMetadata>;
+  jwksFetch?: typeof fetch;
 }
 
 interface DiscoveryDocument {
@@ -182,7 +184,9 @@ export class McpOAuthProvider {
 
   private async jwksFor(uri: string) {
     if (!this.jwks || this.jwksUri !== uri) {
-      this.jwks = createRemoteJWKSet(new URL(uri));
+      this.jwks = createRemoteJWKSet(new URL(uri), this.options.jwksFetch
+        ? { [customFetch]: this.options.jwksFetch }
+        : undefined);
       this.jwksUri = uri;
     }
     return this.jwks;
