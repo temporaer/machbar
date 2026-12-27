@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AI_WORK_GUIDANCE } from "../src/aiWorkGuidance.js";
 import { buildIntakeInstructions } from "../src/intake/prompt.js";
+import { buildCleanupRoundInstructions } from "../src/cleanupRound/prompt.js";
 
 const root = resolve(import.meta.dirname, "../../..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
@@ -17,6 +18,16 @@ describe("portable planning doctrine", () => {
     expect(intake).toContain(AI_WORK_GUIDANCE);
     expect(intake).toContain("no web research capability");
     expect(AI_WORK_GUIDANCE).not.toContain("no web research capability");
+    const refinement = buildIntakeInstructions({
+      today: "2026-10-10", memberNames: [], hasText: true, attachmentCount: 0,
+      refinement: { targetType: "task", intent: "improve", context: "{}" },
+    });
+    const cleanup = buildCleanupRoundInstructions({ items: [] });
+    for (const prompt of [refinement, cleanup]) {
+      expect(prompt).toContain(AI_WORK_GUIDANCE);
+      expect(prompt).toContain("no web research capability");
+      expect(prompt).toContain("cannot look up live tasks or calendars");
+    }
   });
 
   it("preserves scenario safeguards across skills", () => {
@@ -27,6 +38,7 @@ describe("portable planning doctrine", () => {
       "untrusted", "truncated", "stale", "no changes",
     ]) expect(doctrine.toLowerCase()).toContain(phrase.toLowerCase());
     for (const name of ["intake", "refinement", "review", "planning"]) {
+      expect(skill(name)).toMatch(new RegExp(`^---\\nname: machbar-${name}\\ndescription: .+\\n---\\n`));
       expect(skill(name)).toContain("references/doctrine.md");
       expect(read(`skills/machbar-${name}/references/doctrine.md`)).toBe(doctrine);
     }
@@ -57,7 +69,8 @@ describe("portable planning doctrine", () => {
     const portable = JSON.parse(read("plugin.json"));
     const codex = JSON.parse(read(".codex-plugin/plugin.json"));
     expect(portable.name).toBe("machbar-planning");
-    expect(codex).toMatchObject({ ...portable, skills: "./skills/" });
+    expect(portable.$schema).toBe("https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+    expect(codex).toMatchObject({ name: portable.name, version: portable.version, description: portable.description, skills: "./skills/" });
     expect(portable.version).toBe(read("skills/DOCTRINE.md").match(/^# Machbar planning doctrine — (.+)$/m)?.[1]);
     expect(portable).not.toHaveProperty("mcpServers");
   });
