@@ -453,6 +453,24 @@ describe("MCP integration", () => {
     }
   });
 
+  it("does not mistake a task with an invisible parent for a standalone task", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const parent = insertTestTask(ctx.handle.db, { title: "Other work", scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+    const child = insertTestTask(ctx.handle.db, { title: "My step", scope: "work", parentTaskId: parent.id, ownerMemberId: member.id, ownerInheritanceMode: "explicit" });
+    const { client, server } = await connectMcp(member.id, "work");
+    try {
+      const response = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        taskId: child.id, expectedRevision: child.revision, status: "backlog", expectedDescendantRevisions: [],
+      } });
+      expect(response.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, child.id)).get()).toMatchObject({ role: "task", parentId: parent.id, revision: child.revision });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("keeps every supported tool available to legacy agents", async () => {
     const member = await createMember();
     const { client, server } = await connectMcp(member.id);

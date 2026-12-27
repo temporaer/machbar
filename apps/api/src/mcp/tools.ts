@@ -1203,7 +1203,9 @@ export function createMachbarMcpServer({
         if (!task || task.scope !== agentScope) {
           throw AppError.notFound("task_not_found", "The requested task was not found.", { taskId });
         }
-        if (task.parentTaskId !== null || task.projectId !== null) {
+        const row = txDb.select({ parentId: schema.workItems.parentId }).from(schema.workItems)
+          .where(eq(schema.workItems.id, taskId)).get();
+        if (!row || row.parentId !== null) {
           throw AppError.conflict("role_conversion_invalid", "Only standalone tasks can be converted by this tool.");
         }
         if (getDescendantIds(txDb, taskId).some((id) => !graph.tasksById.has(id) && !graph.projectsById.has(id))) {
