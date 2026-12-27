@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getHouseholdAiContext } from "../aiContext.js";
 import { eq } from "drizzle-orm";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { z } from "zod";
 import type {
   Agenda,
@@ -174,6 +175,66 @@ const calendarDate = z
 const taskId = z.number().int().positive();
 const projectId = z.number().int().positive();
 const expectedRevision = z.number().int().positive();
+type MarkdownNode = {
+  type: string;
+  url?: string;
+  identifier?: string;
+  children?: MarkdownNode[];
+};
+
+function paperlessAttachmentCounts(markdown: string | null): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!markdown) return counts;
+
+  const root = fromMarkdown(markdown) as unknown as MarkdownNode;
+  const definitions = new Map<string, string>();
+  const collectDefinitions = (node: MarkdownNode) => {
+    if (node.type === "definition" && node.identifier && node.url) {
+      definitions.set(node.identifier, node.url);
+    }
+    for (const child of node.children ?? []) collectDefinitions(child);
+  };
+  collectDefinitions(root);
+
+  const collectAttachments = (node: MarkdownNode) => {
+    const url =
+      node.type === "definition"
+        ? node.url
+        : node.type === "linkReference" || node.type === "imageReference"
+          ? definitions.get(node.identifier ?? "")
+          : node.type === "link" || node.type === "image"
+            ? node.url
+            : undefined;
+    const match = url?.match(/^paperless:([1-9]\d*)$/);
+    if (match?.[1]) {
+      const kind =
+        node.type === "definition" ? "definition" :
+          node.type === "image" || node.type === "imageReference" ? "image" : "document";
+      const key = `${kind}:${match[1]}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const child of node.children ?? []) collectAttachments(child);
+  };
+  collectAttachments(root);
+  return counts;
+}
+
+function assertPaperlessAttachmentsRetained(
+  currentNotes: string | null,
+  replacementNotes: string,
+): void {
+  const current = paperlessAttachmentCounts(currentNotes);
+  const replacement = paperlessAttachmentCounts(replacementNotes);
+  for (const [key, count] of current) {
+    if ((replacement.get(key) ?? 0) < count) {
+      throw AppError.badRequest(
+        "malformed_request",
+        "Notes replacement must retain existing Paperless attachment references.",
+      );
+    }
+  }
+}
+
 const mcpAbsoluteAtSchema = z.string().min(1).describe(
   "Absolute reminder time as an RFC3339/ISO timestamp; seconds and an offset may be omitted.",
 );
@@ -931,7 +992,7 @@ export function createMachbarMcpServer({
         projectId,
         expectedRevision,
         title: z.string().min(1).optional(),
-        notes: z.string().nullable().optional().describe("Omit to preserve; null or an empty string clears; any other string replaces the complete notes."),
+        notes: z.string().nullable().optional().describe("Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain."),
         ownerMemberId: z.number().int().positive().nullable().optional(),
         ownerName: z.string().nullable().optional(),
         dueDate: mcpNullableCalendarDate,
@@ -942,7 +1003,11 @@ export function createMachbarMcpServer({
     async ({ projectId, expectedRevision, ...input }) => {
       const dueDate = normalizeMcpCalendarDate(input.dueDate, "dueDate");
       const revisitAt = input.revisitAt;
-      scopedProjectOrThrow(projectId);
+      const currentProject = scopedProjectOrThrow(projectId);
+      if (input.notes !== undefined) {
+        assertExpectedRevision("project", projectId, currentProject.revision, expectedRevision);
+        assertPaperlessAttachmentsRetained(currentProject.notes, input.notes ?? "");
+      }
       if (
         agentScope === "household" &&
         input.ownerMemberId !== undefined &&
@@ -1328,7 +1393,7 @@ export function createMachbarMcpServer({
         taskId,
         expectedRevision,
         title: z.string().min(1).optional(),
-        notes: z.string().nullable().optional().describe("Omit to preserve; null or an empty string clears; any other string replaces the complete notes."),
+        notes: z.string().nullable().optional().describe("Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain."),
         ownerMemberId: z.number().int().positive().nullable().optional(),
         ownerName: z.string().nullable().optional(),
         dueDate: mcpNullableCalendarDate,
@@ -1349,7 +1414,11 @@ export function createMachbarMcpServer({
       },
     },
     async ({ taskId, ...input }) => {
-      scopedTaskOrThrow(taskId);
+      const currentTask = scopedTaskOrThrow(taskId);
+      if (input.notes !== undefined) {
+        assertExpectedRevision("task", taskId, currentTask.revision, input.expectedRevision);
+        assertPaperlessAttachmentsRetained(currentTask.notes, input.notes ?? "");
+      }
       if (
         agentScope === "household" &&
         input.ownerMemberId !== undefined &&

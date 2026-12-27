@@ -618,6 +618,16 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       })
       .returning()
       .get();
+    const householdDependency = ctx.handle.db
+      .insert(schema.workItems)
+      .values({ title: "Mapped dependency", role: "task", status: "active" })
+      .returning()
+      .get();
+    const householdProject = ctx.handle.db
+      .insert(schema.workItems)
+      .values({ title: "Mapped project", role: "story", status: "backlog" })
+      .returning()
+      .get();
     const workTask = ctx.handle.db
       .insert(schema.workItems)
       .values({
@@ -656,6 +666,8 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(toolNames).not.toContain("machbar_convert_task_to_project");
     expect(toolNames).not.toContain("machbar_manage_dependency");
     expect(toolNames).not.toContain("machbar_manage_project_criterion");
+    expect(toolNames).not.toContain("machbar_update_task");
+    expect(toolNames).not.toContain("machbar_update_project");
     expect(toolNames).not.toContain("machbar_list_goals");
 
     const search = await mcpRequest(authorization, 3, "tools/call", {
@@ -689,11 +701,24 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(deniedConversion.json().result.isError).toBe(true);
     for (const [name, args] of [
       ["machbar_manage_dependency", { taskId: householdTask.id, dependsOnTaskId: householdTask.id, expectedRevision: householdTask.revision, operation: "add" }],
-      ["machbar_manage_project_criterion", { projectId: householdTask.id, expectedRevision: householdTask.revision, operation: "add", text: "Denied" }],
+      ["machbar_manage_project_criterion", { projectId: householdProject.id, expectedRevision: householdProject.revision, operation: "add", text: "Denied" }],
+      ["machbar_update_task", { taskId: householdTask.id, expectedRevision: householdTask.revision, notes: "Denied notes" }],
+      ["machbar_update_project", { projectId: householdProject.id, expectedRevision: householdProject.revision, notes: "Denied project notes" }],
     ] as const) {
       const denied = await mcpRequest(authorization, 61, "tools/call", { name, arguments: args });
       expect(denied.json().result.isError).toBe(true);
     }
+    const validDependencyWrite = await mcpRequest(authorization, 62, "tools/call", {
+      name: "machbar_manage_dependency",
+      arguments: { taskId: householdTask.id, dependsOnTaskId: householdDependency.id, expectedRevision: householdTask.revision, operation: "add" },
+    });
+    expect(validDependencyWrite.json().result.isError).toBe(true);
+    expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toEqual([]);
+    expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toEqual([]);
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, householdTask.id)).get())
+      .toMatchObject({ notes: "", revision: householdTask.revision });
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, householdProject.id)).get())
+      .toMatchObject({ notes: "", revision: householdProject.revision });
     expect(
       ctx.handle.db
         .select()
@@ -1715,17 +1740,27 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     const auth = oauthAuthorization(await machineToken("write-only-items", [MCP_OPERATION_SCOPES.work.write]));
     const task = ctx.handle.db.insert(schema.workItems).values({
       title: "Existing private task", role: "task", status: "captured", scope: "work",
-      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit", notes: "Initial notes",
     }).returning().get();
     for (const [id, name, args] of [
-      [1, "machbar_update_task", { taskId: task.id, expectedRevision: task.revision, dueDate: "2027-01-01" }],
+      [1, "machbar_update_task", { taskId: task.id, expectedRevision: task.revision, dueDate: "2027-01-01", notes: "Updated task notes" }],
       [2, "machbar_create_project", { title: "Project" }],
     ] as const) {
       const response = await mcpRequest(auth, id, "tools/call", { name, arguments: args });
       expect(response.json().result.isError).not.toBe(true);
       expect(response.json().result.structuredContent).toEqual({ result: { ok: true } });
     }
-    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.dueDate).toBe("2027-01-01");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get())
+      .toMatchObject({ dueDate: "2027-01-01", notes: "Updated task notes" });
+    const project = ctx.handle.db.select().from(schema.workItems).all()
+      .find((item) => item.title === "Project" && item.role === "story")!;
+    const projectUpdate = await mcpRequest(auth, 4, "tools/call", {
+      name: "machbar_update_project",
+      arguments: { projectId: project.id, expectedRevision: project.revision, notes: "Updated project notes" },
+    });
+    expect(projectUpdate.json().result.structuredContent).toEqual({ result: { ok: true } });
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()?.notes)
+      .toBe("Updated project notes");
     const current = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()!;
     const converted = await mcpRequest(auth, 3, "tools/call", {
       name: "machbar_convert_task_to_project",

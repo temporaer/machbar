@@ -271,10 +271,13 @@ calendar-date semantics, and optimistic concurrency revisions.
 
 Read the current item before editing and supply its latest `expectedRevision`.
 `machbar_update_task` and `machbar_update_project` preserve notes when `notes`
-is omitted, clear them with `null` or `""`, and replace the entire authored
-notes field with any other string. Replacement is explicit; it does not alter
-external references or attachments. `machbar_append_note` remains a separate
-append operation and does not accept a revision.
+is omitted and replace the authored notes field with any other string. `null`
+or `""` clears notes only when they contain no Paperless Markdown attachment
+links or reference definitions. A replacement must retain each existing
+Paperless target, including inline links, images and used reference-style links;
+otherwise it is rejected without changing the item. Existing external
+references and unrelated metadata are not modified. `machbar_append_note`
+remains a separate append operation and does not accept a revision.
 
 `machbar_manage_dependency` takes `taskId`, `dependsOnTaskId`,
 `expectedRevision` for the source task, and `operation: "add" | "remove"`.

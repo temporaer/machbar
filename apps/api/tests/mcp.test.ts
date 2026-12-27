@@ -254,9 +254,94 @@ describe("MCP integration", () => {
         expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.notes).toBe(current.notes);
         const cleared = await client.callTool({ name, arguments: { ...args, expectedRevision: current.revision, notes: "" } });
         expect(cleared.isError).not.toBe(true);
+        const afterClear = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!;
+        expect(afterClear.notes).toBe("");
+        const clearedWithNull = await client.callTool({ name, arguments: {
+          ...args, expectedRevision: afterClear.revision, notes: null,
+        } });
+        expect(clearedWithNull.isError).not.toBe(true);
         expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.notes).toBe("");
       }
       expect(ctx.handle.db.select().from(schema.externalWorkItemRefs).all()).toEqual(refs);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("does not replace or clear Paperless Markdown links embedded in notes", async () => {
+    const member = await createMember();
+    const originalNotes = [
+      "Keep the normal prose and these attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+      "[Manual][manual]",
+      "[manual]: paperless:44",
+    ].join("\n\n");
+    const replacementNotes = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+      "[Manual][manual]",
+      "[manual]: paperless:44",
+    ].join("\n\n");
+    const withoutReferenceDefinition = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+    ].join("\n\n");
+    const withoutImage = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "[Manual][manual]",
+      "[manual]: paperless:44",
+    ].join("\n\n");
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Reference with Paperless content",
+      taskKind: "reference",
+      notes: originalNotes,
+    });
+    const project = insertTestProject(ctx.handle.db, { title: "Project with Paperless content", notes: originalNotes });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        const current = ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get()!;
+        const omitted = await client.callTool({ name, arguments: { [idField]: item.id, expectedRevision: current.revision } });
+        expect(omitted.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()?.notes)
+          .toBe(originalNotes);
+        const afterOmitted = ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get()!;
+
+        const preserved = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: afterOmitted.revision, notes: replacementNotes,
+        } });
+        expect(preserved.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: replacementNotes, revision: afterOmitted.revision + 1 });
+
+        const afterReplace = ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get()!;
+        const stale = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: current.revision, notes: "Stale prose without attachments",
+        } });
+        expect(stale.isError).toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: replacementNotes, revision: afterReplace.revision });
+        for (const notes of ["", null, withoutReferenceDefinition, withoutImage]) {
+          const denied = await client.callTool({ name, arguments: {
+            [idField]: item.id, expectedRevision: afterReplace.revision, notes,
+          } });
+          expect(denied.isError).toBe(true);
+          expect(JSON.stringify(denied)).not.toContain("Invoice");
+          expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+            .toMatchObject({ notes: replacementNotes, revision: afterReplace.revision });
+        }
+      }
     } finally {
       await client.close();
       await server.close();
@@ -370,6 +455,131 @@ describe("MCP integration", () => {
     } finally {
       await readOnly.client.close();
       await readOnly.server.close();
+    }
+  });
+
+  it("isolates notes, dependency removals, and criterion IDs across fixed scope and members", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const householdTask = insertTestTask(ctx.handle.db, { title: "Household sentinel", notes: "Household notes" });
+    const privateTask = insertTestTask(ctx.handle.db, {
+      title: "Private sentinel", notes: "Private notes", privacyOwnerMemberId: other.id,
+    });
+    const ownWorkTask = insertTestTask(ctx.handle.db, {
+      title: "Own work sentinel", scope: "work", ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit", notes: "Own work notes",
+    });
+    const otherWorkTask = insertTestTask(ctx.handle.db, {
+      title: "Other work sentinel", scope: "work", ownerMemberId: other.id,
+      ownerInheritanceMode: "explicit", notes: "Other work notes",
+    });
+    const ownWorkProject = insertTestProject(ctx.handle.db, {
+      title: "Own work project", scope: "work", ownerMemberId: member.id, notes: "Own project notes",
+    });
+    const otherWorkProject = insertTestProject(ctx.handle.db, {
+      title: "Other work project sentinel", scope: "work", ownerMemberId: other.id, notes: "Other project notes",
+    });
+    const householdProject = insertTestProject(ctx.handle.db, {
+      title: "Household project sentinel", notes: "Household project notes",
+    });
+    const privateProject = insertTestProject(ctx.handle.db, {
+      title: "Private project sentinel", notes: "Private project notes", privacyOwnerMemberId: other.id,
+    });
+    const visibleSource = insertTestTask(ctx.handle.db, { title: "Visible source" });
+    const hiddenSource = insertTestTask(ctx.handle.db, {
+      title: "Hidden source sentinel", privacyOwnerMemberId: other.id,
+    });
+    const visibleTarget = insertTestTask(ctx.handle.db, { title: "Visible target" });
+    const hiddenTarget = insertTestTask(ctx.handle.db, {
+      title: "Hidden target sentinel", privacyOwnerMemberId: other.id,
+    });
+    const inaccessibleSourceEdge = ctx.handle.db.insert(schema.taskDependencies).values({
+      taskId: hiddenSource.id, dependsOnTaskId: visibleTarget.id,
+    }).returning().get()!;
+    const inaccessibleTargetEdge = ctx.handle.db.insert(schema.taskDependencies).values({
+      taskId: visibleSource.id, dependsOnTaskId: hiddenTarget.id,
+    }).returning().get()!;
+    const project = insertTestProject(ctx.handle.db, { title: "Criterion owner" });
+    const otherProject = insertTestProject(ctx.handle.db, { title: "Foreign criterion owner" });
+    const foreignCriterion = ctx.handle.db.insert(schema.workItemAcceptanceCriteria)
+      .values({ workItemId: otherProject.id, text: "Foreign criterion sentinel", position: 0 })
+      .returning().get();
+
+    const household = await connectMcp(member.id, "household");
+    try {
+      for (const [name, idField, item, sentinel] of [
+        ["machbar_update_task", "taskId", privateTask, "Private sentinel"],
+        ["machbar_update_task", "taskId", ownWorkTask, "Own work sentinel"],
+        ["machbar_update_project", "projectId", privateProject, "Private project sentinel"],
+        ["machbar_update_project", "projectId", ownWorkProject, "Own work project"],
+      ] as const) {
+        const response = await household.client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: "Unauthorized replacement",
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain(sentinel);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ revision: item.revision, notes: item.notes });
+      }
+      const inaccessibleRemovals: Array<[number, number]> = [
+        [hiddenSource.id!, visibleTarget.id!],
+        [visibleSource.id!, hiddenTarget.id!],
+      ];
+      for (const [taskId, dependsOnTaskId] of inaccessibleRemovals) {
+        const source = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, taskId)).get()!;
+        const response = await household.client.callTool({ name: "machbar_manage_dependency", arguments: {
+          taskId, dependsOnTaskId, expectedRevision: source.revision, operation: "remove",
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain("Hidden source sentinel");
+        expect(JSON.stringify(response)).not.toContain("Hidden target sentinel");
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, taskId)).get()!.revision).toBe(source.revision);
+      }
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, inaccessibleSourceEdge.id!)).get()).toBeDefined();
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, inaccessibleTargetEdge.id!)).get()).toBeDefined();
+
+      const currentProject = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const foreign = await household.client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: currentProject.revision, operation: "edit",
+        criterionId: foreignCriterion.id, text: "Unauthorized criterion edit",
+      } });
+      expect(foreign.isError).toBe(true);
+      expect(JSON.stringify(foreign)).not.toContain("Foreign criterion sentinel");
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!.revision).toBe(currentProject.revision);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).where(eq(schema.workItemAcceptanceCriteria.id, foreignCriterion.id)).get())
+        .toMatchObject({ workItemId: otherProject.id, text: "Foreign criterion sentinel" });
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+
+    const work = await connectMcp(member.id, "work");
+    try {
+      const ownTask = await work.client.callTool({ name: "machbar_update_task", arguments: {
+        taskId: ownWorkTask.id, expectedRevision: ownWorkTask.revision, notes: "Updated own work notes",
+      } });
+      const ownProject = await work.client.callTool({ name: "machbar_update_project", arguments: {
+        projectId: ownWorkProject.id, expectedRevision: ownWorkProject.revision, notes: "Updated own project notes",
+      } });
+      expect(ownTask.isError).not.toBe(true);
+      expect(ownProject.isError).not.toBe(true);
+      for (const [name, idField, item, sentinel] of [
+        ["machbar_update_task", "taskId", otherWorkTask, "Other work sentinel"],
+        ["machbar_update_task", "taskId", householdTask, "Household sentinel"],
+        ["machbar_update_project", "projectId", otherWorkProject, "Other work project sentinel"],
+        ["machbar_update_project", "projectId", householdProject, "Household project sentinel"],
+      ] as const) {
+        const response = await work.client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: "Unauthorized replacement",
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain(sentinel);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ revision: item.revision, notes: item.notes });
+      }
+    } finally {
+      await work.client.close();
+      await work.server.close();
     }
   });
 
