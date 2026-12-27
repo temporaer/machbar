@@ -12,6 +12,7 @@ import {
   newDateOnlyRevisitAt,
   type Agenda,
 } from "@machbar/shared";
+import { addIsoCalendarDays } from "../lib/naturalDate";
 import { TIMED_ELIGIBILITY_REFRESH_MS, useRefresh } from "../lib/refresh";
 
 vi.mock("../lib/api", () => ({
@@ -1150,10 +1151,14 @@ describe("TodayPage", () => {
     expect(screen.getByText("Keller aufräumen")).toBeVisible();
   });
 
-  it("folds available work when a foreground attention bucket exists and applies tones", async () => {
+  it("folds available work when foreground attention exists and emphasizes real deadlines", async () => {
     mockedApi.getAgenda.mockResolvedValue({
       ...makeEmptyAgenda(),
-      dueToday: [makeTask({ id: 5, title: "Heute erledigen" })],
+      dueToday: [makeTask({
+        id: 5,
+        title: "Heute erledigen",
+        dueDate: calendarDateForInstant(new Date().toISOString(), "Europe/Berlin")!,
+      })],
       unscheduled: [makeTask({ id: 6, title: "Ohne Termin" })],
       projects: [
         {
@@ -1178,16 +1183,127 @@ describe("TodayPage", () => {
       .getByText("Weitere machbare Aufgaben (1)")
       .closest("details");
     expect(additional).not.toHaveAttribute("open");
-    expect(
-      container.querySelector(".task-row-attention-due-today"),
-    ).toBeInTheDocument();
-    expect(
-      container.querySelector(".task-row-attention-available"),
-    ).toBeInTheDocument();
+    expect(container.querySelector(".task-row-attention-urgent")).toBeInTheDocument();
+    expect(container.querySelector(".task-row-attention-neutral")).toBeInTheDocument();
     expect(
       container.querySelector(".project-agenda-row--due-today"),
     ).toBeInTheDocument();
   });
+
+  it("emphasizes deadline urgency and importance without changing Today section precedence", async () => {
+    const today = calendarDateForInstant(new Date().toISOString(), "Europe/Berlin")!;
+    const overdue = addIsoCalendarDays(today, -1);
+    const soon = addIsoCalendarDays(today, 3);
+    const far = addIsoCalendarDays(today, 4);
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      overdue: [makeTask({ id: 5011, title: "Important overdue", dueDate: overdue, priority: 1 })],
+      dueToday: [makeTask({ id: 5012, title: "Unknown today", dueDate: today })],
+      planned: [
+        makeTask({ id: 5013, title: "Important planned", priority: 2 }),
+        makeTask({ id: 5014, title: "Planned with near deadline", dueDate: soon }),
+      ],
+      revisit: [makeTask({ id: 5015, title: "Important revisit", priority: 2, revisitAt: `${today}T06:00:00.000Z` })],
+      dueSoon: [makeTask({ id: 5016, title: "Normal due soon", dueDate: soon, priority: 3 })],
+      unscheduled: [
+        makeTask({ id: 5017, title: "Far deadline", dueDate: far, priority: 5 }),
+      ],
+    });
+    const { container } = renderWithProviders(<TodayPage />);
+
+    await screen.findByText("Important overdue");
+
+    expect(container.querySelector('[data-workitem-id="5011"]')).toHaveClass("task-row-attention-important-urgent");
+    expect(container.querySelector('[data-workitem-id="5012"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5013"]')).toHaveClass("task-row-attention-important");
+    expect(container.querySelector('[data-workitem-id="5014"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5015"]')).toHaveClass("task-row-attention-important");
+    expect(container.querySelector('[data-workitem-id="5016"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5017"]')).not.toHaveClass("task-row-attention-urgent");
+    expect(screen.getByText("Wichtig · dringend")).toBeInTheDocument();
+    expect(screen.getAllByText("Dringend").length).toBeGreaterThan(1);
+    expect(screen.getAllByText("Wichtig").length).toBeGreaterThan(1);
+    expect(screen.getByRole("button", { name: "Important overdue — Wichtig · dringend" })).toBeInTheDocument();
+
+    const sectionTitles = [...container.querySelectorAll(".section-title")].map((node) => node.textContent);
+    expect(sectionTitles.indexOf("Überfällig")).toBeLessThan(sectionTitles.indexOf("Heute fällig"));
+    expect(sectionTitles.indexOf("Heute fällig")).toBeLessThan(sectionTitles.indexOf("Für heute geplant"));
+    expect(sectionTitles.indexOf("Für heute geplant")).toBeLessThan(sectionTitles.indexOf("Wiedervorlage"));
+    expect(sectionTitles.indexOf("Wiedervorlage")).toBeLessThan(sectionTitles.indexOf("Bald fällig"));
+  });
+
+  it.each([
+    ["de", "Weitere wichtige Aufgaben (1)", "Weitere machbare Aufgaben (2)", "Wichtig"],
+    ["en", "Other important tasks (1)", "More ready tasks (2)", "Important"],
+  ] as const)(
+    "surfaces ready important work in %s while keeping its tree and remaining work in the existing disclosure",
+    async (locale, importantHeadingLabel, availableHeadingLabel, importantCue) => {
+      const importantChild = makeTask({
+        id: 5022,
+        title: "Important eligible child",
+        parentTaskId: 5021,
+        priority: 2,
+      });
+      const routineChild = makeTask({
+        id: 5023,
+        title: "Routine child",
+        parentTaskId: 5021,
+        priority: 3,
+      });
+      const candidateTree = makeTask({
+        id: 5021,
+        title: "Candidate parent",
+        priority: null,
+        children: [importantChild, routineChild],
+      });
+      const routine = makeTask({ id: 5024, title: "Routine ready task", priority: null });
+      const blockedChild = makeTask({
+        id: 5027,
+        title: "Blocked important child",
+        parentTaskId: 5026,
+        priority: 1,
+        blocked: true,
+      });
+      const blockedTree = makeTask({
+        id: 5026,
+        title: "Blocked tree",
+        children: [blockedChild],
+      });
+      mockedApi.getAgenda.mockResolvedValue({
+        ...makeEmptyAgenda(),
+        dueToday: [makeTask({
+          id: 5025,
+          title: "Deadline attention",
+          dueDate: calendarDateForInstant(new Date().toISOString(), "Europe/Berlin")!,
+        })],
+        unscheduled: [candidateTree, routine, blockedTree],
+      });
+      const { container } = renderWithProviders(<TodayPage />, { locale });
+
+      const importantHeading = await screen.findByText(importantHeadingLabel);
+      expect(screen.getByText("Candidate parent")).toBeVisible();
+      expect(screen.getByText("Important eligible child")).toBeVisible();
+      expect(screen.getByText("Routine child")).toBeVisible();
+      expect(
+        screen.getByRole("button", {
+          name: `Important eligible child — ${importantCue}`,
+        }),
+      ).toBeVisible();
+      expect(importantHeading.closest(".section")).toContainElement(
+        container.querySelector('[data-workitem-id="5021"]'),
+      );
+      expect(container.querySelectorAll('[data-workitem-id="5021"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-workitem-id="5022"]')).toHaveLength(1);
+
+      const available = screen.getByText(availableHeadingLabel).closest("details");
+      expect(available).not.toHaveAttribute("open");
+      await userEvent.click(available!.querySelector("summary")!);
+      expect(screen.getByText("Routine ready task")).toBeVisible();
+      expect(screen.getByText("Blocked tree")).toBeVisible();
+      expect(container.querySelectorAll('[data-workitem-id="5024"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-workitem-id="5026"]')).toHaveLength(1);
+    },
+  );
 
   it("zeigt keinen eigenen Projekte-Abschnitt mehr in der Heute-Ansicht", async () => {
     mockedApi.getAgenda.mockResolvedValue({

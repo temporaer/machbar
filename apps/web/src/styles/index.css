@@ -3432,35 +3432,45 @@ details[open] > .disclosure-summary::after {
   --task-row-surface: color-mix(in srgb, var(--color-danger) 7%, var(--color-surface));
 }
 
-/* Today adds a light urgency cue without changing task status semantics. */
-.task-row-attention-planned {
-  --task-row-accent: var(--color-info);
-  --task-row-surface: color-mix(in srgb, var(--color-info) 7%, var(--color-surface));
+/* Today gives one restrained Eisenhower cue per task, not a second color layer. */
+.task-row-attention-neutral:not(.task-row-surface-waiting):not(.task-row-surface-someday):not(.task-row-surface-done):not(.task-row-surface-cancelled) {
+  --task-row-accent: var(--color-text-muted);
+  --task-row-border: var(--color-border);
+  --task-row-surface: var(--color-surface);
 }
 
-.task-row-attention-overdue {
+.task-row-attention-important-urgent {
   --task-row-accent: var(--color-danger);
+  --task-row-border: color-mix(in srgb, var(--color-danger) 24%, var(--color-border));
   --task-row-surface: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface));
 }
 
-.task-row-attention-due-today {
+.task-row-attention-urgent {
   --task-row-accent: var(--color-warning);
+  --task-row-border: color-mix(in srgb, var(--color-warning) 25%, var(--color-border));
   --task-row-surface: color-mix(in srgb, var(--color-warning) 8%, var(--color-surface));
 }
 
-.task-row-attention-due-soon {
-  --task-row-accent: var(--color-clarification);
-  --task-row-surface: color-mix(in srgb, var(--color-clarification) 7%, var(--color-surface));
-}
-
-.task-row-attention-revisit {
-  --task-row-accent: var(--color-warning);
-  --task-row-surface: color-mix(in srgb, var(--color-warning) 7%, var(--color-surface));
-}
-
-.task-row-attention-available {
+.task-row-attention-important {
   --task-row-accent: var(--color-success);
-  --task-row-surface: color-mix(in srgb, var(--color-success) 6%, var(--color-surface));
+  --task-row-border: color-mix(in srgb, var(--color-success) 22%, var(--color-border));
+  --task-row-surface: color-mix(in srgb, var(--color-success) 7%, var(--color-surface));
+}
+
+.task-row-emphasis-label {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--task-row-accent) 35%, var(--color-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--task-row-accent) 9%, var(--color-surface));
+  color: var(--color-text);
+  font-size: 0.68rem;
+  font-weight: 650;
+  line-height: 1.4;
+  vertical-align: 0.08em;
+  white-space: nowrap;
 }
 
 @media (hover: hover) and (pointer: fine) {
