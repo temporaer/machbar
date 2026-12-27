@@ -1,6 +1,11 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import * as schema from "../src/db/schema.js";
+import { openDb } from "../src/db/client.js";
+import { runMigrations } from "../src/db/migrate.js";
 import { dispatchNotificationEvents } from "../src/notifications/delivery.js";
 import { offerResponsibility, resolveResponsibilityHandoff, listResponsibilityHandoffs } from "../src/domain/responsibilityHandoffs.js";
 import { enqueueOverdueResponsibilityHandoffs } from "../src/notifications/outbox.js";
@@ -22,6 +27,79 @@ describe("responsibility handoffs", () => {
     ctx = createTestContext();
     sender = ctx.handle.db.insert(schema.members).values({ name: "Sender", color: "#123456" }).returning().get().id;
     recipient = ctx.handle.db.insert(schema.members).values({ name: "Recipient", color: "#654321" }).returning().get().id;
+  });
+
+  describe("responsibility handoff reminders across restart", () => {
+    it("delivers a later overdue request once without resending the earlier pending batch", async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "machbar-handoff-reminder-"));
+      const databasePath = path.join(dir, "notifications.sqlite");
+      let handle = openDb(databasePath);
+      try {
+        runMigrations(handle.db);
+        const sender = handle.db.insert(schema.members).values({ name: "Sender", color: "#123456" }).returning().get().id;
+        const recipient = handle.db.insert(schema.members).values({ name: "Recipient", color: "#654321" }).returning().get().id;
+        const subscription = handle.db.insert(schema.pushSubscriptions).values({
+          endpoint: "https://push.example/restart", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en",
+        }).returning().get();
+        const oldTask = insertTestTask(handle.db, { title: "Old task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+        const oldOffer = offerResponsibility(handle.db, "task", oldTask.id, recipient, oldTask.revision, { actorMemberId: sender });
+        handle.db.update(schema.responsibilityHandoffs).set({ requestedAt: "2026-12-24T11:00:00.000Z" })
+          .where(eq(schema.responsibilityHandoffs.id, oldOffer.id)).run();
+
+        const firstDispatch = new Date("2026-12-25T12:00:00.000Z");
+        const payloads: string[] = [];
+        const transport = { send: async (_subscription: unknown, payload: string) => { payloads.push(payload); } };
+        const logger = { error: () => undefined };
+        expect(enqueueOverdueResponsibilityHandoffs(handle.db, firstDispatch)).toBe(1);
+        await dispatchNotificationEvents(handle.db, transport, logger, firstDispatch);
+
+        const newTask = insertTestTask(handle.db, { title: "New task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+        const newOffer = offerResponsibility(handle.db, "task", newTask.id, recipient, newTask.revision, { actorMemberId: sender });
+        handle.db.update(schema.responsibilityHandoffs).set({ requestedAt: "2026-12-25T13:00:00.000Z" })
+          .where(eq(schema.responsibilityHandoffs.id, newOffer.id)).run();
+        handle.close();
+        handle = openDb(databasePath);
+        runMigrations(handle.db);
+
+        const atBoundary = new Date("2026-12-26T13:00:00.000Z");
+        expect(enqueueOverdueResponsibilityHandoffs(handle.db, atBoundary)).toBe(0);
+        await dispatchNotificationEvents(handle.db, transport, logger, atBoundary);
+        expect(payloads).toHaveLength(1);
+        expect(handle.db.select().from(schema.responsibilityHandoffs).all()).toMatchObject([
+          { id: oldOffer.id, status: "pending", overduePushCoveredAt: firstDispatch.toISOString() },
+          { id: newOffer.id, status: "pending", overduePushCoveredAt: null },
+        ]);
+
+        const afterBoundary = new Date("2026-12-26T13:00:00.001Z");
+        expect(enqueueOverdueResponsibilityHandoffs(handle.db, afterBoundary)).toBe(1);
+        await dispatchNotificationEvents(handle.db, transport, logger, afterBoundary);
+        expect(enqueueOverdueResponsibilityHandoffs(handle.db, afterBoundary)).toBe(0);
+        await dispatchNotificationEvents(handle.db, transport, logger, afterBoundary);
+
+        expect(payloads).toHaveLength(2);
+        expect(payloads.map((payload) => JSON.parse(payload).body)).toEqual([
+          expect.stringContaining("A responsibility handoff has been waiting"),
+          expect.stringContaining("A responsibility handoff has been waiting"),
+        ]);
+        expect(handle.db.select().from(schema.responsibilityHandoffs).all()).toMatchObject([
+          { id: oldOffer.id, status: "pending", overduePushCoveredAt: firstDispatch.toISOString() },
+          { id: newOffer.id, status: "pending", overduePushCoveredAt: afterBoundary.toISOString() },
+        ]);
+        const events = handle.db.select().from(schema.notificationEvents).all();
+        expect(events).toHaveLength(2);
+        expect(events).toMatchObject([
+          { kind: "responsibility_handoff_batch", recipientMemberId: recipient, sourceKey: `responsibility-handoff-batch:${recipient}:${oldOffer.id}`, processedAt: firstDispatch.toISOString() },
+          { kind: "responsibility_handoff_batch", recipientMemberId: recipient, sourceKey: `responsibility-handoff-batch:${recipient}:${newOffer.id}`, processedAt: afterBoundary.toISOString() },
+        ]);
+        expect(handle.db.select().from(schema.notificationDeliveries).all()).toMatchObject([
+          { notificationEventId: events[0]!.id, pushSubscriptionId: subscription.id, deliveredAt: firstDispatch.toISOString() },
+          { notificationEventId: events[1]!.id, pushSubscriptionId: subscription.id, deliveredAt: afterBoundary.toISOString() },
+        ]);
+      } finally {
+        handle.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   afterEach(async () => closeTestContext(ctx));
