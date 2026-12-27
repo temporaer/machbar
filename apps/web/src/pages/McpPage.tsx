@@ -205,49 +205,51 @@ export function McpPage() {
           {agents?.length ? (
             <ul className="stack">
               {agents.map((agent) => (
-                <li key={agent.id} className="row-between">
-                  <span>
-                    <strong>{agent.name}</strong>
-                    <small className="list-link-description">
-                      {agent.scope === "work"
-                        ? strings.mcpScopeWork
-                        : strings.mcpScopeHousehold}
-                      {" · "}
-                      {strings.mcpMember}:{" "}
-                      {members.find((member) => member.id === agent.memberId)
-                        ?.name ?? strings.mcpUnknownMember}
-                      {" · "}
-                      {agent.credentialType === "pocket_id"
-                        ? strings.mcpPocketIdCredential
-                        : strings.mcpBearerCredential}
-                      {agent.credentialType === "pocket_id"
-                        ? ` · ${agent.canRead ? strings.mcpReadPermission : ""}${agent.canRead && agent.canWrite ? ", " : ""}${agent.canWrite ? strings.mcpWritePermission : ""}`
-                        : ""}
-                      {agent.revokedAt ? ` · ${strings.mcpRevoked}` : ""}
-                    </small>
-                  </span>
-                  {!agent.revokedAt ? (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={busy}
-                      onClick={() =>
-                        void run(async () => {
-                          await api.revokeMcpAgent(agent.id);
-                          if (created?.agent.id === agent.id) setCreated(null);
-                        })
-                      }
-                    >
-                      {strings.mcpRevoke}
-                    </button>
-                  ) : null}
-                  {agent.credentialType === "pocket_id" && agent.resetUnsafe ? (
-                    <small className="text-muted">
-                      {strings.mcpResetEraMappingDisabled}
-                    </small>
-                  ) : agent.credentialType === "pocket_id" && agent.revokedAt ? (
+                <li key={agent.id} className="stack">
+                  <div className="row-between">
+                    <span>
+                      <strong>{agent.name}</strong>
+                      <small className="list-link-description">
+                        {agent.scope === "work"
+                          ? strings.mcpScopeWork
+                          : strings.mcpScopeHousehold}
+                        {" · "}
+                        {strings.mcpMember}:{" "}
+                        {members.find((member) => member.id === agent.memberId)
+                          ?.name ?? strings.mcpUnknownMember}
+                        {" · "}
+                        {agent.credentialType === "pocket_id"
+                          ? strings.mcpPocketIdCredential
+                          : strings.mcpBearerCredential}
+                        {agent.credentialType === "pocket_id"
+                          ? ` · ${agent.canRead ? strings.mcpReadPermission : ""}${agent.canRead && agent.canWrite ? ", " : ""}${agent.canWrite ? strings.mcpWritePermission : ""}`
+                          : ""}
+                        {agent.revokedAt ? ` · ${strings.mcpRevoked}` : ""}
+                      </small>
+                    </span>
+                    {!agent.revokedAt ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () => {
+                            await api.revokeMcpAgent(agent.id);
+                            if (created?.agent.id === agent.id) setCreated(null);
+                          })
+                        }
+                      >
+                        {strings.mcpRevoke}
+                      </button>
+                    ) : null}
+                  </div>
+                  {agent.credentialType === "pocket_id" && agent.revokedAt ? (
                     <small className="text-muted">
                       {strings.mcpReregisterUnavailable}
+                    </small>
+                  ) : agent.credentialType === "pocket_id" && agent.resetUnsafe ? (
+                    <small className="text-muted">
+                      {strings.mcpResetEraMappingDisabled}
                     </small>
                   ) : null}
                 </li>

@@ -1369,6 +1369,22 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     } finally {
       nowSpy.mockRestore();
     }
+    const headers = {
+      cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, owner.id, 30).token}`,
+      origin: oidc.publicUrl,
+    };
+    const before = (await ctx.app.inject({
+      method: "GET", url: "/api/integrations/mcp/agents", headers,
+    })).json().find((agent: { name: string }) => agent.name === "Previously reset mapping");
+    expect(before).toMatchObject({ resetUnsafe: true, revokedAt: null });
+    const revoked = await ctx.app.inject({
+      method: "DELETE", url: `/api/integrations/mcp/agents/${before.id}`, headers,
+    });
+    expect(revoked.statusCode).toBe(204);
+    const after = (await ctx.app.inject({
+      method: "GET", url: "/api/integrations/mcp/agents", headers,
+    })).json().find((agent: { id: number }) => agent.id === before.id);
+    expect(after).toMatchObject({ resetUnsafe: true, revokedAt: expect.any(String) });
   });
 
   it("rejects concurrent reset attempts and preserves the permanent reservation", async () => {
