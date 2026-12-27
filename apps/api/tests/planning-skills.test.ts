@@ -74,4 +74,39 @@ describe("portable planning doctrine", () => {
     expect(portable.version).toBe(read("skills/DOCTRINE.md").match(/^# Machbar planning doctrine — (.+)$/m)?.[1]);
     expect(portable).not.toHaveProperty("mcpServers");
   });
+
+  it("plans a revisit-only project as a follow-up, not a work commitment", () => {
+    const doctrine = read("skills/DOCTRINE.md");
+    const planning = skill("planning");
+    expect(doctrine).toContain("project `scheduledDate`");
+    expect(doctrine).toContain("not an intended work date");
+    expect(doctrine).toContain("household timezone");
+    expect(doctrine).toContain("child action");
+    expect(planning).toContain("revisit-only project");
+    expect(planning).toContain("not a work commitment");
+  });
+
+  it("reconciles a school email against terminal projects and acknowledges partial results", () => {
+    const doctrine = read("skills/DOCTRINE.md");
+    expect(doctrine).toContain("`machbar_search_projects`");
+    expect(doctrine).toContain('`status: "completed"`');
+    expect(doctrine).toContain('`status: "archived"`');
+    expect(doctrine).toContain("separate searches");
+    expect(doctrine).toContain("`machbar_search`");
+    expect(doctrine).toContain("`includeTerminal`");
+    expect(doctrine).toContain("`machbar_get_household_ai_context`");
+    expect(doctrine).toContain("household");
+    expect(doctrine).toContain("Older connectors");
+    expect(doctrine).toContain("truncated");
+    for (const name of ["intake", "refinement", "review", "planning"]) {
+      expect(skill(name)).toContain("shared doctrine");
+    }
+  });
+
+  it("documents current Codex skill discovery paths", () => {
+    const readme = read("skills/README.md");
+    expect(readme).toContain("$HOME/.agents/skills/");
+    expect(readme).toContain(".agents/skills/");
+    expect(readme).toContain("unverified");
+  });
 });

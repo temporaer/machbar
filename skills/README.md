@@ -29,12 +29,17 @@ migration. All four include the same versioned doctrine.
   been verified** here; do not assume standalone ineligibility proves plugin
   ineligibility, or claim installation succeeded.
 - For local Codex, copy each complete `machbar-*` directory, including
-  `references/`, into `$CODEX_HOME/skills/` (default `~/.codex/skills/`), then
-  restart Codex. Alternatively use Codex's skill installer with the repository
-  path. Connect the Machbar MCP server separately. Invoke e.g.
-  `$machbar-intake` or `$machbar-planning`; on a supported ChatGPT surface use
-  the corresponding skill selection/mention. Verify the skill is discoverable
-  and that the expected MCP app and scope are available before relying on it.
+  `references/`, into `$HOME/.agents/skills/` for personal use or the
+  repository's `.agents/skills/` for repo scope. Older Codex installations
+  may use `$CODEX_HOME/skills/` (default `~/.codex/skills/`); consult that
+  version's documentation rather than assuming legacy discovery. See the
+  [current Codex skill locations](https://developers.openai.com/codex/skills).
+  Connect the Machbar MCP server separately. Check `/skills` or the skill
+  selector and invoke e.g. `$machbar-intake` or `$machbar-planning`; restart
+  Codex if an installed skill does not appear. Local discovery is unverified
+  here because Codex is not installed. On a supported ChatGPT surface use the
+  corresponding skill selection/mention. Verify the expected MCP app and scope
+  are available before relying on it.
 
 For example, ask intake to reconcile a school email, or planning to propose a
 week using the connected calendar. Without calendar, context, complete search
