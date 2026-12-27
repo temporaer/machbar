@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lte, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, notInArray, sql } from "drizzle-orm";
 import type {
   NotificationEntityType,
   NotificationKind,
@@ -16,7 +16,7 @@ export function enqueueOverdueResponsibilityHandoffs(db: Db, now = new Date()): 
   const due = db.select().from(schema.responsibilityHandoffs).where(and(
     eq(schema.responsibilityHandoffs.status, "pending"),
     isNull(schema.responsibilityHandoffs.overduePushCoveredAt),
-    lte(schema.responsibilityHandoffs.requestedAt, cutoff),
+    lt(schema.responsibilityHandoffs.requestedAt, cutoff),
   )).all();
   const groups = new Map<number, typeof due>();
   for (const row of due) groups.set(row.recipientMemberId, [...(groups.get(row.recipientMemberId) ?? []), row]);

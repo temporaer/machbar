@@ -370,7 +370,7 @@ describe("responsibility handoffs", () => {
     expect(response.statusCode).toBe(401);
   });
 
-  it("queues one push batch at 24 hours and durably covers those requests once", () => {
+  it("queues one push batch after 24 hours and durably covers those requests once", () => {
     const now = new Date("2026-12-25T12:00:02.000Z");
     const oldTask = insertTestTask(ctx.handle.db, { title: "Overdue task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     const oldProject = insertTestProject(ctx.handle.db, { title: "Overdue project", status: "active", ownerMemberId: sender });
@@ -389,6 +389,31 @@ describe("responsibility handoffs", () => {
     expect(events[0]).toMatchObject({ kind: "responsibility_handoff_batch", recipientMemberId: recipient, entityTitle: "2" });
     expect(buildNotificationPayload(ctx.handle.db, events[0]!, "en")).toMatchObject({ entity: null, recipientMemberId: recipient, body: expect.stringContaining("2 responsibility handoffs") });
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).all().filter((row) => row.overduePushCoveredAt !== null)).toHaveLength(2);
+  });
+
+  it("covers a pending request only after the 24-hour boundary", () => {
+    const task = insertTestTask(ctx.handle.db, { title: "Boundary task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ endpoint: "https://push.example/subscription", memberId: recipient, p256dh: "p256dh", auth: "auth", locale: "en" }).run();
+    const offer = ctx.handle.db.insert(schema.responsibilityHandoffs).values({
+      workItemId: task.id, entityType: "task", requesterMemberId: sender, recipientMemberId: recipient,
+      status: "pending", requestedAt: "2026-12-24T12:00:00.000Z", revisionAtRequest: task.revision,
+    }).returning().get();
+    const coveredAt = () => ctx.handle.db.select().from(schema.responsibilityHandoffs)
+      .where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.overduePushCoveredAt;
+
+    for (const instant of ["2026-12-25T11:59:59.999Z", "2026-12-25T12:00:00.000Z"]) {
+      expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, new Date(instant))).toBe(0);
+      expect(coveredAt()).toBeNull();
+      expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(0);
+    }
+
+    const after = new Date("2026-12-25T12:00:00.001Z");
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, after)).toBe(1);
+    expect(coveredAt()).toBe(after.toISOString());
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(1);
+    expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, after)).toBe(0);
+    expect(coveredAt()).toBe(after.toISOString());
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(1);
   });
 
   it("recounts unresolved batch members at dispatch", async () => {
