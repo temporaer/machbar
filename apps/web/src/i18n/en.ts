@@ -1394,15 +1394,10 @@ When the person ends the reflection, provide a concise human-readable summary an
   mcpCreateMapping: "Register Pocket ID client",
   mcpMappingCreated:
     "Client mapping saved. Pocket ID access tokens must carry the selected scope and use this issuer and client ID. No credential was stored or shown.",
-  mcpReregister: "Re-register",
-  mcpReregisterSubmit: "Save replacement mapping",
-  mcpReregisterWarning:
-    "This creates a new active mapping and keeps the revoked history. Revocation remains effective for every token already issued.",
-  mcpFreshTokenRequired:
-    "Use a fresh Pocket ID token issued after the reset cutoff. Wait for the 60-second clock-skew window before requesting it.",
-  mcpCancelReregister: "Cancel re-registration",
   mcpReregisterUnavailable:
-    "This mapping cannot be safely reset. Provision a new Pocket ID client.",
+    "Reset is unavailable because Machbar cannot prove Pocket ID's token issuance time is bounded by its clock. An older token could later gain new grants. Provision a new Pocket ID client with a new client ID.",
+  mcpResetEraMappingDisabled:
+    "This replacement mapping is disabled because an older token could later gain its grants. Revoke it and provision a new Pocket ID client with a new client ID.",
   mcpMember: "Member",
   mcpUnknownMember: "Unknown member",
   mcpPermissions: "Read/write permissions",
@@ -1868,11 +1863,11 @@ When the person ends the reflection, provide a concise human-readable summary an
     mcp_agent_permission_required:
       "Select at least one MCP operation permission.",
     mcp_agent_client_already_registered:
-      "This Pocket ID client is already reserved. If it has a revoked mapping owned by this member, use Re-register below; otherwise provision a new client ID.",
+      "This Pocket ID client is already reserved. Provision a new Pocket ID client with a new client ID.",
     mcp_oauth_member_unlinked:
       "The Pocket ID account is not linked to an existing Machbar person.",
     mcp_agent_reregistration_not_allowed:
-      "This mapping cannot be safely re-registered. Provision a new Pocket ID client.",
+      "Safe re-registration cannot be guaranteed with this Pocket ID issuer. Provision a new Pocket ID client with a new client ID.",
     mcp_oauth_provider_unavailable:
       "The MCP OAuth identity provider is temporarily unavailable.",
     mcp_rate_limit_exceeded:

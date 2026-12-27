@@ -1339,15 +1339,10 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   mcpCreateMapping: "Pocket-ID-Client registrieren",
   mcpMappingCreated:
     "Client-Zuordnung gespeichert. Pocket-ID-Zugriffstoken müssen den ausgewählten Berechtigungsumfang sowie diesen Aussteller und diese Client-ID enthalten. Es wurde kein Zugangsschlüssel gespeichert oder angezeigt.",
-  mcpReregister: "Erneut registrieren",
-  mcpReregisterSubmit: "Ersatz-Zuordnung speichern",
-  mcpReregisterWarning:
-    "Dies erstellt eine neue aktive Zuordnung und behält den Widerrufsverlauf. Bereits ausgestellte Token bleiben widerrufen.",
-  mcpFreshTokenRequired:
-    "Verwende ein neues Pocket-ID-Token, das nach dem Zurücksetzungsstichtag ausgestellt wurde. Warte wegen der 60-sekündigen Uhrabweichung, bevor du es anforderst.",
-  mcpCancelReregister: "Erneute Registrierung abbrechen",
   mcpReregisterUnavailable:
-    "Diese Zuordnung kann nicht sicher zurückgesetzt werden. Richte einen neuen Pocket-ID-Client ein.",
+    "Zurücksetzen ist nicht möglich, da Machbar nicht nachweisen kann, dass Pocket IDs Token-Ausstellungszeit durch seine Uhr begrenzt ist. Ein älteres Token könnte später neue Berechtigungen erhalten. Richte einen neuen Pocket-ID-Client mit einer neuen Client-ID ein.",
+  mcpResetEraMappingDisabled:
+    "Diese Ersatz-Zuordnung ist deaktiviert, da ein älteres Token später ihre Berechtigungen erhalten könnte. Widerrufe sie und richte einen neuen Pocket-ID-Client mit einer neuen Client-ID ein.",
   mcpMember: "Mitglied",
   mcpUnknownMember: "Unbekanntes Mitglied",
   mcpPermissions: "Lese-/Schreibberechtigungen",
@@ -1816,11 +1811,11 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
     mcp_agent_permission_required:
       "Wähle mindestens eine MCP-Berechtigung aus.",
     mcp_agent_client_already_registered:
-      "Dieser Pocket-ID-Client ist bereits reserviert. Wenn er eine widerrufene Zuordnung dieses Mitglieds hat, nutze unten „Erneut registrieren“; andernfalls richte eine neue Client-ID ein.",
+      "Dieser Pocket-ID-Client ist bereits reserviert. Richte einen neuen Pocket-ID-Client mit einer neuen Client-ID ein.",
     mcp_oauth_member_unlinked:
       "Das Pocket-ID-Konto ist keiner vorhandenen Machbar-Person zugeordnet.",
     mcp_agent_reregistration_not_allowed:
-      "Diese Zuordnung kann nicht sicher erneut registriert werden. Richte einen neuen Pocket-ID-Client ein.",
+      "Eine sichere erneute Registrierung kann mit diesem Pocket-ID-Aussteller nicht garantiert werden. Richte einen neuen Pocket-ID-Client mit einer neuen Client-ID ein.",
     mcp_oauth_provider_unavailable:
       "Der MCP-OAuth-Identitätsanbieter ist vorübergehend nicht erreichbar.",
     mcp_rate_limit_exceeded:
