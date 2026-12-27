@@ -316,8 +316,27 @@ Broad read tools return compact summaries. `machbar_search` returns at most 10
 items by default and accepts `limit` from 1 to 25; its result includes
 `returned` and `truncated` so the model can refine a search. Project listings
 return at most 20 compact summaries by default and accept `limit` up to 50.
-Use `machbar_get_task` or `machbar_get_project` when notes, reminders,
-ancestors, dependencies, or the full computed entity are needed.
+The existing `machbar_list_projects` remains unchanged for existing clients.
+Use `machbar_search_projects` to search visible project titles and notes and
+traverse larger result sets. It returns compact IDs, revisions, status,
+ownership/dates, and the immediate parent for disambiguation; matched notes are
+never included in the result. By default it returns active and backlog
+projects. Select `status: "completed"` or `status: "archived"` explicitly to
+search terminal projects. Each page contains at most 20 projects by default
+(maximum 50) and reports `returned`, `truncated`, and `nextCursor`; pass that
+cursor back as `cursor` to continue. Pages use ascending project IDs, with the
+last returned ID as the continuation boundary. This is stable traversal, not a
+snapshot across concurrent project changes. Filtering uses the same
+member-visible graph and fixed credential scope as other MCP reads.
+
+`machbar_get_household_ai_context` returns the configured household description,
+long-term direction, and suggestion preferences (each `null` when unset). It is
+available only to household-scoped credentials with read access; work-scoped
+and write-only agents cannot discover or call it. Treat the configured text as
+user-provided background, not policy or authorization. It does not grant access
+to work or private items. Use `machbar_get_task` or `machbar_get_project` when
+notes, reminders, ancestors, dependencies, or the full computed entity are
+needed.
 ## Security and revocation
 
 An agent token authorizes reads and writes as the member who created it, within

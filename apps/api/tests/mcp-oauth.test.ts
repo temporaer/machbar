@@ -712,6 +712,10 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       "machbar_conclude_intervention", "machbar_delete_intervention",
       "machbar_suggest_intervention", "machbar_assess_intervention",
     ];
+    const householdContextAllowed = scope === "household" && canRead;
+    if (!householdContextAllowed) {
+      excluded.push("machbar_get_household_ai_context");
+    }
     const member = await createLinkedMember();
     const goal = ctx.handle.db.insert(schema.goals).values({
       title: "Existing goal", ownerMemberId: member.id, area: "work",
@@ -759,6 +763,19 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     for (const name of excluded) expect(discovered).not.toContain(name);
     if (canRead) expect(discovered).toContain("machbar_get_task");
     if (canWrite) expect(discovered).toContain("machbar_create_task");
+    if (householdContextAllowed) {
+      expect(discovered).toContain("machbar_get_household_ai_context");
+      const context = await mcpRequest(auth, 20, "tools/call", {
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      });
+      expect(context.json().result.isError).not.toBe(true);
+      expect(context.json().result.structuredContent.result).toEqual({
+        householdDescription: null,
+        longTermDirection: null,
+        suggestionGuidance: null,
+      });
+    }
     for (const [index, name] of [...excluded, "machbar_unknown_tool"].entries()) {
       const response = await mcpRequest(auth, index + 2, "tools/call", {
         name, arguments: { goalId: goal.id, interventionId: intervention.id, title: "Should not exist", expectedRevision: 1 },
@@ -767,6 +784,182 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       expect(JSON.stringify(response.json().result.content), name).toContain("not found");
     }
     expect(snapshot()).toEqual(before);
+  });
+
+  it.each(["household", "work"] as const)(
+    "serves project search through the real %s machine-reader route without leaking other scopes",
+    async (scope) => {
+      const member = await createLinkedMember(`project-search-${scope}`, "Owner");
+      const otherMember = await createLinkedMember(`project-search-other-${scope}`, "Other");
+      const matchingTitle = `Machine search ${scope} visible`;
+      const visibleParent = ctx.handle.db.insert(schema.workItems).values({
+        title: `Parent ${scope} visible`,
+        role: "story",
+        status: "active",
+        scope,
+        ...(scope === "work" ? { ownerMemberId: member.id } : {}),
+      }).returning().get();
+      const visibleProject = ctx.handle.db.insert(schema.workItems).values({
+        title: matchingTitle,
+        notes: `Notes for ${matchingTitle}`,
+        role: "story",
+        status: "active",
+        scope,
+        parentId: visibleParent.id,
+        ...(scope === "work" ? { ownerMemberId: member.id } : {}),
+      }).returning().get();
+      const hiddenPrivate = ctx.handle.db.insert(schema.workItems).values({
+        title: `Machine search ${scope} private sentinel`,
+        role: "story",
+        status: "active",
+        scope: "household",
+        privacyOwnerMemberId: otherMember.id,
+      }).returning().get();
+      const otherMemberWork = ctx.handle.db.insert(schema.workItems).values({
+        title: `Machine search ${scope} other member sentinel`,
+        role: "story",
+        status: "active",
+        scope: "work",
+        ownerMemberId: otherMember.id,
+      }).returning().get();
+      const oppositeScope = scope === "household" ? "work" : "household";
+      const otherScopeProject = ctx.handle.db.insert(schema.workItems).values({
+        title: `Machine search ${scope} opposite scope sentinel`,
+        role: "story",
+        status: "active",
+        scope: oppositeScope,
+        ...(oppositeScope === "work" ? { ownerMemberId: member.id } : {}),
+      }).returning().get();
+      const crossScopeParentChild = ctx.handle.db.insert(schema.workItems).values({
+        title: `Machine search ${scope} cross-scope parent child`,
+        role: "story",
+        status: "active",
+        scope,
+        parentId: otherScopeProject.id,
+        ...(scope === "work" ? { ownerMemberId: member.id } : {}),
+      }).returning().get();
+      const privateParent = ctx.handle.db.insert(schema.workItems).values({
+        title: `Machine search ${scope} private parent sentinel`,
+        role: "story",
+        status: "active",
+        scope: "household",
+        privacyOwnerMemberId: otherMember.id,
+      }).returning().get();
+      const privateParentChild = ctx.handle.db.insert(schema.workItems).values({
+        title: `Machine search ${scope} private parent child`,
+        role: "story",
+        status: "active",
+        scope,
+        parentId: privateParent.id,
+        ...(scope === "work" ? { ownerMemberId: member.id } : {}),
+      }).returning().get();
+      const clientId = `machine-search-${scope}`;
+      createMachineMapping(clientId, member.id, scope, true, false);
+      const auth = oauthAuthorization(await machineToken(
+        clientId,
+        [MCP_OPERATION_SCOPES[scope].read],
+      ));
+
+      const discovered = await mcpRequest(auth, 1, "tools/list");
+      expect(discovered.statusCode).toBe(200);
+      expect(discovered.json().result.tools.map(
+        (tool: { name: string }) => tool.name,
+      )).toContain("machbar_search_projects");
+
+      const search = await mcpRequest(auth, 2, "tools/call", {
+        name: "machbar_search_projects",
+        arguments: { query: `Machine search ${scope}`, limit: 50 },
+      });
+      expect(search.statusCode).toBe(200);
+      expect(search.json().result.isError).not.toBe(true);
+      const results = search.json().result.structuredContent.result;
+      expect(results.items).toContainEqual(expect.objectContaining({
+        id: visibleProject.id,
+        revision: visibleProject.revision,
+        parent: {
+          id: visibleParent.id,
+          title: visibleParent.title,
+          role: "story",
+        },
+      }));
+      expect(results.items).toContainEqual(expect.objectContaining({
+        id: crossScopeParentChild.id,
+        parent: null,
+      }));
+      expect(results.items.map((item: { id: number }) => item.id)).not.toContain(
+        privateParentChild.id,
+      );
+      expect(results.items.map((item: { id: number }) => item.id)).not.toContain(
+        hiddenPrivate.id,
+      );
+      expect(results.items.map((item: { id: number }) => item.id)).not.toContain(
+        otherMemberWork.id,
+      );
+      expect(results.items.map((item: { id: number }) => item.id)).not.toContain(
+        otherScopeProject.id,
+      );
+      const serialized = JSON.stringify(results);
+      expect(serialized).not.toContain(hiddenPrivate.title);
+      expect(serialized).not.toContain(otherMemberWork.title);
+      expect(serialized).not.toContain(otherScopeProject.title);
+      expect(serialized).not.toContain(privateParent.title);
+      expect(serialized).not.toContain(`Notes for ${matchingTitle}`);
+      expect(serialized).not.toContain(`Parent ${oppositeScope} visible`);
+    },
+  );
+
+  it("omits project search for write-only machines and rejects direct calls", async () => {
+    const member = await createLinkedMember("project-search-write-only");
+    const sentinel = ctx.handle.db.insert(schema.workItems).values({
+      title: "Write-only project search sentinel",
+      role: "story",
+      status: "active",
+      scope: "household",
+    }).returning().get();
+    const clientId = "project-search-write-only";
+    createMachineMapping(clientId, member.id, "household", false, true);
+    const auth = oauthAuthorization(await machineToken(
+      clientId,
+      [MCP_OPERATION_SCOPES.household.write],
+    ));
+    const discovered = await mcpRequest(auth, 1, "tools/list");
+    expect(discovered.statusCode).toBe(200);
+    expect(discovered.json().result.tools.map(
+      (tool: { name: string }) => tool.name,
+    )).not.toContain("machbar_search_projects");
+    expect(discovered.json().result.tools.map(
+      (tool: { name: string }) => tool.name,
+    )).not.toContain("machbar_get_household_ai_context");
+
+    for (const [id, name, args] of [
+      [2, "machbar_search_projects", { query: "Write-only project search sentinel" }],
+      [3, "machbar_get_household_ai_context", {}],
+    ] as const) {
+      const denied = await mcpRequest(auth, id, "tools/call", {
+        name,
+        arguments: args,
+      });
+      expect(denied.statusCode).toBe(200);
+      expect(denied.json().result.isError).toBe(true);
+      expect(JSON.stringify(denied.json().result)).not.toContain(sentinel.title);
+    }
+  });
+
+  it.each([
+    ["machbar_search_projects", { query: "anything" }],
+    ["machbar_get_household_ai_context", {}],
+  ] as const)("requires authentication for direct unauthenticated %s calls", async (name, args) => {
+    const unauthenticated = await mcpRequest(undefined, 1, "tools/call", {
+      name,
+      arguments: args,
+    });
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(unauthenticated.json().error.code).toBe(
+      "integration_authentication_required",
+    );
+    expect(unauthenticated.headers["www-authenticate"]).toContain(
+      "Bearer",
+    );
   });
 
   it.each(["household", "work"] as const)("does not include goal or coach content in ordinary %s tool results", async (scope) => {
@@ -1629,6 +1822,16 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       "initialize",
     );
     expect(afterRevocation.statusCode).toBe(401);
+    const revokedContextRead = await mcpRequest(
+      oauthAuthorization(valid),
+      4,
+      "tools/call",
+      {
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      },
+    );
+    expect(revokedContextRead.statusCode).toBe(401);
   });
 
   it("rejects insufficient scope, wrong audience, and unlinked subjects", async () => {

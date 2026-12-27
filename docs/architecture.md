@@ -938,7 +938,12 @@ secrets, authorization codes, or refresh tokens.
 
 `apps/api/src/mcp/tools.ts` is an adapter over the same graph projections,
 domain commands, revision checks, and transaction boundaries used by REST
-routes. MCP must not become a second mutation architecture.
+routes. Project search pages the member-visible graph by stable project ID,
+matches titles and notes without returning notes, and includes terminal projects
+only when explicitly filtered. The household AI context MCP read reuses
+`getHouseholdAiContext` and is limited to household-scope readers; context text
+is background data and grants no access to work or private items. MCP must not
+become a second mutation architecture.
 
 ---
 
