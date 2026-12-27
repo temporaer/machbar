@@ -297,9 +297,9 @@ describe("AllPage", () => {
       .toHaveAttribute("href", "https://www.source.example/material");
     const preview = document.querySelector(".material-card-notes")!;
     expect(preview).toHaveTextContent("Weitere Hinweise");
-    expect(within(preview).getByRole("link", { name: "Weitere Hinweise" }))
+    expect(within(preview as HTMLElement).getByRole("link", { name: "Weitere Hinweise" }))
       .toHaveAttribute("href", "https://other.example");
-    expect(within(preview).getByRole("link", { name: "info@example.org" }))
+    expect(within(preview as HTMLElement).getByRole("link", { name: "info@example.org" }))
       .toHaveAttribute("href", "mailto:info@example.org");
     expect(document.querySelector('img[src="/api/integrations/paperless/documents/72/thumbnail"]'))
       .toBeInTheDocument();
