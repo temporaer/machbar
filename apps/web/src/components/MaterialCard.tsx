@@ -32,6 +32,12 @@ export function MaterialCard({
   const strings = useStrings();
   const dispatch = useWorkItemCommands();
   const content = parseReferenceContent(task.notes);
+  const primaryWebLinkDomain = content.primaryWebLink
+    ? sourceDomain(content.primaryWebLink.url)
+    : "";
+  const primaryWebLinkLabelMatchesDomain =
+    content.primaryWebLink?.label.toLowerCase().replace(/^www\./, "") ===
+    primaryWebLinkDomain.toLowerCase();
   const icon = content.primaryWebLink
     ? "openProject"
     : content.paperlessAttachments.length > 0
@@ -65,12 +71,14 @@ export function MaterialCard({
           href={content.primaryWebLink.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`${strings.openLink}: ${sourceDomain(content.primaryWebLink.url)}`}
+          aria-label={`${strings.openLink}: ${content.primaryWebLink.label}${
+            !primaryWebLinkLabelMatchesDomain ? `, ${primaryWebLinkDomain}` : ""
+          }`}
         >
           <span>{content.primaryWebLink.label}</span>
-          {content.primaryWebLink.label !== sourceDomain(content.primaryWebLink.url) ? (
+          {!primaryWebLinkLabelMatchesDomain ? (
             <span className="material-card-source-domain">
-              {sourceDomain(content.primaryWebLink.url)}
+              {primaryWebLinkDomain}
             </span>
           ) : null}
           <span aria-hidden="true">↗</span>
@@ -80,6 +88,7 @@ export function MaterialCard({
         <MarkdownNotes
           value={content.remainingText}
           className="material-card-notes"
+          allowExternalImages={false}
         />
       ) : null}
       {content.paperlessAttachments.length > 0 ? (

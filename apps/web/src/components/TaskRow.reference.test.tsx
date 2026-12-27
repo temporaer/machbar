@@ -110,17 +110,73 @@ describe("TaskRow – reference presentation", () => {
       kind: "reference",
       title: "Reiseunterlagen",
       notes:
-        "[Reiseplan](https://travel.example/plan)\n\nPersönliche Notiz\n\n[Hotel](https://hotel.example)\n\n![Beleg](paperless:41)\n\n[Ticket](paperless:42)",
+        "[Reiseplan](https://travel.example/plan)\n\nPersönliche Notiz\n\n[Hotel](https://hotel.example)\n\n![Extern](https://tracker.example/pixel.png)\n\n![Relativ](/tracking-pixel.png)\n\n![Beleg](paperless:41)\n\n[Ticket](paperless:42)",
     });
     renderWithProviders(<TaskOutline tasks={[reference]} emptyMessage="Nichts da" />);
 
     const card = (await screen.findByText("Reiseunterlagen")).closest("article")!;
-    expect(within(card).getByRole("link", { name: "Link öffnen: travel.example" }))
+    expect(within(card).getByRole("link", { name: "Link öffnen: Reiseplan, travel.example" }))
       .toHaveAttribute("href", "https://travel.example/plan");
     expect(within(card).getByRole("link", { name: "Hotel" }))
       .toHaveAttribute("href", "https://hotel.example");
     expect(within(card).getByText("Persönliche Notiz")).toBeInTheDocument();
     expect(card.querySelectorAll(".paperless-attachment-tile")).toHaveLength(2);
+    expect(card.querySelectorAll("img")).toHaveLength(2);
+    expect(Array.from(card.querySelectorAll("img")).every(image =>
+      image.getAttribute("src")?.startsWith("/paperless/"),
+    )).toBe(true);
+  });
+
+  it.each([
+    [
+      "de",
+      "Link öffnen: Reiseplan, travel.example",
+      "Link öffnen: travel.example",
+      "Link öffnen: www.Travel.example",
+    ],
+    [
+      "en",
+      "Open link: Reiseplan, travel.example",
+      "Open link: travel.example",
+      "Open link: www.Travel.example",
+    ],
+  ] as const)("keeps named and bare bookmark labels accessible in %s", async (
+    locale,
+    namedAccessibleName,
+    bareAccessibleName,
+    wwwAccessibleName,
+  ) => {
+    const named = makeTask({
+      id: 5,
+      kind: "reference",
+      title: "Named source",
+      notes: "[Reiseplan](https://travel.example/plan)\n\n[Stadtplan](https://travel.example/map)",
+    });
+    const bare = makeTask({
+      id: 6,
+      kind: "reference",
+      title: "Bare source",
+      notes: "https://travel.example/overview",
+    });
+    const wwwNamed = makeTask({
+      id: 7,
+      kind: "reference",
+      title: "WWW source",
+      notes: "[www.Travel.example](https://www.travel.example/domain)",
+    });
+    renderWithProviders(
+      <TaskOutline tasks={[named, bare, wwwNamed]} emptyMessage="Nothing here" />,
+      { locale },
+    );
+
+    expect(await screen.findByRole("link", { name: namedAccessibleName }))
+      .toHaveAttribute("href", "https://travel.example/plan");
+    expect(screen.getByRole("link", { name: "Stadtplan" }))
+      .toHaveAttribute("href", "https://travel.example/map");
+    expect(screen.getByRole("link", { name: bareAccessibleName }))
+      .toHaveAttribute("href", "https://travel.example/overview");
+    expect(screen.getByRole("link", { name: wwwAccessibleName }))
+      .toHaveAttribute("href", "https://www.travel.example/domain");
   });
 
   it.each([

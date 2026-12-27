@@ -967,7 +967,7 @@ describe("ProjectDetailPage task explanations", () => {
     expect(within(taskSection).getByRole("article").querySelector(".material-card-icon")).toBeTruthy();
     expect(within(taskSection).getByText("Versicherung prüfen")).toBeVisible();
     expect(within(taskSection).getByRole("link", {
-      name: `${strings.openLink}: insurance.example`,
+      name: `${strings.openLink}: Quelle, insurance.example`,
     })).toHaveAttribute("href", "https://www.insurance.example/policy");
     expect(within(taskSection).getByRole("link", { name: "Dokument" }))
       .toHaveAttribute("href", "/api/integrations/paperless/documents/8/download");

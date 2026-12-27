@@ -305,6 +305,12 @@ test("canonical priority edits refresh Today’s important-work partition", asyn
 test("material cards keep mixed content and independent actions in both views", async ({ page }, testInfo) => {
   const longTitle = `Parent${"x".repeat(160)}`;
   const domain = `${"a".repeat(60)}.example.com`;
+  const unsolicitedImageRequests: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("tracking-pixel.png")) {
+      unsolicitedImageRequests.push(request.url());
+    }
+  });
   const projectResponse = await page.request.post("/api/projects", {
     data: { title: longTitle },
   });
@@ -327,7 +333,7 @@ test("material cards keep mixed content and independent actions in both views", 
       kind: "reference",
       projectId: project.id,
       parentTaskId: parent.id,
-      notes: `[Quelle](https://${domain}/path)\n\n${"Notes ".repeat(80)} [Further reading](https://other.example)\n\n![Beleg](paperless:41)\n\n[Ticket](paperless:42)`,
+      notes: `[Quelle](https://${domain}/path)\n\n${"Notes ".repeat(80)} [Reiseplan](https://${domain}/plan) [Further reading](https://other.example)\n\n![Extern](https://tracker.example/tracking-pixel.png)\n\n![Relativ](/tracking-pixel.png)\n\n![Beleg](paperless:41)\n\n[Ticket](paperless:42)`,
     },
   });
   expect(materialResponse.status()).toBe(201);
@@ -360,11 +366,13 @@ test("material cards keep mixed content and independent actions in both views", 
     await expect(card.locator(".material-card-icon svg")).toHaveCount(1);
     await expect(card.locator(".material-card-kind")).toHaveText("Material");
     const open = card.getByRole("button", { name: `Material öffnen: ${title}` });
-    const source = card.getByRole("link", { name: `Link öffnen: ${domain}` });
+    const source = card.getByRole("link", { name: `Link öffnen: Quelle, ${domain}` });
     await expect(source).toBeVisible();
     await expect(source).toHaveAttribute("href", `https://${domain}/path`);
     await expect(source).toHaveAttribute("target", "_blank");
     await expect(source).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(card.getByRole("link", { name: "Reiseplan" }))
+      .toHaveAttribute("href", `https://${domain}/plan`);
     await expect(card.getByRole("link", { name: "Further reading" }))
       .toHaveAttribute("href", "https://other.example");
     await expect(card.locator(".paperless-attachment-tile")).toHaveCount(2);
@@ -372,7 +380,14 @@ test("material cards keep mixed content and independent actions in both views", 
     expect(await open.evaluate(node => node.closest("a"))).toBeNull();
     expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    await expect(card.locator(".material-card-notes a")).toHaveCount(1);
+    await expect(card.locator(".material-card-notes a")).toHaveCount(2);
+    const materialImages = await card.locator("img").evaluateAll(images =>
+      images.map(image => image.getAttribute("src")),
+    );
+    expect(materialImages).toContain("/api/integrations/paperless/documents/41/thumbnail");
+    expect(materialImages.every(src =>
+      src?.startsWith("/api/integrations/paperless/documents/"),
+    )).toBe(true);
     // The Pixel emulation has no hardware keyboard, so its Tab focus order is
     // not representative. Keep the keyboard-accessibility assertion on desktop.
     if (!testInfo.project.use.isMobile) {
@@ -383,6 +398,7 @@ test("material cards keep mixed content and independent actions in both views", 
       await expect(source).not.toBeFocused();
     }
   }
+  expect(unsolicitedImageRequests).toEqual([]);
 
   await page.goto(`/#/projects/${project.id}`);
   const projectCard = page.locator(".material-card").filter({ hasText: title });
@@ -426,7 +442,7 @@ test("material cards keep mixed content and independent actions in both views", 
   await page.getByRole("button", { name: "English", exact: true }).click();
   await page.goto(`/#/projects/${project.id}`);
   await expect(page.locator(".material-card").filter({ hasText: title })
-    .getByRole("link", { name: `Open link: ${domain}` })).toBeVisible();
+    .getByRole("link", { name: `Open link: Quelle, ${domain}` })).toBeVisible();
 
   const deletion = await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
   expect(deletion.ok()).toBe(true);
