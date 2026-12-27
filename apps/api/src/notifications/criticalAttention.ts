@@ -3,6 +3,8 @@ import type { Agenda, ProjectAgendaEntry, Task } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { buildAgenda } from "../domain/agenda.js";
+import { createAgendaSelection } from "../domain/agendaSelection.js";
+import { addCalendarDays } from "../domain/calendarDate.js";
 import { householdToday, householdTimezone } from "../domain/householdCalendar.js";
 import { Graph } from "../domain/graph.js";
 import { listResponsibilityHandoffs } from "../domain/responsibilityHandoffs.js";
@@ -69,10 +71,17 @@ function agendaTasks(
   );
   const merge = (section: "overdue" | "dueToday" | "dueSoon") =>
     [...new Map(agendas.flatMap((agenda) => agenda[section]).map((task) => [task.id, task])).values()];
+  const selections = (["mine", "work"] as const).map((scope) =>
+    createAgendaSelection(graph, { now: nowIso, executionDate: today, memberId, scope, householdTimezone: timezone }),
+  );
   return {
     overdue: merge("overdue"),
     dueToday: merge("dueToday"),
-    dueSoon: merge("dueSoon"),
+    dueSoon: graph.allTasks().filter((task) =>
+      task.dueDate !== null && task.dueDate > today &&
+      task.dueDate <= addCalendarDays(today, NEAR_DEADLINE_DAYS) &&
+      selections.some((selection) => selection.isDeadlineAttentionTask(task)),
+    ),
     projects: [...new Map(agendas.flatMap((agenda) => agenda.projects)
       .map((entry) => [entry.project.id, entry])).values()],
   };

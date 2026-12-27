@@ -194,6 +194,62 @@ describe("critical attention fallback", () => {
       .toBe(JSON.stringify({ overdue: 0, today: 1, overdueProject: 0, todayProject: 0, important: 0, incoming: 0, declined: 0 }));
   });
 
+    it("keeps important real deadlines eligible regardless of Today planning lanes", async () => {
+      const recipient = member();
+      const other = member("Other");
+      subscribe(recipient.id);
+      setPresence(recipient.id, "2026-04-01T11:00:00.000Z");
+      insertTestTask(ctx.handle.db, {
+        title: "Planned",
+        dueDate: "2026-04-03",
+        scheduledDate: "2026-04-02",
+        priority: 1,
+        ownerMemberId: recipient.id,
+        ownerInheritanceMode: "explicit",
+      });
+      insertTestTask(ctx.handle.db, {
+        title: "Revisit",
+        dueDate: "2026-04-03",
+        revisitAt: "2026-04-02T10:00:00.000Z",
+        priority: 2,
+      });
+      const changed = insertTestTask(ctx.handle.db, {
+        title: "Planned after enqueue",
+        dueDate: "2026-04-03",
+        priority: 1,
+      });
+      insertTestTask(ctx.handle.db, {
+        title: "Other owner",
+        dueDate: "2026-04-03",
+        scheduledDate: "2026-04-02",
+        priority: 1,
+        ownerMemberId: other.id,
+        ownerInheritanceMode: "explicit",
+      });
+      insertTestTask(ctx.handle.db, {
+        title: "Completed",
+        dueDate: "2026-04-03",
+        scheduledDate: "2026-04-02",
+        priority: 1,
+        status: "done",
+      });
+
+      expect(enqueueCriticalAttention(ctx.handle.db, now)).toBe(1);
+      const event = ctx.handle.db.select().from(schema.notificationEvents).get()!;
+      expect(JSON.parse(event.entityTitle).important).toBe(3);
+      ctx.handle.db.update(schema.workItems)
+        .set({ scheduledDate: "2026-04-02" })
+        .where(eq(schema.workItems.id, changed.id)).run();
+      const sent: string[] = [];
+      await dispatchNotificationEvents(
+        ctx.handle.db,
+        { send: async (_device, payload) => { sent.push(payload); } },
+        { error: vi.fn() },
+        now,
+      );
+      expect(JSON.parse(sent[0]!).body).toContain("3 important");
+    });
+
   it("includes open project deadlines without inheriting task priority", () => {
     const recipient = member();
     subscribe(recipient.id);
