@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { changeStreamUrl } from "./api";
+import { api } from "./api";
 import { getClientId } from "./clientId";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { Query } from "@tanstack/react-query";
@@ -17,6 +18,7 @@ import { createReadQueryClient, invalidateReads } from "./queryClient";
 export const DISCONNECTED_POLL_MS = 120_000;
 export const TIMED_ELIGIBILITY_REFRESH_MS = 60_000;
 export const EXTERNAL_REFRESH_INTERVAL_MS = 1_000;
+export const FOREGROUND_PRESENCE_INTERVAL_MS = 5 * 60 * 1_000;
 
 // Temporary incident diagnostics, opt-in per tab. Never log event payloads.
 function refreshDiagnostic(reason: string, version: number) {
@@ -46,9 +48,11 @@ const RefreshContext = createContext<RefreshContextValue | null>(null);
 export function RefreshProvider({
   children,
   remoteSyncEnabled = false,
+  trackForeground = false,
 }: {
   children: ReactNode;
   remoteSyncEnabled?: boolean;
+  trackForeground?: boolean;
 }) {
   const [version, setVersion] = useState(0);
   const [queryClient] = useState(createReadQueryClient);
@@ -58,6 +62,7 @@ export function RefreshProvider({
   const diagnosticVersion = useRef(0);
   const latestInvalidation = useRef<Promise<void> | null>(null);
   const deferredQueryTimers = useRef(new Map<Query, ReturnType<typeof setTimeout>>());
+  const lastPresenceWriteAt = useRef<number | null>(null);
   const clearDeferredQueryTimers = useCallback(() => {
     for (const timer of deferredQueryTimers.current.values()) clearTimeout(timer);
     deferredQueryTimers.current.clear();
@@ -82,6 +87,34 @@ export function RefreshProvider({
       }
     })();
   }, [clearDeferredQueryTimers, queryClient]);
+
+  useEffect(() => {
+    if (!trackForeground) {
+      lastPresenceWriteAt.current = null;
+      return;
+    }
+    const recordIfDue = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (
+        lastPresenceWriteAt.current !== null &&
+        now - lastPresenceWriteAt.current < FOREGROUND_PRESENCE_INTERVAL_MS
+      ) return;
+      lastPresenceWriteAt.current = now;
+      void api.recordForegroundPresence().catch(() => undefined);
+    };
+    recordIfDue();
+    const onForeground = () => recordIfDue();
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
+    const interval = window.setInterval(recordIfDue, FOREGROUND_PRESENCE_INTERVAL_MS);
+    return () => {
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
+      window.clearInterval(interval);
+      lastPresenceWriteAt.current = null;
+    };
+  }, [trackForeground]);
   const bump = useCallback(() => invalidate("mutation"), [invalidate]);
   const bumpAfterQuery = useCallback((deferredQuery: Query, delayMs = 3_000) => {
     clearDeferredQueryTimers();

@@ -109,6 +109,13 @@ export const members = sqliteTable("members", {
   color: text("color").notNull(),
 });
 
+export const memberForegroundPresence = sqliteTable("member_foreground_presence", {
+  memberId: integer("member_id")
+    .primaryKey()
+    .references(() => members.id, { onDelete: "cascade" }),
+  lastForegroundAt: text("last_foreground_at").notNull(),
+});
+
 export const memberActivityDigestState = sqliteTable(
   "member_activity_digest_state",
   {

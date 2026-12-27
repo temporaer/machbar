@@ -637,7 +637,15 @@ export function paperlessDocumentDownloadUrl(id: number): string {
 }
 
 export const api = {
-
+  recordForegroundPresence: async () => {
+    const response = await fetch(apiUrl("/presence/foreground"), {
+      method: "POST",
+    });
+    if (response.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("machbar:authentication-required"));
+    }
+    if (!response.ok) throw new Error("Foreground presence update failed.");
+  },
   getAuthStatus: () => request<AuthStatus>("/auth/status"),
   getResponsibilityHandoffs: () => request<ResponsibilityHandoff[]>("/responsibility-handoffs"),
   offerResponsibility: (input: { entityType: "task" | "project"; workItemId: number; recipientMemberId: number; expectedRevision: number }) =>
