@@ -3,12 +3,14 @@ import { calendarDateForInstant, type ReviewItem } from "@machbar/shared";
 import { randomUUID } from "node:crypto";
 
 const pageErrors = new WeakMap<Page, string[]>();
+const memberIds = new WeakMap<Page, number>();
 test.beforeEach(async ({ page, request }) => {
   const errors: string[] = []; pageErrors.set(page, errors);
   page.on("pageerror", error => errors.push(error.message));
   const result = await request.post("/api/members", { data: { name: `Browser ${randomUUID()}` } });
   expect(result.ok()).toBeTruthy();
   const member = await result.json();
+  memberIds.set(page, member.id);
   await page.addInitScript(id => {
     localStorage.setItem("machbar:identity-member-id", String(id));
     localStorage.setItem("machbar:locale", "de");
@@ -19,6 +21,12 @@ async function task(page: Page, extra: object = {}) {
   const result = await page.request.post("/api/tasks", { data: { title: `Browser task ${randomUUID()}`, status: "actionable", ...extra } });
   expect(result.status()).toBe(201);
   return result.json();
+}
+
+function addCalendarDays(value: string, days: number) {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
 
 test("global material results retain keyboard navigation and theme contrast", async ({ page }) => {
@@ -89,6 +97,209 @@ test("global material results retain keyboard navigation and theme contrast", as
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
   await expect(page.getByRole("heading", { name: firstTitle, exact: true })).toBeVisible();
+});
+
+test("Today emphasizes real deadlines and surfaces important ready tasks in both themes", async ({ page, isMobile }) => {
+  await page.clock.install({ time: "2026-08-25T00:30:00.000Z" });
+  const today = await page.evaluate(() => {
+    const date = new Date();
+    return [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0"),
+    ].join("-");
+  });
+  const soon = addCalendarDays(today, 3);
+  const far = addCalendarDays(today, 5);
+  const memberId = memberIds.get(page)!;
+  const owner = { ownerMemberId: memberId, ownerInheritanceMode: "explicit" };
+  const importantUrgent = await task(page, {
+    title: `Important urgent ${randomUUID()}`,
+    dueDate: today,
+    priority: 1,
+    ...owner,
+  });
+  const unknownUrgent = await task(page, {
+    title: `Unknown urgent ${randomUUID()}`,
+    dueDate: soon,
+    ...owner,
+  });
+  const importantReady = await task(page, {
+    title: `Important ready ${randomUUID()}`,
+    dueDate: far,
+    priority: 2,
+    ...owner,
+  });
+  const routineReady = await task(page, {
+    title: `Routine ready ${randomUUID()}`,
+    ...owner,
+  });
+  await page.goto("/#/today");
+
+  const urgentRow = page.locator(`[data-workitem-id="${importantUrgent.id}"]`);
+  const unknownRow = page.locator(`[data-workitem-id="${unknownUrgent.id}"]`);
+  const readyRow = page.locator(`[data-workitem-id="${importantReady.id}"]`);
+  const routineRow = page.locator(`[data-workitem-id="${routineReady.id}"]`);
+  await expect(urgentRow).toHaveClass(/task-row-attention-important-urgent/);
+  await expect(unknownRow).toHaveClass(/task-row-attention-urgent/);
+  await expect(readyRow).toHaveClass(/task-row-attention-important/);
+  await expect(urgentRow.getByRole("button", {
+    name: `${importantUrgent.title} — Wichtig · dringend`,
+  })).toBeVisible();
+  await expect(unknownRow.getByRole("button", {
+    name: `${unknownUrgent.title} — Dringend`,
+  })).toBeVisible();
+  await expect(readyRow.getByRole("button", {
+    name: `${importantReady.title} — Wichtig`,
+  })).toBeVisible();
+  await expect(page.getByText("Weitere wichtige Aufgaben (1)")).toBeVisible();
+  await expect(readyRow).toBeVisible();
+  const available = page.locator("details.section").filter({
+    hasText: "Weitere machbare Aufgaben",
+  });
+  await expect(available).not.toHaveAttribute("open");
+  await expect(routineRow).not.toBeVisible();
+  await available.locator("summary").click();
+  await expect(routineRow).toBeVisible();
+  await expect(page.locator(`[data-workitem-id="${importantReady.id}"]`)).toHaveCount(1);
+  await expect(page.locator(`[data-workitem-id="${routineReady.id}"]`)).toHaveCount(1);
+  expect((await (await page.request.get(`/api/tasks/${importantReady.id}`)).json()).priority).toBe(2);
+  expect((await (await page.request.get(`/api/tasks/${importantReady.id}`)).json()).dueDate).toBe(far);
+
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+    await page.reload();
+    const importantLabel = page.locator(`[data-workitem-id="${importantUrgent.id}"] .task-row-emphasis-label`);
+    const urgentLabel = page.locator(`[data-workitem-id="${unknownUrgent.id}"] .task-row-emphasis-label`);
+    const readyLabel = page.locator(`[data-workitem-id="${importantReady.id}"] .task-row-emphasis-label`);
+    for (const label of [importantLabel, urgentLabel, readyLabel]) {
+      await expect(label).toBeVisible();
+      const ratio = await label.evaluate(element => {
+        const channel = (value: number) => {
+          const normalized = value / 255;
+          return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+        };
+        const luminance = (color: string) => {
+          const values = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+          const linear = color.startsWith("color(srgb ")
+            ? values.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+            : values.map(channel);
+          return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+        };
+        const style = getComputedStyle(element);
+        const foreground = luminance(style.color);
+        const background = luminance(style.backgroundColor);
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      });
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+  }
+  if (!isMobile) {
+    const button = page.locator(`[data-workitem-id="${importantReady.id}"] .task-row-main`);
+    await button.focus();
+    await expect(button).toBeFocused();
+  }
+  for (const created of [importantUrgent, unknownUrgent, importantReady, routineReady]) {
+    expect((await page.request.delete(`/api/tasks/${created.id}`)).ok()).toBe(true);
+  }
+});
+
+test.describe("Today urgency uses the loaded agenda date", () => {
+  test.use({ timezoneId: "America/Los_Angeles" });
+
+  test("matches the browser-date agenda cutoff when household date differs", async ({ page }) => {
+    await page.clock.install({ time: "2026-08-25T00:30:00.000Z" });
+    const previousTimezone = (await (await page.request.get("/api/settings/household")).json()).timezone;
+    const memberId = memberIds.get(page)!;
+    const owner = { ownerMemberId: memberId, ownerInheritanceMode: "explicit" };
+    let scheduledDeadline: { id: number; title: string } | undefined;
+    let deadlineOutsideWindow: { id: number; title: string } | undefined;
+
+    try {
+      const changedTimezone = await page.request.put("/api/settings/household", {
+        data: { timezone: "Europe/Berlin" },
+      });
+      expect(changedTimezone.ok()).toBe(true);
+      const plannedDeadlineTask = await task(page, {
+        title: `Planned deadline in window ${randomUUID()}`,
+        dueDate: "2026-08-27",
+        scheduledDate: "2026-08-24",
+        ...owner,
+      });
+      scheduledDeadline = plannedDeadlineTask;
+      const outsideDeadlineTask = await task(page, {
+        title: `Deadline outside window ${randomUUID()}`,
+        dueDate: "2026-08-28",
+        ...owner,
+      });
+      deadlineOutsideWindow = outsideDeadlineTask;
+      const projection = await (await page.request.get(
+        `/api/agenda/today?memberId=${memberId}&scope=mine&date=2026-08-24`,
+      )).json();
+      expect(projection.planned.map((item: { id: number }) => item.id)).toContain(plannedDeadlineTask.id);
+      expect(projection.dueSoon.map((item: { id: number }) => item.id)).not.toContain(plannedDeadlineTask.id);
+      expect(projection.unscheduled.map((item: { id: number }) => item.id)).toContain(outsideDeadlineTask.id);
+      expect(projection.dueSoon.map((item: { id: number }) => item.id)).not.toContain(outsideDeadlineTask.id);
+
+      const agendaRequest = page.waitForRequest(request =>
+        new URL(request.url()).pathname === "/api/agenda/today",
+      );
+      await page.goto("/#/today");
+      expect(new URL((await agendaRequest).url()).searchParams.get("date")).toBe("2026-08-24");
+      const plannedRow = page.locator(`[data-workitem-id="${plannedDeadlineTask.id}"]`);
+      const outsideRow = page.locator(`[data-workitem-id="${outsideDeadlineTask.id}"]`);
+      await expect(plannedRow).toHaveClass(/task-row-attention-urgent/);
+      await expect(outsideRow).toHaveClass(/task-row-attention-neutral/);
+      await expect(plannedRow.getByRole("button", {
+        name: `${plannedDeadlineTask.title} — Dringend`,
+      })).toBeVisible();
+      await page.locator(".today-page details.section").filter({
+        hasText: "Weitere machbare Aufgaben",
+      }).locator("summary").click();
+      await expect(outsideRow.getByRole("button", {
+        name: outsideDeadlineTask.title,
+      })).toBeVisible();
+    } finally {
+      if (scheduledDeadline) await page.request.delete(`/api/tasks/${scheduledDeadline.id}`);
+      if (deadlineOutsideWindow) await page.request.delete(`/api/tasks/${deadlineOutsideWindow.id}`);
+      await page.request.put("/api/settings/household", { data: { timezone: previousTimezone } });
+    }
+  });
+});
+
+test("canonical priority edits refresh Today’s important-work partition", async ({ page }) => {
+  const item = await task(page, {
+    title: `Promote after confirmed priority ${randomUUID()}`,
+    priority: 3,
+    ownerMemberId: memberIds.get(page)!,
+    ownerInheritanceMode: "explicit",
+  });
+  try {
+    await page.goto("/#/today");
+    const row = page.locator(`[data-workitem-id="${item.id}"]`);
+    await expect(row).toBeVisible();
+    await row.locator(".task-row-main").click();
+    const detail = page.getByRole("dialog", { name: "Details" });
+    await expect(detail).toBeVisible();
+    await detail.getByRole("button", { name: /Priorität.*Normal/ }).click();
+    const priorityChoices = page.getByRole("group", { name: "Priorität" });
+    await priorityChoices.getByRole("button", { name: "2", exact: true }).click();
+
+    await expect.poll(async () =>
+      (await (await page.request.get(`/api/tasks/${item.id}`)).json()).priority,
+    ).toBe(2);
+    const importantSection = page.locator(".today-page .section").filter({
+      hasText: "Weitere wichtige Aufgaben",
+    });
+    await expect(importantSection.locator(`[data-workitem-id="${item.id}"]`)).toHaveCount(1);
+    const availableSection = page.locator(".today-page details.section").filter({
+      hasText: "Weitere machbare Aufgaben",
+    });
+    await expect(availableSection.locator(`[data-workitem-id="${item.id}"]`)).toHaveCount(0);
+  } finally {
+    await page.request.delete(`/api/tasks/${item.id}`);
+  }
 });
 
 test("material previews keep links accessible and long labels within both views", async ({ page }, testInfo) => {

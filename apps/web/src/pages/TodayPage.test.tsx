@@ -5,16 +5,25 @@ import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../test/testUtils";
 import { TodayPage } from "./TodayPage";
 import { IdentitySelector } from "../components/IdentitySelector";
-import { api, type ResponsibilityHandoff } from "../lib/api";
+import { api, browserCalendarDate, type ResponsibilityHandoff } from "../lib/api";
 import { makeMember, makeProject, makeTag, makeTask } from "../test/fixtures";
 import {
   calendarDateForInstant,
   newDateOnlyRevisitAt,
   type Agenda,
 } from "@machbar/shared";
+import { addIsoCalendarDays } from "../lib/naturalDate";
 import { TIMED_ELIGIBILITY_REFRESH_MS, useRefresh } from "../lib/refresh";
 
 vi.mock("../lib/api", () => ({
+  browserCalendarDate: vi.fn(() => {
+    const now = new Date();
+    return [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0"),
+    ].join("-");
+  }),
   api: {
     getMembers: vi.fn(),
     getAuthStatus: vi.fn(),
@@ -351,7 +360,7 @@ describe("TodayPage", () => {
     await userEvent.click(toggle);
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "all"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "all", expect.any(String)),
     );
     expect(await screen.findByText("Jonas' Aufgabe")).toBeInTheDocument();
     expect(toggle).toHaveAttribute("aria-pressed", "true");
@@ -360,13 +369,13 @@ describe("TodayPage", () => {
 
     await userEvent.click(toggle);
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "work"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "work", expect.any(String)),
     );
     expect(toggle).toHaveAccessibleName("Nur eigene Aufgaben anzeigen");
 
     await userEvent.click(toggle);
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "mine", expect.any(String)),
     );
   });
 
@@ -514,13 +523,13 @@ describe("TodayPage", () => {
       }),
     );
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all", expect.any(String)),
     );
     first.unmount();
 
     renderWithProviders(<TodayPage />);
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all", expect.any(String)),
     );
     expect(
       screen.getByRole("button", {
@@ -1011,6 +1020,47 @@ describe("TodayPage", () => {
     expect(screen.queryByText("Bleibt sichtbar")).not.toBeInTheDocument();
   });
 
+  it("keeps urgency on the loaded projection date until a refreshed agenda replaces it", async () => {
+    let resolveRefresh!: (agenda: Agenda) => void;
+    const refresh = new Promise<Agenda>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const task = makeTask({
+      id: 4981,
+      title: "Deadline crossing projection day",
+      dueDate: "2026-08-28",
+    });
+    vi.mocked(browserCalendarDate)
+      .mockReturnValueOnce("2026-08-24")
+      .mockReturnValueOnce("2026-08-25");
+    mockedApi.getAgenda
+      .mockResolvedValueOnce({
+        ...makeEmptyAgenda(),
+        unscheduled: [task],
+      })
+      .mockImplementationOnce((_memberId, _scope, date) => {
+        expect(date).toBe("2026-08-25");
+        return refresh;
+      });
+    const { container } = renderWithProviders(<TodayPage />);
+
+    await screen.findByText("Deadline crossing projection day");
+    const row = container.querySelector('[data-workitem-id="4981"]')!;
+    expect(row).toHaveClass("task-row-attention-neutral");
+
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(mockedApi.getAgenda).toHaveBeenCalledTimes(2));
+    expect(container.querySelector('[data-workitem-id="4981"]')).toHaveClass("task-row-attention-neutral");
+
+    await act(async () => resolveRefresh({
+      ...makeEmptyAgenda(),
+      dueSoon: [task],
+    }));
+    await waitFor(() => expect(
+      container.querySelector('[data-workitem-id="4981"]'),
+    ).toHaveClass("task-row-attention-urgent"));
+  });
+
   it("revalidates visible Today when time-based eligibility can have changed", async () => {
     vi.useFakeTimers();
     mockedApi.getAgenda
@@ -1150,10 +1200,16 @@ describe("TodayPage", () => {
     expect(screen.getByText("Keller aufräumen")).toBeVisible();
   });
 
-  it("folds available work when a foreground attention bucket exists and applies tones", async () => {
+  it("folds available work when foreground attention exists and emphasizes real deadlines", async () => {
+    const today = "2026-08-25";
+    vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
     mockedApi.getAgenda.mockResolvedValue({
       ...makeEmptyAgenda(),
-      dueToday: [makeTask({ id: 5, title: "Heute erledigen" })],
+      dueToday: [makeTask({
+        id: 5,
+        title: "Heute erledigen",
+        dueDate: today,
+      })],
       unscheduled: [makeTask({ id: 6, title: "Ohne Termin" })],
       projects: [
         {
@@ -1178,16 +1234,130 @@ describe("TodayPage", () => {
       .getByText("Weitere machbare Aufgaben (1)")
       .closest("details");
     expect(additional).not.toHaveAttribute("open");
-    expect(
-      container.querySelector(".task-row-attention-due-today"),
-    ).toBeInTheDocument();
-    expect(
-      container.querySelector(".task-row-attention-available"),
-    ).toBeInTheDocument();
+    expect(container.querySelector(".task-row-attention-urgent")).toBeInTheDocument();
+    expect(container.querySelector(".task-row-attention-neutral")).toBeInTheDocument();
     expect(
       container.querySelector(".project-agenda-row--due-today"),
     ).toBeInTheDocument();
   });
+
+  it("emphasizes deadline urgency and importance without changing Today section precedence", async () => {
+    const today = "2026-08-25";
+    vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
+    const overdue = addIsoCalendarDays(today, -1);
+    const soon = addIsoCalendarDays(today, 3);
+    const far = addIsoCalendarDays(today, 4);
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      overdue: [makeTask({ id: 5011, title: "Important overdue", dueDate: overdue, priority: 1 })],
+      dueToday: [makeTask({ id: 5012, title: "Unknown today", dueDate: today })],
+      planned: [
+        makeTask({ id: 5013, title: "Important planned", priority: 2 }),
+        makeTask({ id: 5014, title: "Planned with near deadline", dueDate: soon }),
+      ],
+      revisit: [makeTask({ id: 5015, title: "Important revisit", priority: 2, revisitAt: `${today}T06:00:00.000Z` })],
+      dueSoon: [makeTask({ id: 5016, title: "Normal due soon", dueDate: soon, priority: 3 })],
+      unscheduled: [
+        makeTask({ id: 5017, title: "Far deadline", dueDate: far, priority: 5 }),
+      ],
+    });
+    const { container } = renderWithProviders(<TodayPage />);
+
+    await screen.findByText("Important overdue");
+
+    expect(container.querySelector('[data-workitem-id="5011"]')).toHaveClass("task-row-attention-important-urgent");
+    expect(container.querySelector('[data-workitem-id="5012"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5013"]')).toHaveClass("task-row-attention-important");
+    expect(container.querySelector('[data-workitem-id="5014"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5015"]')).toHaveClass("task-row-attention-important");
+    expect(container.querySelector('[data-workitem-id="5016"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5017"]')).not.toHaveClass("task-row-attention-urgent");
+    expect(screen.getByText("Wichtig · dringend")).toBeInTheDocument();
+    expect(screen.getAllByText("Dringend").length).toBeGreaterThan(1);
+    expect(screen.getAllByText("Wichtig").length).toBeGreaterThan(1);
+    expect(screen.getByRole("button", { name: "Important overdue — Wichtig · dringend" })).toBeInTheDocument();
+
+    const sectionTitles = [...container.querySelectorAll(".section-title")].map((node) => node.textContent);
+    expect(sectionTitles.indexOf("Überfällig")).toBeLessThan(sectionTitles.indexOf("Heute fällig"));
+    expect(sectionTitles.indexOf("Heute fällig")).toBeLessThan(sectionTitles.indexOf("Für heute geplant"));
+    expect(sectionTitles.indexOf("Für heute geplant")).toBeLessThan(sectionTitles.indexOf("Wiedervorlage"));
+    expect(sectionTitles.indexOf("Wiedervorlage")).toBeLessThan(sectionTitles.indexOf("Bald fällig"));
+  });
+
+  it.each([
+    ["de", "Weitere wichtige Aufgaben (1)", "Weitere machbare Aufgaben (2)", "Wichtig"],
+    ["en", "Other important tasks (1)", "More ready tasks (2)", "Important"],
+  ] as const)(
+    "surfaces ready important work in %s while keeping its tree and remaining work in the existing disclosure",
+    async (locale, importantHeadingLabel, availableHeadingLabel, importantCue) => {
+      const today = "2026-08-25";
+      vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
+      const importantChild = makeTask({
+        id: 5022,
+        title: "Important eligible child",
+        parentTaskId: 5021,
+        priority: 2,
+      });
+      const routineChild = makeTask({
+        id: 5023,
+        title: "Routine child",
+        parentTaskId: 5021,
+        priority: 3,
+      });
+      const candidateTree = makeTask({
+        id: 5021,
+        title: "Candidate parent",
+        priority: null,
+        children: [importantChild, routineChild],
+      });
+      const routine = makeTask({ id: 5024, title: "Routine ready task", priority: null });
+      const blockedChild = makeTask({
+        id: 5027,
+        title: "Blocked important child",
+        parentTaskId: 5026,
+        priority: 1,
+        blocked: true,
+      });
+      const blockedTree = makeTask({
+        id: 5026,
+        title: "Blocked tree",
+        children: [blockedChild],
+      });
+      mockedApi.getAgenda.mockResolvedValue({
+        ...makeEmptyAgenda(),
+        dueToday: [makeTask({
+          id: 5025,
+          title: "Deadline attention",
+          dueDate: today,
+        })],
+        unscheduled: [candidateTree, routine, blockedTree],
+      });
+      const { container } = renderWithProviders(<TodayPage />, { locale });
+
+      const importantHeading = await screen.findByText(importantHeadingLabel);
+      expect(screen.getByText("Candidate parent")).toBeVisible();
+      expect(screen.getByText("Important eligible child")).toBeVisible();
+      expect(screen.getByText("Routine child")).toBeVisible();
+      expect(
+        screen.getByRole("button", {
+          name: `Important eligible child — ${importantCue}`,
+        }),
+      ).toBeVisible();
+      expect(importantHeading.closest(".section")).toContainElement(
+        container.querySelector('[data-workitem-id="5021"]'),
+      );
+      expect(container.querySelectorAll('[data-workitem-id="5021"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-workitem-id="5022"]')).toHaveLength(1);
+
+      const available = screen.getByText(availableHeadingLabel).closest("details");
+      expect(available).not.toHaveAttribute("open");
+      await userEvent.click(available!.querySelector("summary")!);
+      expect(screen.getByText("Routine ready task")).toBeVisible();
+      expect(screen.getByText("Blocked tree")).toBeVisible();
+      expect(container.querySelectorAll('[data-workitem-id="5024"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-workitem-id="5026"]')).toHaveLength(1);
+    },
+  );
 
   it("zeigt keinen eigenen Projekte-Abschnitt mehr in der Heute-Ansicht", async () => {
     mockedApi.getAgenda.mockResolvedValue({
@@ -1383,7 +1553,7 @@ describe("TodayPage", () => {
     // different/other member's id (only a transient `null` may precede it,
     // while identity is still resolving on first mount).
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(1, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(1, "mine", expect.any(String)),
     );
     for (const [memberId, scope] of mockedApi.getAgenda.mock.calls) {
       expect(memberId === null || memberId === 1).toBe(true);
@@ -1401,7 +1571,7 @@ describe("TodayPage", () => {
     renderWithProviders(<TodayPage />);
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine", expect.any(String)),
     );
   });
 
@@ -1419,7 +1589,7 @@ describe("TodayPage", () => {
     );
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine", expect.any(String)),
     );
     const initialCalls = mockedApi.getAgenda.mock.calls.length;
 
@@ -1427,12 +1597,12 @@ describe("TodayPage", () => {
     await userEvent.click(option);
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(2, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(2, "mine", expect.any(String)),
     );
     expect(mockedApi.getAgenda.mock.calls.length).toBeGreaterThan(initialCalls);
     // The last call must reflect only the newly selected member — the
     // previous member's id must never be requested again after switching.
-    expect(mockedApi.getAgenda.mock.calls.at(-1)).toEqual([2, "mine"]);
+    expect(mockedApi.getAgenda.mock.calls.at(-1)).toEqual([2, "mine", expect.any(String)]);
   });
 
   it("renders task subtrees compactly, hiding terminal descendants behind an inline summary", async () => {

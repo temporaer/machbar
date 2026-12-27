@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type AgendaScope } from "../lib/api";
+import { api, browserCalendarDate, type AgendaScope } from "../lib/api";
 import type { Task } from "@machbar/shared";
 import { useAsync } from "../lib/useAsync";
 import { useIdentity } from "../lib/identity";
@@ -62,10 +62,14 @@ export function TodayPage() {
     refreshError,
     reload,
   } = useAsync(
-    async () => ({
-      selectionKey: agendaSelectionKey,
-      agenda: await api.getAgenda(currentMemberId, scope),
-    }),
+    async () => {
+      const selectionDate = browserCalendarDate();
+      return {
+        selectionKey: agendaSelectionKey,
+        selectionDate,
+        agenda: await api.getAgenda(currentMemberId, scope, selectionDate),
+      };
+    },
     [currentMemberId, scope],
     accessResource,
   );
@@ -81,6 +85,10 @@ export function TodayPage() {
     loadedAgenda?.selectionKey === agendaSelectionKey
       ? loadedAgenda.agenda
       : null;
+  const agendaDate =
+    loadedAgenda?.selectionKey === agendaSelectionKey
+      ? loadedAgenda.selectionDate
+      : undefined;
   const incomingHandoffs = handoffs.filter((handoff) => handoff.direction === "incoming" && handoff.status === "pending");
   const outgoingHandoffs = handoffs.filter((handoff) =>
     handoff.direction === "outgoing" &&
@@ -101,6 +109,16 @@ export function TodayPage() {
     revisit: agenda?.revisit ?? [], completedToday: agenda?.completedToday ?? [],
     additional: [...(agenda?.shared ?? []), ...(agenda?.unscheduled ?? [])],
   };
+  const containsImportantTask = (task: Task): boolean =>
+    (task.kind === "action" &&
+      task.status === "actionable" &&
+      task.executable &&
+      !task.blocked &&
+      task.effectivelyDeferred !== true &&
+      task.effectivelyDeferred !== null &&
+      task.priority !== null &&
+      task.priority <= 2) ||
+    task.children.some(containsImportantTask);
   const projectCandidates = (agenda?.projects ?? []).map(entry => ({ ...entry, id: entry.project.id }));
   const projectBuckets = {
     planned: projectCandidates.filter(entry => entry.attentionBucket === "planned"),
@@ -110,7 +128,10 @@ export function TodayPage() {
   };
   const revisitTasks = taskBuckets.revisit;
   const completedTodayTasks = taskBuckets.completedToday;
-  const additionalTasks = taskBuckets.additional;
+  const importantAdditionalTasks = taskBuckets.additional.filter(containsImportantTask);
+  const remainingAdditionalTasks = taskBuckets.additional.filter(
+    (task) => !containsImportantTask(task),
+  );
   const projectAgenda = Object.values(projectBuckets).flat();
   const projectsByBucket = projectBuckets;
   const visibleSectionTasks: Record<
@@ -197,7 +218,7 @@ export function TodayPage() {
       (section) =>
         visibleSectionTasks[section.key].length > 0 ||
         projectsByBucket[section.key].length > 0,
-    ) || revisitTasks.length > 0;
+    ) || revisitTasks.length > 0 || importantAdditionalTasks.length > 0;
   const renderAgendaSection = (section: (typeof sections)[number]) => (
     <div className="section" key={section.key}>
       <div className="section-title">{section.label}</div>
@@ -210,6 +231,7 @@ export function TodayPage() {
           showSwipeHint={false}
           compactDescendants
           attentionTone={toneBySection[section.key]}
+          {...(agendaDate ? { attentionDate: agendaDate } : {})}
         />
       ) : null}
       {projectsByBucket[section.key].length > 0 ? (
@@ -315,7 +337,7 @@ export function TodayPage() {
           ? (() => {
               const total =
                 sections.reduce((sum, s) => sum + visibleSectionTasks[s.key].length, 0) +
-                additionalTasks.length +
+                taskBuckets.additional.length +
                 revisitTasks.length +
                 completedTodayTasks.length +
                 projectAgenda.length;
@@ -348,6 +370,7 @@ export function TodayPage() {
                         showSwipeHint={false}
                         compactDescendants
                         attentionTone="revisit"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
                       />
                     </div>
                   ) : null}
@@ -359,19 +382,37 @@ export function TodayPage() {
                           projectsByBucket[section.key].length > 0),
                     )
                     .map(renderAgendaSection)}
-                  {additionalTasks.length > 0 ? (
-                    <details className="section" open={!hasForegroundAttention}>
-                      <summary className="section-title disclosure-summary">
-                        {strings.unscheduled} ({additionalTasks.length})
-                      </summary>
+                  {importantAdditionalTasks.length > 0 ? (
+                    <div className="section">
+                      <div className="section-title">
+                        {strings.otherImportantTasks} ({importantAdditionalTasks.length})
+                      </div>
                       <TaskOutline
                         key={agendaSelectionKey}
-                        tasks={additionalTasks}
+                        tasks={importantAdditionalTasks}
                         emptyMessage={strings.noItems}
                         preserveRootOrder
                         showSwipeHint={false}
                         compactDescendants
                         attentionTone="available"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
+                      />
+                    </div>
+                  ) : null}
+                  {remainingAdditionalTasks.length > 0 ? (
+                    <details className="section" open={!hasForegroundAttention}>
+                      <summary className="section-title disclosure-summary">
+                        {strings.unscheduled} ({remainingAdditionalTasks.length})
+                      </summary>
+                      <TaskOutline
+                        key={agendaSelectionKey}
+                        tasks={remainingAdditionalTasks}
+                        emptyMessage={strings.noItems}
+                        preserveRootOrder
+                        showSwipeHint={false}
+                        compactDescendants
+                        attentionTone="available"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
                       />
                     </details>
                   ) : null}

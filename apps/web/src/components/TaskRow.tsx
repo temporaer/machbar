@@ -35,7 +35,7 @@ import { TaskRowAttachmentPreview } from "./TaskRowAttachmentPreview";
 import { MaterialCard } from "./MaterialCard";
 import { WorkItemActionRail } from "./WorkItemActionRail";
 import { InlineSuccessorComposer } from "./InlineSuccessorComposer";
-import type { AttentionTone } from "../lib/attentionTone";
+import { todayTaskEmphasis, type AttentionTone } from "../lib/attentionTone";
 import { taskRailActions, type RailAction } from "../lib/workItemRail";
 import { IconActionGlyph } from "./IconActionButton";
 
@@ -68,6 +68,8 @@ export interface TaskRowProps {
   compactDescendants?: boolean;
   /** Optional compiled-view emphasis; status styling remains the fallback. */
   attentionTone?: AttentionTone;
+  /** Calendar date used by the loaded Today agenda projection. */
+  attentionDate?: string;
 }
 
 /** Short, status-like label for the primary-swipe reveal background. */
@@ -97,6 +99,7 @@ export function TaskRow({
   showRevisitDate = false,
   compactDescendants = false,
   attentionTone,
+  attentionDate,
 }: TaskRowProps) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -134,6 +137,28 @@ export function TaskRow({
 
   const task = taskProp;
   const isReference = task.kind === "reference";
+  const todayEmphasis = attentionTone
+    ? todayTaskEmphasis(task, attentionDate)
+    : null;
+  const todayEmphasisLabel =
+    todayEmphasis === "important-urgent"
+      ? strings.todayImportantUrgent
+      : todayEmphasis === "urgent"
+        ? strings.todayUrgent
+        : todayEmphasis === "important"
+          ? strings.todayImportant
+          : null;
+  const deferredLabel =
+    task.effectivelyDeferred === true
+      ? strings.attentionDeferred
+      : task.effectivelyDeferred === null
+        ? strings.attentionUnavailable
+        : null;
+  const accessibleTaskLabel = [
+    task.title,
+    todayEmphasisLabel,
+    deferredLabel,
+  ].filter(Boolean).join(" — ");
   const nextActionBadge = useNextActionBadge(task);
   const attachments = useMemo(
     () => extractPaperlessReferences(task.notes),
@@ -326,7 +351,7 @@ export function TaskRow({
   return (
     <>
     <li
-      className={`task-row task-row-surface-${task.status}${attentionTone ? ` task-row-attention-${attentionTone}` : ""}`}
+      className={`task-row task-row-surface-${task.status}${todayEmphasis ? ` task-row-attention-${todayEmphasis}` : ""}`}
       style={{ listStyle: "none" }}
       data-workitem-id={taskProp.id}
       data-workitem-role="task"
@@ -457,11 +482,7 @@ export function TaskRow({
               type="button"
               className="task-row-main"
               ref={mainButtonRef}
-              aria-label={task.effectivelyDeferred === true
-                ? `${task.title} — ${strings.attentionDeferred}`
-                : task.effectivelyDeferred === null
-                  ? `${task.title} — ${strings.attentionUnavailable}`
-                  : task.title}
+              aria-label={accessibleTaskLabel}
               aria-describedby={checklistProgress ? checklistProgressDescriptionId : undefined}
               disabled={outlineRefreshing}
               onClick={() => dispatch({ type: "task.open", taskId: task.id })}
@@ -476,6 +497,9 @@ export function TaskRow({
                   )}
                   <div className={`task-row-title${isDone ? " done" : ""}${isCancelled ? " cancelled" : ""}`}>
                     {task.title}
+                    {todayEmphasisLabel ? (
+                      <span className="task-row-emphasis-label">{todayEmphasisLabel}</span>
+                    ) : null}
                     {task.discussionRequested ? <span className="workitem-discussion-indicator" aria-label={strings.discussionMarked} title={strings.discussionMarked}>◌</span> : null}
                     {task.blocked ? <span aria-label={strings.blockedBy}> 🔒</span> : null}
                     {task.reminders.length > 0 ? <span aria-label={strings.reminders}> 🔔</span> : null}
@@ -696,6 +720,7 @@ export function TaskRow({
               depth={depth + 1}
               compactDescendants={compactDescendants}
               {...(attentionTone ? { attentionTone } : {})}
+              {...(attentionDate ? { attentionDate } : {})}
             />
           ))}
           {hiddenTerminalChildren.length > 0 && showHiddenTerminal
@@ -707,6 +732,7 @@ export function TaskRow({
                   depth={depth + 1}
                   compactDescendants={compactDescendants}
                   {...(attentionTone ? { attentionTone } : {})}
+                  {...(attentionDate ? { attentionDate } : {})}
                 />
               ))
             : null}

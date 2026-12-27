@@ -507,6 +507,14 @@ export interface CreateMemberInput {
 
 export type UpdateMemberInput = Partial<CreateMemberInput>;
 
+export function browserCalendarDate(now = new Date()): string {
+  return [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
 export type AgendaResponse = Agenda & {
   followUp?: Task[];
 };
@@ -921,13 +929,8 @@ export const api = {
   getAgenda: (
     memberId?: number | null,
     scope: AgendaScope = "mine",
+    date = browserCalendarDate(),
   ) => {
-    const now = new Date();
-    const date = [
-      now.getFullYear(),
-      String(now.getMonth() + 1).padStart(2, "0"),
-      String(now.getDate()).padStart(2, "0"),
-    ].join("-");
     return request<AgendaResponse>(
       `/agenda/today${query({
         memberId: scope === "all" ? undefined : memberId,
