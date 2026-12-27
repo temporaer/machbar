@@ -1033,6 +1033,7 @@ export interface McpAgent {
   canRead: boolean;
   canWrite: boolean;
   canReregister?: boolean;
+  resetUnsafe?: boolean;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;

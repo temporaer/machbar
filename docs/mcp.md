@@ -143,43 +143,37 @@ Pocket ID API grants stop new token issuance when removed; an already issued
 JWT remains valid until `exp`. Revoking the Machbar mapping blocks that token
 immediately at the next MCP request.
 
-### Revoke and re-register
+### Revoke and replace a client
 
 Revocation immediately blocks every token for that active mapping, even if its
 Pocket ID JWT has not expired. It retains the revoked mapping and its audit
 attribution; it does not release the permanent issuer/client reservation.
 
-To change the scope or local read/write grants for a still-owned client, first
-revoke its active mapping. The **Re-register** action appears only for a
-revoked Pocket ID mapping whose reservation still proves that the signed-in
-member is its original owner and whose issuer is currently configured.
-Re-registration is a separate, explicit operation: it creates a new active
-mapping, preserves the old row and its audits, and never reactivates the old
-mapping. An owner that cannot be verified (including reservations whose old
-mapping was deleted before ownership could be recorded or conflicting
-historical owners) must use a new client ID. The same applies after the
-original member has been deleted.
+To change the scope or local read/write grants, register a new Pocket ID client
+with a new client ID. Re-registering a revoked client is disabled, and the
+permanent reservation prevents that client ID from being claimed again, even
+by another member or after its original member is deleted.
 
-Re-registration stores a signed-token `iat` cutoff on the new mapping. Machine
-tokens must carry a valid, nonnegative integer `iat`; tokens issued in the
-future beyond the 60-second verification clock tolerance, or with an `iat` at
-or before the cutoff, are rejected. The cutoff includes that 60-second skew
-window, so wait until it has passed and request a fresh Pocket ID token before
-using the new grants. Missing, malformed, or unverifiable issuance times fail
-closed. Delegated user tokens and named agent credentials keep their existing
-authorization rules.
+This is required by the never-revive guarantee in #391 and its implementation
+in #392. A signed `iat` ceiling over tokens Machbar has already accepted does
+not bound tokens the server has never seen. The deployed Pocket ID contract
+does not provide Machbar with a verifiable maximum issuer-clock lead, so a
+token issued before revocation could carry a future `iat` and later become
+valid under a replacement mapping. Last-use timestamps and observed server
+time cannot prove otherwise. For that reason the API rejects every
+re-registration request, and the UI directs the member to provision a new
+client. Existing original active mappings (which have no reset cutoff) keep
+working; mappings created by the old re-registration path (which have a
+persisted `iat` cutoff) are rejected by machine-token authentication. Revocation
+continues to block original mappings immediately. Delegated user tokens and
+named agent credentials keep their existing authorization rules.
 
-The permanent client reservation also retains an issuance-time ceiling based
-on the greatest accepted machine-token `iat` (and conservatively from legacy
-usage timestamps), plus the latest observed server time. Each replacement
-cutoff is strictly beyond the current time, every earlier generation cutoff,
-and that recorded issuance ceiling, with the same 60-second skew allowance. Token
-authentication and re-registration fail closed if the server clock is behind
-the reservation's recorded time; reset eligibility is hidden until the clock
-catches up. Keep the host clock synchronized and monotonic. If clock continuity
-cannot be trusted, provision a new Pocket ID client ID rather than re-register.
+No observed server timestamp or last-use estimate is treated as proof of the
+issuer's token issuance time. Token
+authentication still fails closed if the server clock is behind
+the reservation's recorded time. Keep the host clock synchronized and monotonic.
 
-The upstream contract references are Pocket ID's
+For current upstream implementation details, see Pocket ID's
 [federated client authentication guide](https://pocket-id.org/docs/guides/client-authentication),
 [API guide](https://pocket-id.org/docs/guides/apis), and the version-pinned
 v3.4 sources for

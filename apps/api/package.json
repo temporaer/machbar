@@ -1,6 +1,6 @@
 {
   "name": "@machbar/api",
-  "version": "0.29.9",
+  "version": "0.29.11",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

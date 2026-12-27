@@ -319,12 +319,12 @@ export class McpOAuthProvider {
         ))
         .get();
       const nowSeconds = Math.floor(Date.now() / 1000);
+      // A replacement cutoff cannot exclude unseen tokens without a proven issuer-clock bound.
       if (
         !reservation ||
         reservation.lastObservedAt === null ||
         nowSeconds < reservation.lastObservedAt ||
-        (activeAgent.iatNotBefore !== null &&
-          issuedAt <= activeAgent.iatNotBefore)
+        activeAgent.iatNotBefore !== null
       ) {
         return null;
       }
