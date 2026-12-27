@@ -42,7 +42,7 @@ jobs:
           if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
             git cat-file -e "$BASE_SHA^{commit}"
           fi
-          if git cat-file -e "$BASE_SHA:tests/contracts/mcp-tools.json" 2>/dev/null; then
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BASE_SHA:tests/contracts/mcp-tools.json" 2>/dev/null; then
             git show "$BASE_SHA:tests/contracts/mcp-tools.json" > "$RUNNER_TEMP/mcp-contract/base.json"
             npx tsx apps/api/scripts/mcp-contract-cli.ts diff "$RUNNER_TEMP/mcp-contract/base.json" "$RUNNER_TEMP/mcp-contract/candidate.json" > "$RUNNER_TEMP/mcp-contract/diff.json"
             {

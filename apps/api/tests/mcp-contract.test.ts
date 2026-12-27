@@ -5,7 +5,7 @@ import { exportContracts } from "../scripts/mcp-contract.js";
 import { closeTestContext, createTestContext } from "./helpers.js";
 
 describe("MCP contract export", () => {
-  it("reproduces authenticated discovery for both ****** deterministically", async () => {
+  it("reproduces authenticated discovery for both named-agent scopes deterministically", async () => {
     const first = await exportContracts();
     expect(await exportContracts()).toEqual(first);
     const ctx = createTestContext();
