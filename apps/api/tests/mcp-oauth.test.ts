@@ -654,6 +654,8 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     expect(toolNames).toContain("machbar_search");
     expect(toolNames).not.toContain("machbar_create_task");
     expect(toolNames).not.toContain("machbar_convert_task_to_project");
+    expect(toolNames).not.toContain("machbar_manage_dependency");
+    expect(toolNames).not.toContain("machbar_manage_project_criterion");
     expect(toolNames).not.toContain("machbar_list_goals");
 
     const search = await mcpRequest(authorization, 3, "tools/call", {
@@ -685,6 +687,13 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       arguments: { taskId: householdTask.id, expectedRevision: householdTask.revision, status: "backlog", expectedDescendantRevisions: [] },
     });
     expect(deniedConversion.json().result.isError).toBe(true);
+    for (const [name, args] of [
+      ["machbar_manage_dependency", { taskId: householdTask.id, dependsOnTaskId: householdTask.id, expectedRevision: householdTask.revision, operation: "add" }],
+      ["machbar_manage_project_criterion", { projectId: householdTask.id, expectedRevision: householdTask.revision, operation: "add", text: "Denied" }],
+    ] as const) {
+      const denied = await mcpRequest(authorization, 61, "tools/call", { name, arguments: args });
+      expect(denied.json().result.isError).toBe(true);
+    }
     expect(
       ctx.handle.db
         .select()
@@ -1724,6 +1733,52 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     });
     expect(converted.json().result.structuredContent).toEqual({ result: { ok: true } });
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()?.role).toBe("story");
+  });
+
+  it("enforces machine permissions and revocation for structured refinement writes", async () => {
+    const member = await createLinkedMember();
+    const mapping = createMachineMapping("refinement-writer", member.id, "household", false, true);
+    const auth = oauthAuthorization(await machineToken("refinement-writer", [MCP_OPERATION_SCOPES.household.write]));
+    const task = ctx.handle.db.insert(schema.workItems).values({ title: "Task", role: "task", status: "active" }).returning().get();
+    const dependency = ctx.handle.db.insert(schema.workItems).values({ title: "Dependency", role: "task", status: "active" }).returning().get();
+    const project = ctx.handle.db.insert(schema.workItems).values({ title: "Project", role: "story", status: "backlog" }).returning().get();
+    const names = (await mcpRequest(auth, 1, "tools/list")).json().result.tools.map((tool: { name: string }) => tool.name);
+    expect(names).toContain("machbar_manage_dependency");
+    expect(names).toContain("machbar_manage_project_criterion");
+    for (const [id, name, args] of [
+      [2, "machbar_manage_dependency", { taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: task.revision, operation: "add" }],
+      [3, "machbar_manage_project_criterion", { projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Outcome" }],
+    ] as const) {
+      const response = await mcpRequest(auth, id, "tools/call", { name, arguments: args });
+      expect(response.json().result.isError).not.toBe(true);
+      expect(response.json().result.structuredContent).toEqual({ result: { ok: true } });
+    }
+    revokeMcpAgent(ctx.handle.db, mapping.id, member.id);
+    const denied = await mcpRequest(auth, 4, "tools/call", {
+      name: "machbar_manage_project_criterion",
+      arguments: { projectId: project.id, expectedRevision: project.revision + 1, operation: "add", text: "Denied" },
+    });
+    expect(denied.statusCode).toBe(401);
+    expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toHaveLength(1);
+  });
+
+  it("allows structured refinement through a delegated household credential", async () => {
+    await createLinkedMember();
+    const auth = oauthAuthorization(await token());
+    const task = ctx.handle.db.insert(schema.workItems).values({ title: "Task", role: "task", status: "active" }).returning().get();
+    const dependency = ctx.handle.db.insert(schema.workItems).values({ title: "Dependency", role: "task", status: "active" }).returning().get();
+    const project = ctx.handle.db.insert(schema.workItems).values({ title: "Project", role: "story", status: "backlog" }).returning().get();
+    const names = (await mcpRequest(auth, 1, "tools/list")).json().result.tools.map((tool: { name: string }) => tool.name);
+    expect(names).toContain("machbar_manage_dependency");
+    expect(names).toContain("machbar_manage_project_criterion");
+    for (const [id, name, args] of [
+      [2, "machbar_manage_dependency", { taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: task.revision, operation: "add" }],
+      [3, "machbar_manage_project_criterion", { projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Outcome" }],
+    ] as const) {
+      expect((await mcpRequest(auth, id, "tools/call", { name, arguments: args })).json().result.isError).not.toBe(true);
+    }
+    expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toHaveLength(1);
   });
 
   it("rejects conversion after revoking the machine mapping", async () => {

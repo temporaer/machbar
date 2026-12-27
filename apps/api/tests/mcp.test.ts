@@ -231,6 +231,9 @@ describe("MCP integration", () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, { title: "Material", taskKind: "reference", notes: "Original" });
     const project = insertTestProject(ctx.handle.db, { title: "Project", notes: "Original" });
+    const refs = [task.id, project.id].map((workItemId) => ctx.handle.db.insert(schema.externalWorkItemRefs).values({
+      workItemId, source: "test", externalId: `ref-${workItemId}`, metadataJson: "{}", createdAt: "2026-01-01T00:00:00.000Z",
+    }).returning().get());
     const { client, server } = await connectMcp(member.id);
     try {
       for (const [name, idField, item] of [
@@ -253,6 +256,7 @@ describe("MCP integration", () => {
         expect(cleared.isError).not.toBe(true);
         expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.notes).toBe("");
       }
+      expect(ctx.handle.db.select().from(schema.externalWorkItemRefs).all()).toEqual(refs);
     } finally {
       await client.close();
       await server.close();
@@ -316,6 +320,19 @@ describe("MCP integration", () => {
       } });
       expect(edited.isError).not.toBe(true);
       expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]).toMatchObject({ text: "Updated", checked: true });
+      const currentProject = () => ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const invoke = (args: Record<string, unknown>) => client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: currentProject().revision, ...args,
+      } });
+      expect((await invoke({ operation: "add", text: "Second" })).isError).not.toBe(true);
+      expect((await invoke({ operation: "check", criterionId: rows[0]!.id, checked: false })).isError).not.toBe(true);
+      const criteria = ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all().sort((a, b) => a.position - b.position);
+      expect(criteria.map(({ text, checked }) => ({ text, checked }))).toEqual([
+        { text: "Updated", checked: false }, { text: "Second", checked: false },
+      ]);
+      expect((await invoke({ operation: "remove", criterionId: rows[0]!.id })).isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toMatchObject([{ id: criteria[1]!.id, text: "Second", position: 0 }]);
+      expect(currentProject().status).toBe("backlog");
     } finally {
       await client.close();
       await server.close();
@@ -353,6 +370,39 @@ describe("MCP integration", () => {
     } finally {
       await readOnly.client.close();
       await readOnly.server.close();
+    }
+  });
+
+  it("uses domain behavior for terminal dependencies and terminal projects", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Action", status: "actionable" });
+    const done = insertTestTask(ctx.handle.db, { title: "Done", status: "done" });
+    const reference = insertTestTask(ctx.handle.db, { title: "Reference", taskKind: "reference" });
+    const project = insertTestProject(ctx.handle.db, { title: "Completed", status: "completed" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const add = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: done.id, expectedRevision: task.revision, operation: "add",
+      } });
+      expect(add.isError).not.toBe(true);
+      const read = await client.callTool({ name: "machbar_get_task", arguments: { taskId: task.id } });
+      expect(read.structuredContent).toEqual({ result: expect.objectContaining({
+        blocked: false, dependencies: [expect.objectContaining({ resolved: true })],
+      }) });
+      const currentTask = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()!;
+      const invalid = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: reference.id, expectedRevision: currentTask.revision, operation: "add",
+      } });
+      expect(invalid.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const criterion = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Later criterion",
+      } });
+      expect(criterion.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!.status).toBe("done");
+    } finally {
+      await client.close();
+      await server.close();
     }
   });
 
@@ -676,7 +726,7 @@ describe("MCP integration", () => {
     const { client, server } = await connectMcp(member.id);
     try {
       const tools = await client.listTools();
-      expect(tools.tools).toHaveLength(43);
+      expect(tools.tools).toHaveLength(45);
       expect(tools.tools.map(({ name }) => name)).toContain("machbar_convert_task_to_project");
       expect(tools.tools.map(({ name }) => name)).toContain(
         "machbar_project_lifecycle_command",
@@ -732,6 +782,19 @@ describe("MCP integration", () => {
     });
     expect(initialized.statusCode).toBe(200);
     expect(initialized.json().result.serverInfo.name).toBe("machbar");
+
+    const project = insertTestProject(ctx.handle.db, { title: "Work project", scope: "work", ownerMemberId: member.id });
+    const write = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: { authorization: "Bearer " + body.token, accept: "application/json, text/event-stream" },
+      payload: {
+        jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "machbar_manage_project_criterion", arguments: { projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Outcome" } },
+      },
+    });
+    expect(write.json().result.isError).not.toBe(true);
+    expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toHaveLength(1);
 
     const revoked = await ctx.app.inject({
       method: "DELETE",

@@ -934,7 +934,11 @@ secrets, authorization codes, or refresh tokens.
 
 `apps/api/src/mcp/tools.ts` is an adapter over the same graph projections,
 domain commands, revision checks, and transaction boundaries used by REST
-routes. Project search pages the member-visible graph by stable project ID,
+routes. Explicit note replacements use task/project updates, dependency edits
+use `taskCapabilities.ts`, and targeted project criterion edits use
+`acceptanceCriteria.ts` under a transactional project revision check. Each MCP
+call is an independent command, not an atomic multi-operation refinement.
+Project search pages the member-visible graph by stable project ID,
 matches titles and notes without returning notes, and includes terminal projects
 only when explicitly filtered. The household AI context MCP read reuses
 `getHouseholdAiContext` and is limited to household-scope readers; context text
