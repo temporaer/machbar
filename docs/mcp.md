@@ -81,10 +81,14 @@ to look up or infer a person. Tokens with user subjects continue through the
 existing delegated flow instead of matching a machine mapping.
 
 Use this placeholder-only exchange to validate a registered test client; the
-assertion must be newly signed for each request when replay protection is on:
+assertion must be newly signed for each request when replay protection is on.
+Choose only the read permission granted to the client and corresponding to its
+fixed mapping: `machbar:mcp:household:read` for household or
+`machbar:mcp:work:read` for work.
 
 ```bash
 MCP_RESOURCE="${OIDC_PUBLIC_URL}/api/mcp"
+MCP_READ_SCOPE="machbar:mcp:household:read" # Use machbar:mcp:work:read for work.
 ACCESS_TOKEN=$(
   curl --fail --silent --show-error \
     --data-urlencode 'grant_type=client_credentials' \
@@ -92,7 +96,7 @@ ACCESS_TOKEN=$(
     --data-urlencode 'client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer' \
     --data-urlencode "client_assertion=${FRESH_SIGNED_CLIENT_ASSERTION}" \
     --data-urlencode "resource=${MCP_RESOURCE}" \
-    --data-urlencode 'scope=machbar:mcp:household:read' \
+    --data-urlencode "scope=${MCP_READ_SCOPE}" \
     "${OIDC_ISSUER_URL}/api/oidc/token" |
     jq -r '.access_token'
 )
@@ -194,7 +198,8 @@ Use this order before enabling live forwarding:
 
 1. Configure a dedicated Pocket ID confidential client and federated public
    JWK as described above. Grant only the chosen scope's read permission
-   **As itself**; verify issuance independently using the exchange above and a
+   **As itself**; select the matching household or work `MCP_READ_SCOPE` and
+   verify issuance independently using the exchange above and a
    fresh, replay-protected ES256 assertion. Check the five-minute lifetime and
    exact resource. This requires neither a Machbar mapping nor public MCP
    access. Do not configure write access until it is deliberately needed and
@@ -328,9 +333,9 @@ unsupported rather than claiming the separate calls are atomic.
 ### Convert a task to a project
 
 Use `machbar_convert_task_to_project` only when conversion was explicitly
-requested. It changes the existing task's role and identity; it does not create
-a separate project and move the task. The source must be an accessible,
-standalone, open action. Nested tasks and outlines containing inaccessible
+requested. It changes the existing task's role while preserving its numeric ID;
+it does not create a separate project and move the task. The source must be an
+accessible, standalone, open action. Nested tasks and outlines containing inaccessible
 items are rejected. References must first be made into actions.
 
 Read the task and its entire outline first with `machbar_get_task`. Supply
