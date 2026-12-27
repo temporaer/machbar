@@ -883,6 +883,21 @@ identity fields. An explicit `scope=all` may broaden the Today read projection,
 but never changes mutation attribution. Normal household owner assignment
 remains collaborative rather than becoming a per-record ACL.
 
+The authenticated web app reports foreground presence through
+`POST /api/presence/foreground`. The server binds it to the session member and
+session cookie, uses server time, throttles writes, and retains the latest
+member-wide timestamp across devices in `member_foreground_presence`. Only a
+visible authenticated app visit/return or visible periodic check reports
+presence; ordinary API, machine, SSE, and background requests do not. New
+members have no inactivity baseline until a real foreground visit. The
+critical-attention push fallback reuses Today agenda eligibility and the
+notification outbox after 24 hours without foreground presence. Its
+`critical_attention_coverage` rows make each deadline/urgency or handoff
+coverage durable; the runner rechecks presence, current eligibility, and
+subscriptions before dispatch and retry. Payloads contain aggregate counts,
+not work titles, and a foreground visit does not acknowledge activity or
+handoff attention.
+
 ### Home Assistant
 
 The HACS integration exchanges a short-lived pairing code for a hashed,
