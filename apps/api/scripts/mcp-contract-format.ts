@@ -7,47 +7,91 @@ export interface Contract {
   profiles: Record<string, Tool[]>;
 }
 
-type Context = "value" | "tool" | "schema" | "schema-map" | "schema-array";
+type Context =
+  | "value"
+  | "tool"
+  | "schema"
+  | "schema-map"
+  | "schema-string-map"
+  | "schema-or-tuple"
+  | "schema-set"
+  | "schema-enum"
+  | "schema-string-set";
 
 function canonical(value: unknown, context: Context = "value"): unknown {
-  if (Array.isArray(value)) return value.map((item) => canonical(item, context === "schema-array" ? "schema" : "value"));
-  if (value === null || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, child] of Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
-    if (context === "schema" && key === "required" && Array.isArray(child) && child.every((item) => typeof item === "string")) {
-      result[key] = [...child].sort();
-    } else {
-      let next: Context = "value";
-      if (context === "tool" && (key === "inputSchema" || key === "outputSchema")) next = "schema";
-      if (context === "schema-map") next = "schema";
-      if (context === "schema") {
-        if (["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"].includes(key)) next = "schema-map";
-        else if (["items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"].includes(key)) next = "schema";
-        else if (["allOf", "anyOf", "oneOf", "prefixItems"].includes(key)) next = "schema-array";
-      }
-      result[key] = canonical(child, next);
+  if (Array.isArray(value)) {
+    if (context === "schema-set") {
+      return canonicalSet(value.map((item) => canonical(item, "schema")));
     }
+    if (context === "schema-enum") {
+      return canonicalSet(value.map((item) => canonical(item)));
+    }
+    if (context === "schema-string-set" && value.every((item) => typeof item === "string")) {
+      return [...value].sort();
+    }
+    if (context === "schema-or-tuple") {
+      return value.map((item) => canonical(item, "schema"));
+    }
+    return value.map((item) => canonical(item));
   }
-  return result;
+  if (value === null || typeof value !== "object") return value;
+  if (context === "schema-or-tuple") context = "schema";
+  const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([key, child]) => [key, canonical(child, childContext(context, key))] as const);
+  return Object.fromEntries(entries);
+}
+
+function canonicalSet(values: unknown[]): unknown[] {
+  return values.sort((left, right) => {
+    const a = JSON.stringify(left);
+    const b = JSON.stringify(right);
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+}
+
+function childContext(context: Context, key: string): Context {
+  if (context === "tool") {
+    return key === "inputSchema" || key === "outputSchema" ? "schema" : "value";
+  }
+  if (context === "schema-map") return "schema";
+  if (context === "schema-string-map") return "schema-string-set";
+  if (context !== "schema") return "value";
+
+  if (key === "dependentRequired") return "schema-string-map";
+  if (["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"].includes(key)) {
+    return "schema-map";
+  }
+  if (["items", "additionalItems", "prefixItems"].includes(key)) return "schema-or-tuple";
+  if (["allOf", "anyOf", "oneOf"].includes(key)) return "schema-set";
+  if (key === "enum") return "schema-enum";
+  if (["type", "required"].includes(key)) return "schema-string-set";
+  if ([
+    "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contains",
+    "propertyNames", "not", "if", "then", "else", "contentSchema",
+  ].includes(key)) return "schema";
+  return "value";
 }
 
 export function buildContract(profiles: Record<string, unknown[]>): Contract {
-  const normalized: Record<string, Tool[]> = {};
+  const profileEntries: Array<[string, Tool[]]> = [];
   for (const profile of Object.keys(profiles).sort()) {
     const tools = profiles[profile]!.map((item) => canonical(item, "tool") as Tool);
     if (tools.some((tool) => !tool || typeof tool.name !== "string")) throw new Error(`Invalid tool in ${profile}`);
     tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     if (new Set(tools.map((tool) => tool.name)).size !== tools.length) throw new Error(`Duplicate tool in ${profile}`);
-    normalized[profile] = tools;
+    profileEntries.push([profile, tools]);
   }
+  const normalized = Object.fromEntries(profileEntries);
   return { format: 1, sha256: createHash("sha256").update(JSON.stringify(normalized)).digest("hex"), profiles: normalized };
 }
 
 export function compareContracts(before: Contract, after: Contract) {
-  const profiles: Record<string, { added: string[]; removed: string[]; changed: Array<{ name: string; fields: string[] }> }> = {};
+  const profileEntries: Array<[string, { added: string[]; removed: string[]; changed: Array<{ name: string; fields: string[] }> }]> = [];
   for (const profile of [...new Set([...Object.keys(before.profiles), ...Object.keys(after.profiles)])].sort()) {
-    const oldTools = new Map((before.profiles[profile] ?? []).map((tool) => [tool.name, tool]));
-    const newTools = new Map((after.profiles[profile] ?? []).map((tool) => [tool.name, tool]));
+    const oldList = Object.hasOwn(before.profiles, profile) ? before.profiles[profile]! : [];
+    const newList = Object.hasOwn(after.profiles, profile) ? after.profiles[profile]! : [];
+    const oldTools = new Map(oldList.map((tool) => [tool.name, tool]));
+    const newTools = new Map(newList.map((tool) => [tool.name, tool]));
     const added = [...newTools.keys()].filter((name) => !oldTools.has(name)).sort();
     const removed = [...oldTools.keys()].filter((name) => !newTools.has(name)).sort();
     const changed = [...oldTools.keys()].filter((name) => newTools.has(name)).sort().flatMap((name) => {
@@ -57,14 +101,15 @@ export function compareContracts(before: Contract, after: Contract) {
         .filter((key) => JSON.stringify(oldTool[key]) !== JSON.stringify(newTool[key])).sort();
       return fields.length ? [{ name, fields }] : [];
     });
-    if (added.length || removed.length || changed.length || !(profile in before.profiles) || !(profile in after.profiles)) {
-      profiles[profile] = { added, removed, changed };
+    if (added.length || removed.length || changed.length || !Object.hasOwn(before.profiles, profile) || !Object.hasOwn(after.profiles, profile)) {
+      profileEntries.push([profile, { added, removed, changed }]);
     }
   }
+  const profiles = Object.fromEntries(profileEntries);
   return {
     refreshWarranted: Object.keys(profiles).length > 0,
     potentiallyIncompatible: Object.entries(profiles).some(([profile, diff]) =>
-      diff.removed.length > 0 || diff.changed.length > 0 || !(profile in after.profiles)),
+      diff.removed.length > 0 || diff.changed.length > 0 || !Object.hasOwn(after.profiles, profile)),
     profiles,
   };
 }

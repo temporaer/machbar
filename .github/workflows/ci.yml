@@ -52,7 +52,7 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo '### MCP contract comparison: no base artifact available; owner comparison required.' >> "$GITHUB_STEP_SUMMARY"
+            echo '### MCP contract comparison: **UNKNOWN** — no base artifact is available, so no refresh conclusion is generated; owner comparison is required.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "sha256": "81dae3e3a3de49450cbd0818bd6b05f8511bc3601548ce0e63e14df2ece7860a",
+  "sha256": "1c660e7f78fd99cf85015c4188368c23552b0981294f8283a70cd84205fcb733",
   "profiles": {
     "bearer-household": [
       {
@@ -26,22 +26,6 @@
             },
             "observationPlan": {
               "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
                 {
                   "additionalProperties": false,
                   "properties": {
@@ -111,6 +95,22 @@
                     "reportDayOffset"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -128,11 +128,11 @@
             },
             "type": {
               "enum": [
-                "frequency_habit",
-                "obstacle_removal",
                 "commitment_stake",
+                "composition_ratio",
                 "exploration_step",
-                "composition_ratio"
+                "frequency_habit",
+                "obstacle_removal"
               ],
               "type": "string"
             }
@@ -164,8 +164,8 @@
             },
             "entityType": {
               "enum": [
-                "task",
-                "project"
+                "project",
+                "task"
               ],
               "type": "string"
             }
@@ -371,9 +371,9 @@
           "properties": {
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -419,9 +419,9 @@
             },
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -520,8 +520,8 @@
                   },
                   "sourceEndpoint": {
                     "enum": [
-                      "task",
-                      "dependsOnTask"
+                      "dependsOnTask",
+                      "task"
                     ],
                     "type": "string"
                   },
@@ -575,8 +575,8 @@
             },
             "status": {
               "enum": [
-                "backlog",
-                "active"
+                "active",
+                "backlog"
               ],
               "type": "string"
             },
@@ -653,8 +653,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -673,8 +673,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentProjectId": {
@@ -791,22 +791,22 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -825,8 +825,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentTaskId": {
@@ -904,8 +904,8 @@
             "revisitAt": {
               "description": "Revisit instant as an ISO timestamp, local timestamp, or local date.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -915,9 +915,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -1269,8 +1269,8 @@
             "operation": {
               "enum": [
                 "add",
-                "edit",
                 "check",
+                "edit",
                 "remove"
               ],
               "type": "string"
@@ -1324,8 +1324,8 @@
             "operation": {
               "enum": [
                 "add",
-                "update",
-                "remove"
+                "remove",
+                "update"
               ],
               "type": "string"
             },
@@ -1421,10 +1421,10 @@
             "action": {
               "enum": [
                 "activate",
-                "return_to_backlog",
+                "archive",
                 "complete",
                 "reopen",
-                "archive"
+                "return_to_backlog"
               ],
               "type": "string"
             },
@@ -1541,9 +1541,9 @@
             "answer": {
               "enum": [
                 "met",
+                "no_opportunity",
                 "not_met",
-                "unknown",
-                "no_opportunity"
+                "unknown"
               ],
               "type": "string"
             },
@@ -1630,11 +1630,11 @@
             },
             "band": {
               "enum": [
-                "no_evidence",
-                "attempted_partial",
-                "mostly_achieved",
                 "achieved",
-                "exceeded"
+                "attempted_partial",
+                "exceeded",
+                "mostly_achieved",
+                "no_evidence"
               ],
               "type": "string"
             },
@@ -1666,8 +1666,8 @@
             },
             "decision": {
               "enum": [
-                "continue",
                 "adjust",
+                "continue",
                 "stop"
               ],
               "type": "string"
@@ -1692,22 +1692,6 @@
             },
             "observationPlan": {
               "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
                 {
                   "additionalProperties": false,
                   "properties": {
@@ -1774,6 +1758,22 @@
                     "question",
                     "reference",
                     "reportDayOffset"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
                   ],
                   "type": "object"
                 }
@@ -1876,11 +1876,11 @@
             },
             "status": {
               "enum": [
-                "captured",
                 "actionable",
-                "someday",
+                "cancelled",
+                "captured",
                 "done",
-                "cancelled"
+                "someday"
               ],
               "type": "string"
             },
@@ -1932,9 +1932,9 @@
             "status": {
               "enum": [
                 "active",
+                "archived",
                 "backlog",
-                "completed",
-                "archived"
+                "completed"
               ],
               "type": "string"
             }
@@ -1962,22 +1962,6 @@
             },
             "plan": {
               "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
                 {
                   "additionalProperties": false,
                   "properties": {
@@ -2045,6 +2029,22 @@
                     "question",
                     "reference",
                     "reportDayOffset"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
                   ],
                   "type": "object"
                 }
@@ -2125,22 +2125,6 @@
                 {
                   "additionalProperties": false,
                   "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
                     "availableAfter": {
                       "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
                       "type": "string"
@@ -2207,6 +2191,22 @@
                     "reportDayOffset"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -2224,11 +2224,11 @@
             },
             "type": {
               "enum": [
-                "frequency_habit",
-                "obstacle_removal",
                 "commitment_stake",
+                "composition_ratio",
                 "exploration_step",
-                "composition_ratio"
+                "frequency_habit",
+                "obstacle_removal"
               ],
               "type": "string"
             }
@@ -2364,8 +2364,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -2375,8 +2375,8 @@
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -2392,8 +2392,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "projectId": {
@@ -2458,8 +2458,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -2469,22 +2469,22 @@
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -2500,8 +2500,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "priority": {
@@ -2516,8 +2516,8 @@
             },
             "revisitAt": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -2527,9 +2527,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -2617,22 +2617,6 @@
                 {
                   "additionalProperties": false,
                   "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
                     "availableAfter": {
                       "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
                       "type": "string"
@@ -2699,6 +2683,22 @@
                     "reportDayOffset"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -2716,11 +2716,11 @@
             },
             "type": {
               "enum": [
-                "frequency_habit",
-                "obstacle_removal",
                 "commitment_stake",
+                "composition_ratio",
                 "exploration_step",
-                "composition_ratio"
+                "frequency_habit",
+                "obstacle_removal"
               ],
               "type": "string"
             }
@@ -2752,8 +2752,8 @@
             },
             "entityType": {
               "enum": [
-                "task",
-                "project"
+                "project",
+                "task"
               ],
               "type": "string"
             }
@@ -2959,9 +2959,9 @@
           "properties": {
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -3007,9 +3007,9 @@
             },
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -3108,8 +3108,8 @@
                   },
                   "sourceEndpoint": {
                     "enum": [
-                      "task",
-                      "dependsOnTask"
+                      "dependsOnTask",
+                      "task"
                     ],
                     "type": "string"
                   },
@@ -3163,8 +3163,8 @@
             },
             "status": {
               "enum": [
-                "backlog",
-                "active"
+                "active",
+                "backlog"
               ],
               "type": "string"
             },
@@ -3241,8 +3241,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -3261,8 +3261,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentProjectId": {
@@ -3379,22 +3379,22 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -3413,8 +3413,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentTaskId": {
@@ -3492,8 +3492,8 @@
             "revisitAt": {
               "description": "Revisit instant as an ISO timestamp, local timestamp, or local date.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -3503,9 +3503,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -3842,8 +3842,8 @@
             "operation": {
               "enum": [
                 "add",
-                "edit",
                 "check",
+                "edit",
                 "remove"
               ],
               "type": "string"
@@ -3897,8 +3897,8 @@
             "operation": {
               "enum": [
                 "add",
-                "update",
-                "remove"
+                "remove",
+                "update"
               ],
               "type": "string"
             },
@@ -3994,10 +3994,10 @@
             "action": {
               "enum": [
                 "activate",
-                "return_to_backlog",
+                "archive",
                 "complete",
                 "reopen",
-                "archive"
+                "return_to_backlog"
               ],
               "type": "string"
             },
@@ -4114,9 +4114,9 @@
             "answer": {
               "enum": [
                 "met",
+                "no_opportunity",
                 "not_met",
-                "unknown",
-                "no_opportunity"
+                "unknown"
               ],
               "type": "string"
             },
@@ -4203,11 +4203,11 @@
             },
             "band": {
               "enum": [
-                "no_evidence",
-                "attempted_partial",
-                "mostly_achieved",
                 "achieved",
-                "exceeded"
+                "attempted_partial",
+                "exceeded",
+                "mostly_achieved",
+                "no_evidence"
               ],
               "type": "string"
             },
@@ -4239,8 +4239,8 @@
             },
             "decision": {
               "enum": [
-                "continue",
                 "adjust",
+                "continue",
                 "stop"
               ],
               "type": "string"
@@ -4265,22 +4265,6 @@
             },
             "observationPlan": {
               "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
                 {
                   "additionalProperties": false,
                   "properties": {
@@ -4347,6 +4331,22 @@
                     "question",
                     "reference",
                     "reportDayOffset"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
                   ],
                   "type": "object"
                 }
@@ -4449,11 +4449,11 @@
             },
             "status": {
               "enum": [
-                "captured",
                 "actionable",
-                "someday",
+                "cancelled",
+                "captured",
                 "done",
-                "cancelled"
+                "someday"
               ],
               "type": "string"
             },
@@ -4505,9 +4505,9 @@
             "status": {
               "enum": [
                 "active",
+                "archived",
                 "backlog",
-                "completed",
-                "archived"
+                "completed"
               ],
               "type": "string"
             }
@@ -4535,22 +4535,6 @@
             },
             "plan": {
               "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
                 {
                   "additionalProperties": false,
                   "properties": {
@@ -4618,6 +4602,22 @@
                     "question",
                     "reference",
                     "reportDayOffset"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
                   ],
                   "type": "object"
                 }
@@ -4698,22 +4698,6 @@
                 {
                   "additionalProperties": false,
                   "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
                     "availableAfter": {
                       "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
                       "type": "string"
@@ -4780,6 +4764,22 @@
                     "reportDayOffset"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -4797,11 +4797,11 @@
             },
             "type": {
               "enum": [
-                "frequency_habit",
-                "obstacle_removal",
                 "commitment_stake",
+                "composition_ratio",
                 "exploration_step",
-                "composition_ratio"
+                "frequency_habit",
+                "obstacle_removal"
               ],
               "type": "string"
             }
@@ -4937,8 +4937,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -4948,8 +4948,8 @@
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -4965,8 +4965,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "projectId": {
@@ -5031,8 +5031,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -5042,22 +5042,22 @@
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -5073,8 +5073,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "priority": {
@@ -5089,8 +5089,8 @@
             },
             "revisitAt": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -5100,9 +5100,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -5190,22 +5190,6 @@
                 {
                   "additionalProperties": false,
                   "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
                     "availableAfter": {
                       "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
                       "type": "string"
@@ -5272,6 +5256,22 @@
                     "reportDayOffset"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -5289,11 +5289,11 @@
             },
             "type": {
               "enum": [
-                "frequency_habit",
-                "obstacle_removal",
                 "commitment_stake",
+                "composition_ratio",
                 "exploration_step",
-                "composition_ratio"
+                "frequency_habit",
+                "obstacle_removal"
               ],
               "type": "string"
             }
@@ -5325,8 +5325,8 @@
             },
             "entityType": {
               "enum": [
-                "task",
-                "project"
+                "project",
+                "task"
               ],
               "type": "string"
             }
@@ -5532,9 +5532,9 @@
           "properties": {
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -5580,9 +5580,9 @@
             },
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -5681,8 +5681,8 @@
                   },
                   "sourceEndpoint": {
                     "enum": [
-                      "task",
-                      "dependsOnTask"
+                      "dependsOnTask",
+                      "task"
                     ],
                     "type": "string"
                   },
@@ -5736,8 +5736,8 @@
             },
             "status": {
               "enum": [
-                "backlog",
-                "active"
+                "active",
+                "backlog"
               ],
               "type": "string"
             },
@@ -5814,8 +5814,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -5834,8 +5834,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentProjectId": {
@@ -5952,22 +5952,22 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -5986,8 +5986,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentTaskId": {
@@ -6065,8 +6065,8 @@
             "revisitAt": {
               "description": "Revisit instant as an ISO timestamp, local timestamp, or local date.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -6076,9 +6076,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -6430,8 +6430,8 @@
             "operation": {
               "enum": [
                 "add",
-                "edit",
                 "check",
+                "edit",
                 "remove"
               ],
               "type": "string"
@@ -6485,8 +6485,8 @@
             "operation": {
               "enum": [
                 "add",
-                "update",
-                "remove"
+                "remove",
+                "update"
               ],
               "type": "string"
             },
@@ -6582,10 +6582,10 @@
             "action": {
               "enum": [
                 "activate",
-                "return_to_backlog",
+                "archive",
                 "complete",
                 "reopen",
-                "archive"
+                "return_to_backlog"
               ],
               "type": "string"
             },
@@ -6702,9 +6702,9 @@
             "answer": {
               "enum": [
                 "met",
+                "no_opportunity",
                 "not_met",
-                "unknown",
-                "no_opportunity"
+                "unknown"
               ],
               "type": "string"
             },
@@ -6791,11 +6791,11 @@
             },
             "band": {
               "enum": [
-                "no_evidence",
-                "attempted_partial",
-                "mostly_achieved",
                 "achieved",
-                "exceeded"
+                "attempted_partial",
+                "exceeded",
+                "mostly_achieved",
+                "no_evidence"
               ],
               "type": "string"
             },
@@ -6827,8 +6827,8 @@
             },
             "decision": {
               "enum": [
-                "continue",
                 "adjust",
+                "continue",
                 "stop"
               ],
               "type": "string"
@@ -6853,22 +6853,6 @@
             },
             "observationPlan": {
               "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
                 {
                   "additionalProperties": false,
                   "properties": {
@@ -6935,6 +6919,22 @@
                     "question",
                     "reference",
                     "reportDayOffset"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
                   ],
                   "type": "object"
                 }
@@ -7037,11 +7037,11 @@
             },
             "status": {
               "enum": [
-                "captured",
                 "actionable",
-                "someday",
+                "cancelled",
+                "captured",
                 "done",
-                "cancelled"
+                "someday"
               ],
               "type": "string"
             },
@@ -7093,9 +7093,9 @@
             "status": {
               "enum": [
                 "active",
+                "archived",
                 "backlog",
-                "completed",
-                "archived"
+                "completed"
               ],
               "type": "string"
             }
@@ -7123,22 +7123,6 @@
             },
             "plan": {
               "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
                 {
                   "additionalProperties": false,
                   "properties": {
@@ -7206,6 +7190,22 @@
                     "question",
                     "reference",
                     "reportDayOffset"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
                   ],
                   "type": "object"
                 }
@@ -7286,22 +7286,6 @@
                 {
                   "additionalProperties": false,
                   "properties": {
-                    "method": {
-                      "enum": [
-                        "task_evidence",
-                        "reflection"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "method"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
                     "availableAfter": {
                       "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
                       "type": "string"
@@ -7368,6 +7352,22 @@
                     "reportDayOffset"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "method": {
+                      "enum": [
+                        "reflection",
+                        "task_evidence"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -7385,11 +7385,11 @@
             },
             "type": {
               "enum": [
-                "frequency_habit",
-                "obstacle_removal",
                 "commitment_stake",
+                "composition_ratio",
                 "exploration_step",
-                "composition_ratio"
+                "frequency_habit",
+                "obstacle_removal"
               ],
               "type": "string"
             }
@@ -7525,8 +7525,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -7536,8 +7536,8 @@
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -7553,8 +7553,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "projectId": {
@@ -7619,8 +7619,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -7630,22 +7630,22 @@
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -7661,8 +7661,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "priority": {
@@ -7677,8 +7677,8 @@
             },
             "revisitAt": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -7688,9 +7688,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -7950,11 +7950,11 @@
             },
             "status": {
               "enum": [
-                "captured",
                 "actionable",
-                "someday",
+                "cancelled",
+                "captured",
                 "done",
-                "cancelled"
+                "someday"
               ],
               "type": "string"
             },
@@ -8006,9 +8006,9 @@
             "status": {
               "enum": [
                 "active",
+                "archived",
                 "backlog",
-                "completed",
-                "archived"
+                "completed"
               ],
               "type": "string"
             }
@@ -8077,8 +8077,8 @@
             },
             "entityType": {
               "enum": [
-                "task",
-                "project"
+                "project",
+                "task"
               ],
               "type": "string"
             }
@@ -8106,9 +8106,9 @@
           "properties": {
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -8154,9 +8154,9 @@
             },
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -8196,8 +8196,8 @@
                   },
                   "sourceEndpoint": {
                     "enum": [
-                      "task",
-                      "dependsOnTask"
+                      "dependsOnTask",
+                      "task"
                     ],
                     "type": "string"
                   },
@@ -8251,8 +8251,8 @@
             },
             "status": {
               "enum": [
-                "backlog",
-                "active"
+                "active",
+                "backlog"
               ],
               "type": "string"
             },
@@ -8298,8 +8298,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -8318,8 +8318,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentProjectId": {
@@ -8436,22 +8436,22 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -8470,8 +8470,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentTaskId": {
@@ -8549,8 +8549,8 @@
             "revisitAt": {
               "description": "Revisit instant as an ISO timestamp, local timestamp, or local date.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -8560,9 +8560,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -8805,8 +8805,8 @@
             "operation": {
               "enum": [
                 "add",
-                "edit",
                 "check",
+                "edit",
                 "remove"
               ],
               "type": "string"
@@ -8860,8 +8860,8 @@
             "operation": {
               "enum": [
                 "add",
-                "update",
-                "remove"
+                "remove",
+                "update"
               ],
               "type": "string"
             },
@@ -8957,10 +8957,10 @@
             "action": {
               "enum": [
                 "activate",
-                "return_to_backlog",
+                "archive",
                 "complete",
                 "reopen",
-                "archive"
+                "return_to_backlog"
               ],
               "type": "string"
             },
@@ -9174,11 +9174,11 @@
             },
             "status": {
               "enum": [
-                "captured",
                 "actionable",
-                "someday",
+                "cancelled",
+                "captured",
                 "done",
-                "cancelled"
+                "someday"
               ],
               "type": "string"
             },
@@ -9230,9 +9230,9 @@
             "status": {
               "enum": [
                 "active",
+                "archived",
                 "backlog",
-                "completed",
-                "archived"
+                "completed"
               ],
               "type": "string"
             }
@@ -9336,8 +9336,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -9347,8 +9347,8 @@
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -9364,8 +9364,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "projectId": {
@@ -9430,8 +9430,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -9441,22 +9441,22 @@
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -9472,8 +9472,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "priority": {
@@ -9488,8 +9488,8 @@
             },
             "revisitAt": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -9499,9 +9499,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -9582,8 +9582,8 @@
             },
             "entityType": {
               "enum": [
-                "task",
-                "project"
+                "project",
+                "task"
               ],
               "type": "string"
             }
@@ -9611,9 +9611,9 @@
           "properties": {
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -9659,9 +9659,9 @@
             },
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -9701,8 +9701,8 @@
                   },
                   "sourceEndpoint": {
                     "enum": [
-                      "task",
-                      "dependsOnTask"
+                      "dependsOnTask",
+                      "task"
                     ],
                     "type": "string"
                   },
@@ -9756,8 +9756,8 @@
             },
             "status": {
               "enum": [
-                "backlog",
-                "active"
+                "active",
+                "backlog"
               ],
               "type": "string"
             },
@@ -9803,8 +9803,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -9823,8 +9823,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentProjectId": {
@@ -9941,22 +9941,22 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -9975,8 +9975,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentTaskId": {
@@ -10054,8 +10054,8 @@
             "revisitAt": {
               "description": "Revisit instant as an ISO timestamp, local timestamp, or local date.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -10065,9 +10065,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -10195,8 +10195,8 @@
             "operation": {
               "enum": [
                 "add",
-                "edit",
                 "check",
+                "edit",
                 "remove"
               ],
               "type": "string"
@@ -10250,8 +10250,8 @@
             "operation": {
               "enum": [
                 "add",
-                "update",
-                "remove"
+                "remove",
+                "update"
               ],
               "type": "string"
             },
@@ -10347,10 +10347,10 @@
             "action": {
               "enum": [
                 "activate",
-                "return_to_backlog",
+                "archive",
                 "complete",
                 "reopen",
-                "archive"
+                "return_to_backlog"
               ],
               "type": "string"
             },
@@ -10551,8 +10551,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -10562,8 +10562,8 @@
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -10579,8 +10579,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "projectId": {
@@ -10645,8 +10645,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -10656,22 +10656,22 @@
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -10687,8 +10687,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "priority": {
@@ -10703,8 +10703,8 @@
             },
             "revisitAt": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -10714,9 +10714,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -10947,11 +10947,11 @@
             },
             "status": {
               "enum": [
-                "captured",
                 "actionable",
-                "someday",
+                "cancelled",
+                "captured",
                 "done",
-                "cancelled"
+                "someday"
               ],
               "type": "string"
             },
@@ -11003,9 +11003,9 @@
             "status": {
               "enum": [
                 "active",
+                "archived",
                 "backlog",
-                "completed",
-                "archived"
+                "completed"
               ],
               "type": "string"
             }
@@ -11074,8 +11074,8 @@
             },
             "entityType": {
               "enum": [
-                "task",
-                "project"
+                "project",
+                "task"
               ],
               "type": "string"
             }
@@ -11103,9 +11103,9 @@
           "properties": {
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -11151,9 +11151,9 @@
             },
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -11193,8 +11193,8 @@
                   },
                   "sourceEndpoint": {
                     "enum": [
-                      "task",
-                      "dependsOnTask"
+                      "dependsOnTask",
+                      "task"
                     ],
                     "type": "string"
                   },
@@ -11248,8 +11248,8 @@
             },
             "status": {
               "enum": [
-                "backlog",
-                "active"
+                "active",
+                "backlog"
               ],
               "type": "string"
             },
@@ -11295,8 +11295,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -11315,8 +11315,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentProjectId": {
@@ -11433,22 +11433,22 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -11467,8 +11467,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentTaskId": {
@@ -11546,8 +11546,8 @@
             "revisitAt": {
               "description": "Revisit instant as an ISO timestamp, local timestamp, or local date.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -11557,9 +11557,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -11787,8 +11787,8 @@
             "operation": {
               "enum": [
                 "add",
-                "edit",
                 "check",
+                "edit",
                 "remove"
               ],
               "type": "string"
@@ -11842,8 +11842,8 @@
             "operation": {
               "enum": [
                 "add",
-                "update",
-                "remove"
+                "remove",
+                "update"
               ],
               "type": "string"
             },
@@ -11939,10 +11939,10 @@
             "action": {
               "enum": [
                 "activate",
-                "return_to_backlog",
+                "archive",
                 "complete",
                 "reopen",
-                "archive"
+                "return_to_backlog"
               ],
               "type": "string"
             },
@@ -12156,11 +12156,11 @@
             },
             "status": {
               "enum": [
-                "captured",
                 "actionable",
-                "someday",
+                "cancelled",
+                "captured",
                 "done",
-                "cancelled"
+                "someday"
               ],
               "type": "string"
             },
@@ -12212,9 +12212,9 @@
             "status": {
               "enum": [
                 "active",
+                "archived",
                 "backlog",
-                "completed",
-                "archived"
+                "completed"
               ],
               "type": "string"
             }
@@ -12318,8 +12318,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -12329,8 +12329,8 @@
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -12346,8 +12346,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "projectId": {
@@ -12412,8 +12412,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -12423,22 +12423,22 @@
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -12454,8 +12454,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "priority": {
@@ -12470,8 +12470,8 @@
             },
             "revisitAt": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -12481,9 +12481,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -12564,8 +12564,8 @@
             },
             "entityType": {
               "enum": [
-                "task",
-                "project"
+                "project",
+                "task"
               ],
               "type": "string"
             }
@@ -12593,9 +12593,9 @@
           "properties": {
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -12641,9 +12641,9 @@
             },
             "descendantsPolicy": {
               "enum": [
-                "leave_open",
+                "cancel_children",
                 "complete_children",
-                "cancel_children"
+                "leave_open"
               ],
               "type": "string"
             },
@@ -12683,8 +12683,8 @@
                   },
                   "sourceEndpoint": {
                     "enum": [
-                      "task",
-                      "dependsOnTask"
+                      "dependsOnTask",
+                      "task"
                     ],
                     "type": "string"
                   },
@@ -12738,8 +12738,8 @@
             },
             "status": {
               "enum": [
-                "backlog",
-                "active"
+                "active",
+                "backlog"
               ],
               "type": "string"
             },
@@ -12785,8 +12785,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -12805,8 +12805,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentProjectId": {
@@ -12923,22 +12923,22 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
@@ -12957,8 +12957,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "parentTaskId": {
@@ -13036,8 +13036,8 @@
             "revisitAt": {
               "description": "Revisit instant as an ISO timestamp, local timestamp, or local date.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -13047,9 +13047,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"
@@ -13177,8 +13177,8 @@
             "operation": {
               "enum": [
                 "add",
-                "edit",
                 "check",
+                "edit",
                 "remove"
               ],
               "type": "string"
@@ -13232,8 +13232,8 @@
             "operation": {
               "enum": [
                 "add",
-                "update",
-                "remove"
+                "remove",
+                "update"
               ],
               "type": "string"
             },
@@ -13329,10 +13329,10 @@
             "action": {
               "enum": [
                 "activate",
-                "return_to_backlog",
+                "archive",
                 "complete",
                 "reopen",
-                "archive"
+                "return_to_backlog"
               ],
               "type": "string"
             },
@@ -13533,8 +13533,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -13544,8 +13544,8 @@
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -13561,8 +13561,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "projectId": {
@@ -13627,8 +13627,8 @@
             "dueDate": {
               "description": "Calendar date in YYYY-MM-DD format only, or null to clear it.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "expectedRevision": {
@@ -13638,22 +13638,22 @@
             "notBeforeAt": {
               "description": "Task availability accepts local or offset timestamps; null or an absence placeholder clears paired availability.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notBeforeDate": {
               "description": "Deprecated compatibility field; use revisitAt instead.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "notes": {
               "description": "Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain.",
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "ownerMemberId": {
@@ -13669,8 +13669,8 @@
             },
             "ownerName": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "priority": {
@@ -13685,8 +13685,8 @@
             },
             "revisitAt": {
               "type": [
-                "string",
-                "null"
+                "null",
+                "string"
               ]
             },
             "scheduledDate": {
@@ -13696,9 +13696,9 @@
               "anyOf": [
                 {
                   "enum": [
-                    "S",
-                    "M",
                     "L",
+                    "M",
+                    "S",
                     "XL"
                   ],
                   "type": "string"

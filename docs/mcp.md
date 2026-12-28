@@ -201,9 +201,11 @@ migrated fixtures using signed test credentials and the actual authenticated
 `tools/list` endpoint. It contains no production data or credentials. Profiles
 separate named-agent household/work, delegated household, and Pocket ID
 household/work read, write, and read-write grants. The hash covers the
-canonical profile contracts, not server/package versions. Object keys, tool
-order, and JSON Schema `required` order are normalized; other arrays retain
-their order. All advertised tool fields are retained.
+canonical profile contracts, not server/package versions. Object keys and
+tool order are normalized. Within schemas, `enum`, `type`, `required`,
+`dependentRequired`, `allOf`, `anyOf`, and `oneOf` are treated as unordered
+sets; `prefixItems`, tuple-style `items`, defaults, examples and other arrays
+retain their order. All advertised tool fields are retained.
 
 After building the shared workspace, run `npm run mcp:export` to update the
 artifact and `npm run mcp:check` to reject stale output. Save the base and
@@ -214,7 +216,8 @@ profile. Changes or removals are conservatively potentially incompatible;
 review the schemas rather than treating that flag as a compatibility proof.
 No semantic tool difference means no refresh request. CI checks freshness,
 uploads the candidate and comparison, and summarizes the base comparison;
-when no base artifact exists it explicitly requires owner comparison.
+when no base artifact exists the comparison is explicitly unknown and requires
+owner comparison; it is not reported as “no refresh.”
 Profile differences reflect permissions, not permission to expand grants.
 
 After a verified release, the owner should:
