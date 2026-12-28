@@ -152,6 +152,9 @@ for (const mode of ["quick-task", "share-task", "share-note", "share-calendar"] 
       expect(saved.dueDate).toBeNull();
     } finally {
       release();
+      expect((await request.delete(`/api/tasks/${target.id}`, {
+        headers: { "x-machbar-actor-member-id": String(original.id) },
+      })).ok()).toBe(true);
     }
   });
 }
