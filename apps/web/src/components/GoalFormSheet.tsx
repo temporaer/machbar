@@ -48,6 +48,11 @@ export function GoalFormSheet({
   return (
     <BottomSheet
       title={editing ? strings.editGoal : strings.newGoal}
+      headerActions={
+        <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>
+          {editing ? strings.saveGoal : strings.createGoal}
+        </button>
+      }
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -101,9 +106,6 @@ export function GoalFormSheet({
           </div>
         ) : null}
         <div className="row">
-          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>
-            {editing ? strings.saveGoal : strings.createGoal}
-          </button>
           <button type="button" className="btn" disabled={saving} onClick={onClose}>
             {strings.cancel}
           </button>

@@ -51,6 +51,7 @@ export const REFERENCE_ALLOWED_FIELDS = new Set<string>([
   "kind",
   "projectId",
   "parentTaskId",
+  "expectedParentProjectId",
   "title",
   "notes",
   "scope",

@@ -4,8 +4,7 @@ import { useStrings } from "../lib/strings";
 import { useTaskActions } from "../lib/useTaskActions";
 import { localizedErrorMessage } from "../lib/errorMessage";
 import { BottomSheet } from "./BottomSheet";
-
-const PRIORITIES = [1, 2, 3, 4, 5] as const;
+import { PriorityChoiceGroup } from "./PriorityChoiceGroup";
 
 /** Focused `task.priority` editor — the canonical destination regardless of rail/keyboard/detail invocation. */
 export function TaskPrioritySheet({ task, onClose, onFailure }: { task: Task; onClose: () => void; onFailure?: (cause: unknown) => void }) {
@@ -33,33 +32,7 @@ export function TaskPrioritySheet({ task, onClose, onFailure }: { task: Task; on
       }}
     >
       <div className="stack">
-        <div className="choice-group" role="group" aria-label={strings.priority}>
-          <button
-            type="button"
-            className="choice-chip"
-            aria-pressed={task.priority === null}
-            disabled={saving}
-            onClick={() => void choose(null)}
-          >
-            {strings.none}
-          </button>
-          {PRIORITIES.map((value) => (
-            <button
-              key={value}
-              type="button"
-              className="choice-chip"
-              aria-pressed={task.priority === value}
-              disabled={saving}
-              onClick={() => void choose(value)}
-            >
-              {value === 1
-                ? `1 – ${strings.priorityHighest}`
-                : value === 5
-                  ? `5 – ${strings.priorityLowest}`
-                  : String(value)}
-            </button>
-          ))}
-        </div>
+        <PriorityChoiceGroup value={task.priority} disabled={saving} onChange={choose} />
         {saveError ? (
           <div className="task-row-error" role="alert">
             {saveError}

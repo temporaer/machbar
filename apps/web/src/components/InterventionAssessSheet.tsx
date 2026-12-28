@@ -193,6 +193,16 @@ export function InterventionAssessSheet({
   return (
     <BottomSheet
       title={strings.reviewIntervention}
+      headerActions={
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={saving || coachLoading || !startValid || !endValid || !band || !rationale.trim()}
+          onClick={() => void submit()}
+        >
+          {coachRequestId ? strings.goalCoachAcceptAssessment : strings.saveAssessment}
+        </button>
+      }
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -281,16 +291,6 @@ export function InterventionAssessSheet({
           </div>
         ) : null}
         <div className="row">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={saving || coachLoading || !startValid || !endValid || !band || !rationale.trim()}
-            onClick={() => void submit()}
-          >
-            {coachRequestId
-              ? strings.goalCoachAcceptAssessment
-              : strings.saveAssessment}
-          </button>
           <button type="button" className="btn" disabled={saving} onClick={onClose}>
             {strings.cancel}
           </button>

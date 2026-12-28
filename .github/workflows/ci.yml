@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -30,6 +32,33 @@ jobs:
       - run: npm run architecture
       # Workspace consumers resolve @machbar/shared from its generated dist.
       - run: npm run build -w @machbar/shared
+      - run: npm run mcp:check
+      - name: Compare MCP contract with base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mcp-contract"
+          cp tests/contracts/mcp-tools.json "$RUNNER_TEMP/mcp-contract/candidate.json"
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            git cat-file -e "$BASE_SHA^{commit}"
+          fi
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BASE_SHA:tests/contracts/mcp-tools.json" 2>/dev/null; then
+            git show "$BASE_SHA:tests/contracts/mcp-tools.json" > "$RUNNER_TEMP/mcp-contract/base.json"
+            npx tsx apps/api/scripts/mcp-contract-cli.ts diff "$RUNNER_TEMP/mcp-contract/base.json" "$RUNNER_TEMP/mcp-contract/candidate.json" > "$RUNNER_TEMP/mcp-contract/diff.json"
+            {
+              echo '### MCP contract comparison'
+              echo '```json'
+              cat "$RUNNER_TEMP/mcp-contract/diff.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '### MCP contract comparison: **UNKNOWN** — no base artifact is available, so no refresh conclusion is generated; owner comparison is required.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mcp-contract
+          path: ${{ runner.temp }}/mcp-contract/
+          retention-days: 7
       - run: npm run typecheck
       - run: npm test
       - name: Check agenda tests across host timezones

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { eq, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type {
   McpAgent,
   McpAgentToken,
@@ -26,11 +26,19 @@ function equalHash(left: string, right: string): boolean {
 function publicAgent(
   row: typeof schema.mcpAgents.$inferSelect,
 ): McpAgent {
-  const { tokenHash: _tokenHash, ...agent } = row;
-  return agent;
+  const { tokenHash: _tokenHash, iatNotBefore, ...agent } = row;
+  return {
+    ...agent,
+    canReregister: false,
+    resetUnsafe:
+      row.credentialType === "pocket_id" && iatNotBefore !== null,
+  };
 }
 
-export function listMcpAgents(db: Db, memberId: number): McpAgent[] {
+export function listMcpAgents(
+  db: Db,
+  memberId: number,
+): McpAgent[] {
   return db
     .select()
     .from(schema.mcpAgents)
@@ -53,6 +61,7 @@ export function createMcpAgent(
       name: name.trim(),
       memberId,
       scope,
+      credentialType: "bearer",
       tokenHash: hashToken(token),
     })
     .returning()
@@ -60,10 +69,118 @@ export function createMcpAgent(
   return { agent: publicAgent(row), token, endpoint };
 }
 
+export function createPocketIdMcpAgent(
+  db: Db,
+  input: {
+    name: string;
+    memberId: number;
+    scope: WorkItemScope;
+    issuerUrl: string;
+    expectedIssuer: string;
+    clientId: string;
+    canRead: boolean;
+    canWrite: boolean;
+  },
+  endpoint: string,
+): McpAgentToken {
+  if (input.issuerUrl !== input.expectedIssuer) {
+    throw AppError.badRequest(
+      "mcp_oauth_invalid_issuer",
+      "The MCP client issuer must match the configured Pocket ID issuer.",
+    );
+  }
+  if (!input.canRead && !input.canWrite) {
+    throw AppError.badRequest(
+      "mcp_agent_permission_required",
+      "An MCP client must have at least one operation permission.",
+    );
+  }
+  let row: typeof schema.mcpAgents.$inferSelect;
+  try {
+    row = db.transaction((tx) => {
+      tx.insert(schema.mcpClientReservations)
+        .values({
+          issuerUrl: input.issuerUrl,
+          clientId: input.clientId,
+          ownerMemberId: input.memberId,
+          lastObservedAt: Math.floor(Date.now() / 1000),
+        })
+        .run();
+      return tx.insert(schema.mcpAgents)
+        .values({
+          name: input.name.trim(),
+          memberId: input.memberId,
+          scope: input.scope,
+          credentialType: "pocket_id",
+          tokenHash: null,
+          issuerUrl: input.issuerUrl,
+          clientId: input.clientId,
+          canRead: input.canRead,
+          canWrite: input.canWrite,
+        })
+        .returning()
+        .get();
+    });
+  } catch (error) {
+    const reserved = db
+      .select()
+      .from(schema.mcpClientReservations)
+      .where(
+        and(
+          eq(schema.mcpClientReservations.issuerUrl, input.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, input.clientId),
+        ),
+      )
+      .get();
+    if (!reserved) throw error;
+    throw AppError.conflict(
+      "mcp_agent_client_already_registered",
+      "This Pocket ID client is already reserved. Provision a new Pocket ID client with a new client ID.",
+    );
+  }
+  return { agent: publicAgent(row), token: null, endpoint };
+}
+
+export function reregisterPocketIdMcpAgent(
+  db: Db,
+  input: {
+    agentId: number;
+    memberId: number;
+  },
+): never {
+  const ownedAgent = db
+    .select({ id: schema.mcpAgents.id })
+    .from(schema.mcpAgents)
+    .where(and(
+      eq(schema.mcpAgents.id, input.agentId),
+      eq(schema.mcpAgents.memberId, input.memberId),
+    ))
+    .get();
+  if (!ownedAgent) {
+    throw AppError.notFound(
+      "identifier_invalid",
+      "The MCP agent was not found.",
+      { agentId: input.agentId },
+    );
+  }
+  throw AppError.conflict(
+    "mcp_agent_reregistration_not_allowed",
+    "Safe re-registration cannot be guaranteed with the configured Pocket ID issuer. Provision a new Pocket ID client with a new client ID.",
+  );
+}
+
 export function authenticateMcpAgent(
   db: Db,
   authorization: string | undefined,
-): { agentId: number; member: Member; scope: WorkItemScope } {
+): {
+  agentId: number;
+  member: Member;
+  scope: WorkItemScope;
+  canRead: true;
+  canWrite: true;
+  credentialType: "bearer";
+  clientId: null;
+} {
   const prefix = "Bearer ";
   if (!authorization?.startsWith(prefix)) {
     throw AppError.unauthorized(
@@ -75,9 +192,18 @@ export function authenticateMcpAgent(
   const agent = db
     .select()
     .from(schema.mcpAgents)
-    .where(isNull(schema.mcpAgents.revokedAt))
+    .where(
+      and(
+        eq(schema.mcpAgents.credentialType, "bearer"),
+        isNull(schema.mcpAgents.revokedAt),
+      ),
+    )
     .all()
-    .find((candidate) => equalHash(candidate.tokenHash, suppliedHash));
+    .find(
+      (candidate) =>
+        candidate.tokenHash !== null &&
+        equalHash(candidate.tokenHash, suppliedHash),
+    );
   if (!agent) {
     throw AppError.unauthorized(
       "integration_token_revoked",
@@ -95,7 +221,15 @@ export function authenticateMcpAgent(
     .set({ lastUsedAt: new Date().toISOString() })
     .where(eq(schema.mcpAgents.id, agent.id))
     .run();
-  return { agentId: agent.id, member, scope: agent.scope };
+  return {
+    agentId: agent.id,
+    member,
+    scope: agent.scope,
+    canRead: true,
+    canWrite: true,
+    credentialType: "bearer",
+    clientId: null,
+  };
 }
 
 export type McpAuthentication =
@@ -104,19 +238,27 @@ export type McpAuthentication =
       agentId: number;
       member: Member;
       scope: WorkItemScope;
+      canRead: boolean;
+      canWrite: boolean;
+      credentialType: "bearer" | "pocket_id";
+      clientId: string | null;
     }
   | {
       kind: "oauth";
       agentId: null;
       member: Member;
       scope: "household";
+      canRead: true;
+      canWrite: true;
+      credentialType: "delegated";
+      clientId: null;
     };
 
 export interface McpOAuthAuthenticator {
   authenticate(
     db: Db,
     token: string,
-  ): Promise<{ member: Member; scope: "household"; agentId: null }>;
+  ): Promise<McpAuthentication>;
 }
 
 export async function authenticateMcpRequest(
@@ -144,10 +286,7 @@ export async function authenticateMcpRequest(
       "An MCP agent token is required.",
     );
   }
-  return {
-    kind: "oauth",
-    ...(await oauth.authenticate(db, token)),
-  };
+  return oauth.authenticate(db, token);
 }
 
 export function revokeMcpAgent(
@@ -155,20 +294,51 @@ export function revokeMcpAgent(
   id: number,
   memberId: number,
 ): void {
-  const agent = db
-    .select()
-    .from(schema.mcpAgents)
-    .where(eq(schema.mcpAgents.id, id))
-    .get();
-  if (!agent || agent.memberId !== memberId) {
-    throw AppError.notFound(
-      "identifier_invalid",
-      "The MCP agent was not found.",
-      { agentId: id },
-    );
-  }
-  db.update(schema.mcpAgents)
-    .set({ revokedAt: new Date().toISOString() })
-    .where(eq(schema.mcpAgents.id, id))
-    .run();
+  db.transaction((tx) => {
+    const agent = tx
+      .select()
+      .from(schema.mcpAgents)
+      .where(eq(schema.mcpAgents.id, id))
+      .get();
+    if (!agent || agent.memberId !== memberId) {
+      throw AppError.notFound(
+        "identifier_invalid",
+        "The MCP agent was not found.",
+        { agentId: id },
+      );
+    }
+    if (agent.revokedAt === null) {
+      tx.update(schema.mcpAgents)
+        .set({ revokedAt: new Date().toISOString() })
+        .where(and(
+          eq(schema.mcpAgents.id, id),
+          isNull(schema.mcpAgents.revokedAt),
+        ))
+        .run();
+    }
+    if (agent.credentialType === "pocket_id" && agent.issuerUrl && agent.clientId) {
+      const reservation = tx
+        .select()
+        .from(schema.mcpClientReservations)
+        .where(and(
+          eq(schema.mcpClientReservations.issuerUrl, agent.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, agent.clientId),
+        ))
+        .get();
+      if (reservation) {
+        tx.update(schema.mcpClientReservations)
+          .set({
+            lastObservedAt: Math.max(
+              reservation.lastObservedAt ?? 0,
+              Math.floor(Date.now() / 1000),
+            ),
+          })
+          .where(and(
+            eq(schema.mcpClientReservations.issuerUrl, agent.issuerUrl),
+            eq(schema.mcpClientReservations.clientId, agent.clientId),
+          ))
+          .run();
+      }
+    }
+  });
 }

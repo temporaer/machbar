@@ -38,11 +38,38 @@ export function CompleteWithCriteriaSheet({
     setCheckedIds((previous) => new Set([...previous, ...checked]));
   }, [criteria]);
 
+  const complete = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onComplete(
+        [...checkedIds].filter((id) => !criteria.find((criterion) => criterion.id === id)?.checked),
+        taskHasOpenDescendants ? childPolicy ?? undefined : undefined,
+      );
+      onClose();
+    } catch (cause) {
+      setError(localizedErrorMessage(cause, strings));
+      onRefresh?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <BottomSheet
       title={`${workItemType === "project" ? strings.completeWithCriteriaTitle : strings.taskCompleteWithCriteriaTitle}: ${workItem.title}`}
       onClose={onClose}
       labelledBy="complete-with-criteria-title"
+      headerActions={
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!allChecked || busy || (taskHasOpenDescendants && childPolicy === null)}
+          onClick={() => void complete()}
+        >
+          {busy ? strings.saving : workItemType === "project" ? strings.completeProjectAction : strings.completeTaskAction}
+        </button>
+      }
     >
       <div className="stack">
         {error ? <p className="capture-error" role="alert">{error}</p> : null}
@@ -80,29 +107,6 @@ export function CompleteWithCriteriaSheet({
             </label>
           </fieldset>
         ) : null}
-        <button
-          type="button"
-          className="btn btn-primary btn-block"
-          disabled={!allChecked || busy || (taskHasOpenDescendants && childPolicy === null)}
-          onClick={async () => {
-            setBusy(true);
-            setError(null);
-            try {
-              await onComplete(
-                [...checkedIds].filter((id) => !criteria.find((criterion) => criterion.id === id)?.checked),
-                taskHasOpenDescendants ? childPolicy ?? undefined : undefined,
-              );
-              onClose();
-            } catch (cause) {
-              setError(localizedErrorMessage(cause, strings));
-              onRefresh?.();
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? strings.saving : workItemType === "project" ? strings.completeProjectAction : strings.completeTaskAction}
-        </button>
         <button type="button" className="btn btn-block" disabled={busy} onClick={onClose}>
           {strings.close}
         </button>

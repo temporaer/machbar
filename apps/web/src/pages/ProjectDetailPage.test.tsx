@@ -42,6 +42,7 @@ vi.mock("../lib/api", () => ({
     createProject: vi.fn(),
     getTags: vi.fn(),
     getProjects: vi.fn(),
+    searchTasks: vi.fn(),
     getHomeAssistantStatus: vi.fn(),
     getTask: vi.fn(),
     updateTask: vi.fn(),
@@ -309,6 +310,75 @@ describe("ProjectDetailPage task explanations", () => {
     await userEvent.click(screen.getByRole("button", { name: "Refresh draft project" }));
     await waitFor(() => expect(mockedApi.getProject.mock.calls.length).toBeGreaterThan(1));
     expect(input).toHaveValue("Sommerfest planen authored draft");
+  });
+
+  it("renders refreshed persisted notes while preserving an open draft until cancel", async () => {
+    function RefreshControl() {
+      const { bump } = useRefresh();
+      return <button onClick={bump}>Refresh project notes</button>;
+    }
+    const initial = { ...makeProject({ id: 42, title: "Notes project", notes: "Initial persisted notes" }), tasks: [] };
+    const refreshed = { ...initial, revision: 2, notes: "Refreshed persisted notes" };
+    const newest = { ...refreshed, revision: 3, notes: "Latest persisted notes" };
+    mockedApi.getProject
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(refreshed)
+      .mockResolvedValueOnce(newest);
+    renderWithProviders(<><ProjectDetailPage /><RefreshControl /></>);
+
+    await screen.findByRole("heading", { name: initial.title });
+    const section = screen.getByRole("heading", { name: strings.notes }).closest("section")!;
+    expect(within(section).getByText(initial.notes)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh project notes" }));
+    await screen.findByText(refreshed.notes);
+
+    await userEvent.click(within(section).getByRole("button", { name: strings.edit }));
+    const input = within(section).getByRole("textbox");
+    setMarkdownValue(input, "Unsaved authored draft");
+    expect(markdownValue(input)).toBe("Unsaved authored draft");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh project notes" }));
+    await waitFor(() => expect(mockedApi.getProject).toHaveBeenCalledTimes(3));
+    expect(markdownValue(input)).toBe("Unsaved authored draft");
+
+    await userEvent.click(screen.getByRole("button", { name: strings.cancel }));
+    expect(await within(section).findByText(newest.notes)).toBeVisible();
+    expect(within(section).queryByText("Unsaved authored draft")).not.toBeInTheDocument();
+  });
+
+  it("retires a project notes draft when navigating to another project", async () => {
+    const first = { ...makeProject({ id: 42, title: "First project", notes: "First persisted notes" }), tasks: [] };
+    const second = { ...makeProject({ id: 43, title: "Second project", notes: "Second persisted notes" }), tasks: [] };
+    mockedApi.getProject.mockImplementation(async id => id === first.id ? first : second);
+    renderProjectRoute("/projects/42");
+
+    await screen.findByText(first.notes);
+    const section = screen.getByRole("heading", { name: strings.notes }).closest("section")!;
+    await userEvent.click(within(section).getByRole("button", { name: strings.edit }));
+    setMarkdownValue(within(section).getByRole("textbox"), "Retired private draft");
+    await userEvent.click(screen.getByRole("button", { name: "Navigate to another project" }));
+
+    expect(await screen.findByText(second.notes)).toBeVisible();
+    const nextSection = screen.getByRole("heading", { name: strings.notes }).closest("section")!;
+    expect(within(nextSection).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(within(nextSection).queryByText("Retired private draft")).not.toBeInTheDocument();
+  });
+
+  it("saves checklist changes from the persisted project notes", async () => {
+    let current = { ...makeProject({ id: 42, title: "Checklist project", notes: "- [ ] Keep checklist" }), tasks: [] };
+    mockedApi.getProject.mockImplementation(async () => current);
+    mockedApi.updateProject.mockImplementation(async (_id, input) => {
+      current = { ...current, ...input, revision: current.revision + 1 };
+      return current;
+    });
+    renderWithProviders(<ProjectDetailPage />);
+
+    const checkbox = await screen.findByRole("checkbox", { name: "Keep checklist" });
+    await userEvent.click(checkbox);
+    await waitFor(() => expect(mockedApi.updateProject).toHaveBeenCalledWith(42, {
+      notes: "- [x] Keep checklist",
+      expectedRevision: 1,
+    }));
+    expect(await screen.findByRole("checkbox", { name: "Keep checklist" })).toBeChecked();
   });
 
   it.each(
@@ -849,7 +919,10 @@ describe("ProjectDetailPage task explanations", () => {
     for (const [before, after] of [[overview, notes], [notes, outcome], [outcome, section]]) {
       expect(before!.compareDocumentPosition(after!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     }
-    if (kind === "context-rich") expect(within(notes).getByText("Keep the room dimensions and constraints in view.")).toBeVisible();
+    if (kind === "context-rich") {
+      await within(notes).findByText("Keep the room dimensions and constraints in view.");
+      expect(within(notes).getByText("Keep the room dimensions and constraints in view.")).toBeVisible();
+    }
     if (kind === "nested") expect(within(section).getByText("Wände vorbereiten")).toBeVisible();
     expect(within(section).queryByRole("button", { name: strings.detailEditStructure }))
       .not.toBeInTheDocument();
@@ -884,6 +957,7 @@ describe("ProjectDetailPage task explanations", () => {
     mockedApi.getProjects.mockResolvedValue([
       makeProject({ id: 42, title: "Umzug" }),
     ]);
+    mockedApi.searchTasks.mockResolvedValue([parent, material, actionBelowMaterial]);
     renderProjectRoute("/projects/42");
 
     const taskSection = (await screen.findByRole("button", {
@@ -895,7 +969,7 @@ describe("ProjectDetailPage task explanations", () => {
     expect(within(taskSection).getByRole("article").querySelector(".material-card-icon")).toBeTruthy();
     expect(within(taskSection).getByText("Versicherung prüfen")).toBeVisible();
     expect(within(taskSection).getByRole("link", {
-      name: `${strings.openLink}: insurance.example`,
+      name: `${strings.openLink}: Quelle, insurance.example`,
     })).toHaveAttribute("href", "https://www.insurance.example/policy");
     expect(within(taskSection).getByRole("link", { name: "Dokument" }))
       .toHaveAttribute("href", "/api/integrations/paperless/documents/8/download");
@@ -912,8 +986,10 @@ describe("ProjectDetailPage task explanations", () => {
     });
     await waitFor(() => expect(addMaterial).toBeEnabled());
     await userEvent.click(addMaterial);
-    expect(await screen.findByRole("dialog", { name: strings.quickAdd })).toBeVisible();
-    expect(screen.getByText("Ziel: Umzug")).toBeVisible();
+    const dialog = await screen.findByRole("dialog", { name: strings.shareIntentMaterial });
+    expect(within(dialog).getByRole("button", { name: strings.saveAsMaterial })).toBeDisabled();
+    const destination = within(dialog).getByText(`${strings.shareCurrentDestination}:`);
+    await waitFor(() => expect(destination).toHaveTextContent(`${strings.shareCurrentDestination}: Umzug`));
   });
 
   it("shows the Material section when a project contains only material", async () => {

@@ -122,6 +122,16 @@ export function ProjectConvertToTaskSheet({
   return (
     <BottomSheet
       title={strings.convertProjectToTaskTitle}
+      headerActions={currentProject && canConvert ? (
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy || title.trim() === "" || conflicts.length > 0}
+          onClick={() => void convert()}
+        >
+          {strings.convertProjectToTask}
+        </button>
+      ) : null}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -206,14 +216,6 @@ export function ProjectConvertToTaskSheet({
                     </div>
                   ) : null}
                 </label>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={busy || title.trim() === "" || !canConvert || conflicts.length > 0}
-                  onClick={() => void convert()}
-                >
-                  {strings.convertProjectToTask}
-                </button>
               </>
             ) : (
               <>

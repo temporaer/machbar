@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type AgendaScope } from "../lib/api";
+import { api, browserCalendarDate, type AgendaScope } from "../lib/api";
 import type { Task } from "@machbar/shared";
 import { useAsync } from "../lib/useAsync";
 import { useIdentity } from "../lib/identity";
@@ -25,6 +25,8 @@ import { useVisibleRefreshInterval } from "../lib/refresh";
 import type { AttentionTone } from "../lib/attentionTone";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
 import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
+import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
+import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
 
 export function TodayPage() {
   const strings = useStrings();
@@ -46,7 +48,8 @@ export function TodayPage() {
   // page never throws and never ends up requesting -- or rendering --
   // another member's tasks. Re-fetching whenever `currentMemberId` changes
   // ensures switching identities always shows that member's own agenda.
-  const { currentMemberId, members } = useIdentity();
+  const { currentMemberId, members, authEnabled, authenticated } = useIdentity();
+  const handoffActions = useResponsibilityHandoffActions();
   const agendaSelectionKey = `${scope}:${currentMemberId ?? "none"}`;
   const accessResource = useMemo(
     () => ({ type: "view" as const, key: `today:${agendaSelectionKey}` }),
@@ -59,18 +62,43 @@ export function TodayPage() {
     refreshError,
     reload,
   } = useAsync(
-    async () => ({
-      selectionKey: agendaSelectionKey,
-      agenda: await api.getAgenda(currentMemberId, scope),
-    }),
+    async () => {
+      const selectionDate = browserCalendarDate();
+      return {
+        selectionKey: agendaSelectionKey,
+        selectionDate,
+        agenda: await api.getAgenda(currentMemberId, scope, selectionDate),
+      };
+    },
     [currentMemberId, scope],
     accessResource,
   );
   useVisibleRefreshInterval(reload);
+  const {
+    handoffs,
+    loading: handoffsLoading,
+    error: handoffsError,
+    refreshError: handoffsRefreshError,
+    reload: reloadHandoffs,
+  } = useResponsibilityHandoffs(authEnabled && authenticated, currentMemberId);
   const agenda =
     loadedAgenda?.selectionKey === agendaSelectionKey
       ? loadedAgenda.agenda
       : null;
+  const agendaDate =
+    loadedAgenda?.selectionKey === agendaSelectionKey
+      ? loadedAgenda.selectionDate
+      : undefined;
+  const incomingHandoffs = handoffs.filter((handoff) => handoff.direction === "incoming" && handoff.status === "pending");
+  const outgoingHandoffs = handoffs.filter((handoff) =>
+    handoff.direction === "outgoing" &&
+    (handoff.status === "pending" || handoff.needsAttention));
+  const actionableDeclineIds = new Set(outgoingHandoffs
+    .filter((handoff) => handoff.status === "declined")
+    .map((handoff) => handoff.id));
+  const handoffHistory = handoffs.filter((handoff) =>
+    handoff.status !== "pending" &&
+    !actionableDeclineIds.has(handoff.id)).slice(0, 10);
   const selectScope = (nextScope: AgendaScope) => {
     setScope(nextScope);
     writeTodayScope(nextScope);
@@ -81,6 +109,16 @@ export function TodayPage() {
     revisit: agenda?.revisit ?? [], completedToday: agenda?.completedToday ?? [],
     additional: [...(agenda?.shared ?? []), ...(agenda?.unscheduled ?? [])],
   };
+  const containsImportantTask = (task: Task): boolean =>
+    (task.kind === "action" &&
+      task.status === "actionable" &&
+      task.executable &&
+      !task.blocked &&
+      task.effectivelyDeferred !== true &&
+      task.effectivelyDeferred !== null &&
+      task.priority !== null &&
+      task.priority <= 2) ||
+    task.children.some(containsImportantTask);
   const projectCandidates = (agenda?.projects ?? []).map(entry => ({ ...entry, id: entry.project.id }));
   const projectBuckets = {
     planned: projectCandidates.filter(entry => entry.attentionBucket === "planned"),
@@ -90,7 +128,10 @@ export function TodayPage() {
   };
   const revisitTasks = taskBuckets.revisit;
   const completedTodayTasks = taskBuckets.completedToday;
-  const additionalTasks = taskBuckets.additional;
+  const importantAdditionalTasks = taskBuckets.additional.filter(containsImportantTask);
+  const remainingAdditionalTasks = taskBuckets.additional.filter(
+    (task) => !containsImportantTask(task),
+  );
   const projectAgenda = Object.values(projectBuckets).flat();
   const projectsByBucket = projectBuckets;
   const visibleSectionTasks: Record<
@@ -106,6 +147,63 @@ export function TodayPage() {
     scope === "all" && ownerMemberId !== null
       ? (members.find((member) => member.id === ownerMemberId) ?? null)
       : null;
+  const handoffErrors = authEnabled && authenticated ? Object.entries(handoffActions.errors) : [];
+  const handoffQueue =
+    handoffsLoading || handoffsError || handoffsRefreshError ||
+    handoffErrors.length > 0 ||
+    incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? (
+      <section className="section" aria-labelledby="handoffs-heading">
+        <h2 className="section-title" id="handoffs-heading">{strings.handoffQueue}</h2>
+        {handoffsLoading ? <LoadingState /> : null}
+        {handoffsError ? <ErrorState message={handoffsError} onRetry={reloadHandoffs} /> : null}
+        {handoffsRefreshError ? <ErrorState message={handoffsRefreshError} onRetry={reloadHandoffs} /> : null}
+        {handoffErrors.map(([id, message]) => <div className="task-row-error" role="alert" key={id}>
+          <span>{strings.handoffActionError(Number(id))}: </span><span>{message}</span>{" "}
+          <button type="button" className="btn" onClick={() => handoffActions.clearError(Number(id))}>{strings.close}</button>
+        </div>)}
+        {incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length > 0 ? <div className="list">
+          {incomingHandoffs.map((handoff) => {
+            const requester = members.find((member) => member.id === handoff.requesterMemberId)?.name ?? strings.unknownMember;
+            return <div className="card row-between" key={handoff.id}>
+              <div>
+                <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
+                <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {strings.handoffRequestedBy(requester)}</div>
+                {handoff.item?.currentOwnerMemberId ? <div className="text-muted">{strings.handoffCurrentOwner(members.find((member) => member.id === handoff.item?.currentOwnerMemberId)?.name ?? strings.unknownMember)}</div> : null}
+                {handoff.item?.inheritedTaskCount ? <div className="text-muted">{strings.handoffInheritedWork(handoff.item.inheritedTaskCount)}</div> : null}
+                {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
+              </div>
+              <div className="row">
+                <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "accept").catch(() => undefined); }}>{strings.handoffAccept}</button>
+                <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "decline").catch(() => undefined); }}>{strings.handoffDecline}</button>
+              </div>
+            </div>;
+          })}
+          {outgoingHandoffs.map((handoff) => {
+            const recipient = members.find((member) => member.id === handoff.recipientMemberId)?.name ?? strings.unknownMember;
+            return <div className="card row-between" key={handoff.id}>
+              <div>
+                <strong>{handoff.item?.title ?? strings.privateHandoffItem}</strong>
+                <div className="text-muted">{handoff.entityType === "task" ? strings.handoffTaskScope : strings.handoffProjectScope} · {handoff.status === "declined" ? strings.handoffDeclinedBy(recipient) : strings.handoffWaitingFor(recipient)}</div>
+                {handoff.item ? <Link to={`/${handoff.entityType === "task" ? "tasks" : "projects"}/${handoff.workItemId}`} className="text-link">{strings.handoffViewDetails}</Link> : null}
+              </div>
+              {handoff.status === "pending" ? <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "withdraw").catch(() => undefined); }}>{strings.handoffWithdraw}</button> :
+                <button type="button" className="btn" disabled={handoffActions.isPending(handoff.id)} onClick={() => { void handoffActions.resolve(handoff.id, "retain").catch(() => undefined); }}>{strings.handoffKeepResponsibility}</button>}
+            </div>;
+          })}
+        </div> : null}
+        {handoffHistory.length > 0 ? (
+          <details className="section">
+            <summary className="section-title disclosure-summary">{strings.handoffHistory}</summary>
+            <div className="list">
+              {handoffHistory.map((handoff) => <div className="card row-between" key={handoff.id}>
+                <span>{handoff.item?.title ?? strings.privateHandoffItem}</span>
+                <span className="text-muted">{strings.handoffStatus(handoff.status as "accepted" | "declined" | "withdrawn" | "superseded" | "stale")}</span>
+              </div>)}
+            </div>
+          </details>
+        ) : null}
+      </section>
+    ) : null;
   const toneBySection: Record<
     "planned" | "overdue" | "dueToday" | "dueSoon",
     AttentionTone
@@ -120,7 +218,7 @@ export function TodayPage() {
       (section) =>
         visibleSectionTasks[section.key].length > 0 ||
         projectsByBucket[section.key].length > 0,
-    ) || revisitTasks.length > 0;
+    ) || revisitTasks.length > 0 || importantAdditionalTasks.length > 0;
   const renderAgendaSection = (section: (typeof sections)[number]) => (
     <div className="section" key={section.key}>
       <div className="section-title">{section.label}</div>
@@ -133,6 +231,7 @@ export function TodayPage() {
           showSwipeHint={false}
           compactDescendants
           attentionTone={toneBySection[section.key]}
+          {...(agendaDate ? { attentionDate: agendaDate } : {})}
         />
       ) : null}
       {projectsByBucket[section.key].length > 0 ? (
@@ -229,6 +328,7 @@ export function TodayPage() {
         {loading ? <LoadingState /> : null}
         {error ? <ErrorState message={error} onRetry={reload} /> : null}
         {refreshError ? <ErrorState message={refreshError} onRetry={reload} /> : null}
+        {handoffQueue}
         {agenda ? (
           <InterventionFocusStrip focus={agenda.interventions} />
         ) : null}
@@ -237,7 +337,7 @@ export function TodayPage() {
           ? (() => {
               const total =
                 sections.reduce((sum, s) => sum + visibleSectionTasks[s.key].length, 0) +
-                additionalTasks.length +
+                taskBuckets.additional.length +
                 revisitTasks.length +
                 completedTodayTasks.length +
                 projectAgenda.length;
@@ -245,7 +345,8 @@ export function TodayPage() {
                 agenda.interventions.running.length +
                 agenda.interventions.review.length +
                 (agenda.interventions.reports?.length ?? 0);
-              if (total + interventionContent === 0)
+              if (total + interventionContent + incomingHandoffs.length + outgoingHandoffs.length + handoffHistory.length === 0 &&
+                  !handoffsLoading && !handoffsError && !handoffsRefreshError)
                 return <EmptyState message={strings.todayEmpty} />;
               return (
                 <>
@@ -269,6 +370,7 @@ export function TodayPage() {
                         showSwipeHint={false}
                         compactDescendants
                         attentionTone="revisit"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
                       />
                     </div>
                   ) : null}
@@ -280,19 +382,37 @@ export function TodayPage() {
                           projectsByBucket[section.key].length > 0),
                     )
                     .map(renderAgendaSection)}
-                  {additionalTasks.length > 0 ? (
-                    <details className="section" open={!hasForegroundAttention}>
-                      <summary className="section-title disclosure-summary">
-                        {strings.unscheduled} ({additionalTasks.length})
-                      </summary>
+                  {importantAdditionalTasks.length > 0 ? (
+                    <div className="section">
+                      <div className="section-title">
+                        {strings.otherImportantTasks} ({importantAdditionalTasks.length})
+                      </div>
                       <TaskOutline
                         key={agendaSelectionKey}
-                        tasks={additionalTasks}
+                        tasks={importantAdditionalTasks}
                         emptyMessage={strings.noItems}
                         preserveRootOrder
                         showSwipeHint={false}
                         compactDescendants
                         attentionTone="available"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
+                      />
+                    </div>
+                  ) : null}
+                  {remainingAdditionalTasks.length > 0 ? (
+                    <details className="section" open={!hasForegroundAttention}>
+                      <summary className="section-title disclosure-summary">
+                        {strings.unscheduled} ({remainingAdditionalTasks.length})
+                      </summary>
+                      <TaskOutline
+                        key={agendaSelectionKey}
+                        tasks={remainingAdditionalTasks}
+                        emptyMessage={strings.noItems}
+                        preserveRootOrder
+                        showSwipeHint={false}
+                        compactDescendants
+                        attentionTone="available"
+                        {...(agendaDate ? { attentionDate: agendaDate } : {})}
                       />
                     </details>
                   ) : null}

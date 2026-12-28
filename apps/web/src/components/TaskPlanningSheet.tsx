@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -91,6 +92,7 @@ export function TaskPlanningSheet({
   initialTarget?: TaskPlanningTarget;
 }) {
   const strings = useStrings();
+  const formId = useId();
   const dispatch = useWorkItemCommands();
   const taskDetail = useTaskDetail();
   const [expanded, setExpanded] = useState<Partial<Record<TaskPlanningTarget, boolean>>>({});
@@ -243,8 +245,8 @@ export function TaskPlanningSheet({
 
     if (pendingTarget === "top") {
       initialTargetChangeRef.current = false;
-      const sheet = planningFormRef.current?.closest<HTMLElement>(".sheet");
-      if (sheet) sheet.scrollTop = 0;
+      const body = planningFormRef.current?.closest<HTMLElement>(".sheet-body");
+      if (body) body.scrollTop = 0;
       return;
     }
 
@@ -981,12 +983,36 @@ export function TaskPlanningSheet({
       stackPriority={1}
       title={strings.planning}
       initialFocus="dialog"
+      headerActions={
+        <>
+          <button type="button" className="btn" disabled={saving || followUpSaving || dependencyBusy !== null} onClick={requestClose}>
+            {strings.cancel}
+          </button>
+          <button
+            type="submit"
+            form={formId}
+            className="btn btn-primary"
+            disabled={
+              saving || followUpSaving || dependencyBusy !== null ||
+              !allValid ||
+              invalidRevisitSelection ||
+              dateConflict ||
+              recurrenceInvalid ||
+              planningConflicts.length > 0 ||
+              !dirty
+            }
+          >
+            {strings.save}
+          </button>
+        </>
+      }
       onClose={() => {
         if (!saving && !followUpSaving && dependencyBusy === null) requestClose();
       }}
     >
       <p className="task-planning-title">{baselineTask.title}</p>
       <form
+        id={formId}
         ref={planningFormRef}
         className="stack task-planning-form"
         onSubmit={(event) => {
@@ -1632,27 +1658,6 @@ export function TaskPlanningSheet({
             <span className="text-muted">{error}</span>
           </div>
         ) : null}
-
-        <div className="task-planning-actions">
-          <button type="button" className="btn" disabled={saving || followUpSaving || dependencyBusy !== null} onClick={requestClose}>
-            {strings.cancel}
-          </button>
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={
-              saving || followUpSaving || dependencyBusy !== null ||
-              !allValid ||
-              invalidRevisitSelection ||
-              dateConflict ||
-              recurrenceInvalid ||
-              planningConflicts.length > 0 ||
-              !dirty
-            }
-          >
-            {strings.save}
-          </button>
-        </div>
       </form>
     </BottomSheet>
     {closePromptOpen ? (

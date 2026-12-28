@@ -103,7 +103,7 @@ function AddMaterialButton() {
       kind="add"
       label={strings.addMaterial}
       disabled={!captureOpen}
-      onClick={() => captureOpen?.()}
+      onClick={() => captureOpen?.("material")}
     />
   );
 }
@@ -247,13 +247,15 @@ export function ProjectDetailPage() {
   }, [project, titleEditing, notesEditing]);
 
   const titleDirty = titleDraft !== (contentBaselineRef.current?.title ?? "");
-  const notesDirty = notesDraft !== (contentBaselineRef.current?.notes ?? "");
+  const notesEditingForProject =
+    !!project && notesEditing && contentBaselineRef.current?.id === project.id;
+  const notesDirty = project !== null && notesDraft !== project.notes;
   const projectMutationPending =
     savingContent || deleting || (project ? projectActions.isPending(project.id) : false);
 
   const saveContentField = async (field: "title" | "notes", checklistValue?: string) => {
     if (!project || savingContent) return false;
-    if (checklistValue !== undefined && notesDraft !== project.notes) return false;
+    if (checklistValue !== undefined && notesEditingForProject) return false;
     const value = field === "title" ? titleDraft.trim() : checklistValue ?? notesDraft;
     if (field === "title" && !value) return false;
     const opening = contentOpeningRef.current;
@@ -694,25 +696,33 @@ export function ProjectDetailPage() {
               />
             ) : null}
             <ExternalRefBadge refs={project.externalRefs ?? []} />
-            <section className={`section project-notes-section${!project.notes && !notesEditing ? " detail-empty-content" : ""}`}>
+            <section className={`section project-notes-section${!project.notes && !notesEditingForProject ? " detail-empty-content" : ""}`}>
               <div className="row-between">
                 <h2 className="section-title" id="project-notes-label">
                   {strings.notes}
                 </h2>
-                {!notesEditing ? (
+                {!notesEditingForProject ? (
                   <IconActionButton
                     kind="edit"
                     label={strings.edit}
                     disabled={projectMutationPending}
-                    onClick={() => setNotesEditing(true)}
+                    onClick={() => {
+                      contentBaselineRef.current = {
+                        id: project.id,
+                        title: project.title,
+                        notes: project.notes,
+                      };
+                      setNotesDraft(project.notes);
+                      setNotesEditing(true);
+                    }}
                   />
                 ) : null}
               </div>
-              <NotesAppend key={project.id} disabled={notesEditing || projectMutationPending} onAppend={async content => {
+              <NotesAppend key={project.id} disabled={notesEditingForProject || projectMutationPending} onAppend={async content => {
                 const updated = await projectActions.appendNotes(project, content);
                 return updated;
               }} />
-            {notesEditing ? (
+            {notesEditingForProject ? (
                 <>
                   <MarkdownEditor
                     disabled={projectMutationPending}
@@ -750,9 +760,9 @@ export function ProjectDetailPage() {
                     </button>
                   </div>
                 </>
-              ) : notesDraft.trim() ? (
-                <DetailNotesPreview key={project.id} value={notesDraft}
-                  checklistDisabled={projectMutationPending || !!projectRefreshError || notesDraft !== project.notes}
+              ) : project.notes.trim() ? (
+                <DetailNotesPreview key={project.id} value={project.notes}
+                  checklistDisabled={projectMutationPending || !!projectRefreshError || notesEditingForProject}
                   onChecklistToggle={value => { void saveContentField("notes", value); }} />
               ) : (
                 <p className="text-muted">{strings.noNotes}</p>

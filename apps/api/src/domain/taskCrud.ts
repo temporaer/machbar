@@ -19,10 +19,13 @@ import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getDirectChildren,
+  getEffectiveOwners,
   neutralizeContribution,
   neutralizeEntityContributions,
   recordActivity,
   recordContribution,
+  closePendingResponsibilityHandoffs,
+  closePendingResponsibilityHandoffsForOwnerChanges,
 } from "../repo/index.js";
 import { addCalendarDays, isIsoCalendarDate } from "./calendarDate.js";
 import { Graph } from "./graph.js";
@@ -81,6 +84,7 @@ export function listDescendants(db: Db, rootId: number) {
 export interface CreateTaskInput {
   projectId?: number | null;
   parentTaskId?: number | null;
+  expectedParentProjectId?: number;
   title: string;
   notes?: string;
   /** "action" (default) = actionable work; "reference" = non-actionable
@@ -544,6 +548,10 @@ export function createTaskInTransaction(
   input: CreateTaskInput,
   context?: MutationContext,
 ) {
+    if (input.expectedParentProjectId !== undefined &&
+        (input.parentTaskId == null || input.kind !== "reference")) {
+      throw AppError.badRequest("malformed_request", "A material parent is required for this precondition.");
+    }
     // A parentTaskId supplied through the general create contract is the same
     // structural mutation as POST /children. Route it through the canonical
     // child implementation so behavior cannot depend on the transport.
@@ -641,6 +649,10 @@ export function createChildTaskInTransaction(
 ): ReturnType<typeof getTaskOrThrow> | TaskCreationFacts {
     const batchState = options.batchState;
     const parent = batchState?.parent ?? getTaskOrThrow(txDb, parentTaskId);
+    if (input.expectedParentProjectId !== undefined &&
+        (parent.kind !== "reference" || parent.projectId !== input.expectedParentProjectId)) {
+      throw AppError.conflict("stale_write_conflict", "The material destination changed. Choose a destination again.");
+    }
     assertParentAcceptsChildren(txDb, parentTaskId, batchState ? parent : undefined);
     const actionChildAlreadyExists = batchState
       ? batchState.hasActionChild
@@ -937,6 +949,10 @@ export function updateTask(
           : { waitingFor: input.externalWait.waitingFor?.trim() ?? "" };
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
+    const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined
+      ? repoGetDescendantIds(txDb, id)
+      : [];
+    const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
     const projectHadNextAction =
       currentTask.projectId !== null
         ? projectHasNextAction(txDb, currentTask.projectId)
@@ -1396,7 +1412,10 @@ export function updateTask(
     }
     if (patch.scope !== undefined) {
       const descendantIds = repoGetDescendantIds(txDb, id);
-      cascadeDescendantScope(txDb, descendantIds, patch.scope);
+      const clearedProjectIds = cascadeDescendantScope(txDb, descendantIds, patch.scope);
+      if (clearedProjectIds.length > 0) {
+        closePendingResponsibilityHandoffs(txDb, "project", clearedProjectIds, actor(context));
+      }
     }
     if (removingExternalWait) {
       if (!changedFields.includes("externalWait")) {
@@ -1463,6 +1482,24 @@ export function updateTask(
       touchTask(txDb, id);
     }
     const updated = getTaskOrThrow(txDb, id);
+    if (effectiveOwnerBefore !== effectiveOwnerId(txDb, id) ||
+      (patch.ownerMemberId !== undefined && patch.ownerMemberId !== currentTask.ownerMemberId) ||
+      (patch.ownerInheritanceMode !== undefined && patch.ownerInheritanceMode !== currentTask.ownerInheritanceMode)) {
+      closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));
+    }
+    if (descendantOwnerIds.length > 0 && ownersBefore) {
+      const ownerAfter = getEffectiveOwners(txDb);
+      closePendingResponsibilityHandoffsForOwnerChanges(
+        txDb,
+        descendantOwnerIds,
+        ownersBefore,
+        ownerAfter,
+        actor(context),
+      );
+    }
+    if (recurringCompletion || (updated.status !== currentTask.status && (updated.status === "done" || updated.status === "cancelled"))) {
+      closePendingResponsibilityHandoffs(txDb, "task", id, actor(context));
+    }
     const effectiveOwnerAfter = effectiveOwnerId(txDb, id);
     // Editing reminders, a deadline (which changes relative occurrences), or
     // an effective-ownership change (which changes who the current/future
@@ -1912,8 +1949,16 @@ export function deleteTask(db: Db, id: number, context?: MutationContext) {
         },
       },
     });
+    const deletedIds = [id, ...descendantIds];
+    const nestedProjectIds = txDb.select({ id: schema.workItems.id })
+      .from(schema.workItems)
+      .where(and(inArray(schema.workItems.id, deletedIds), eq(schema.workItems.role, "story")))
+      .all()
+      .map((row) => row.id);
+    closePendingResponsibilityHandoffs(txDb, "task", deletedIds, actor(context));
+    closePendingResponsibilityHandoffs(txDb, "project", nestedProjectIds, actor(context));
     tx.delete(schema.workItems)
-      .where(inArray(schema.workItems.id, [id, ...descendantIds]))
+      .where(inArray(schema.workItems.id, deletedIds))
       .run();
     for (const taskId of [id, ...descendantIds]) {
       neutralizeEntityContributions(txDb, {

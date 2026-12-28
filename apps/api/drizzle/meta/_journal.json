@@ -239,6 +239,41 @@
       "when": 1795377048508,
       "tag": "0033_household_backlog_projects_unowned",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1798277075893,
+      "tag": "0034_mcp_pocket_id_clients",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1798302806910,
+      "tag": "0035_mcp_client_reregistration",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1798315345686,
+      "tag": "0036_mcp_reset_clock_safety",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1798372897855,
+      "tag": "0037_responsibility_handoffs",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1798403944582,
+      "tag": "0038_critical_attention",
+      "breakpoints": true
     }
   ]
 }

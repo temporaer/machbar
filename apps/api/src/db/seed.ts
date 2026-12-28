@@ -1,14 +1,10 @@
 import { loadEnv } from "../env.js";
 import { colorForTag } from "../domain/tags.js";
+import { addCalendarDays } from "../domain/calendarDate.js";
+import { householdToday } from "../domain/householdCalendar.js";
 import { openDb, type Db } from "./client.js";
 import { runMigrations } from "./migrate.js";
 import * as schema from "./schema.js";
-
-function todayIso(offsetDays = 0): string {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
-}
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -45,6 +41,8 @@ interface SeedCriterionInput {
  * to demonstrate.
  */
 export function seedDatabase(db: Db): void {
+  const today = householdToday(db);
+  const todayIso = (offsetDays = 0) => addCalendarDays(today, offsetDays);
   db.transaction((tx) => {
     tx.delete(schema.taskExternalWaits).run();
     tx.delete(schema.taskDependencies).run();

@@ -494,6 +494,7 @@ function ReviewPageContent({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={!commandEligibility?.active}
             onClick={() => void taskActions.setStatus(displayed, "actionable")}
           >
             {strings.classifyAsAction}
@@ -503,6 +504,7 @@ function ReviewPageContent({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={!commandEligibility?.active}
             onClick={() => void taskActions.setStatus(displayed, "someday")}
           >
             {strings.reviewSomeday}
@@ -511,6 +513,7 @@ function ReviewPageContent({
         <button
           type="button"
           className="btn btn-sm btn-ghost"
+          disabled={!commandEligibility?.active}
           onClick={() => taskActions.requestCancel(displayed)}
         >
           {strings.reviewCancel}

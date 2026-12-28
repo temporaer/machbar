@@ -128,7 +128,16 @@ export function MoveTaskSheet({ task, onClose, onFailure, isCurrent = () => true
   };
 
   return (
-    <BottomSheet title={strings.moveProjectTitle} onClose={onClose} labelledBy="move-task-title">
+    <BottomSheet
+      title={strings.moveProjectTitle}
+      onClose={onClose}
+      labelledBy="move-task-title"
+      headerActions={!loading && !error ? (
+        <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void submit()}>
+          {strings.moveHere}
+        </button>
+      ) : null}
+    >
       <p className="text-muted">{task.title}</p>
       <p className="text-muted">{strings.subtreeHint}</p>
       {loading ? (
@@ -164,9 +173,6 @@ export function MoveTaskSheet({ task, onClose, onFailure, isCurrent = () => true
           <div className="row">
             <button type="button" className="btn" onClick={onClose}>
               {strings.cancel}
-            </button>
-            <button type="button" className="btn btn-primary btn-block" disabled={saving} onClick={() => void submit()}>
-              {strings.moveHere}
             </button>
           </div>
         </div>

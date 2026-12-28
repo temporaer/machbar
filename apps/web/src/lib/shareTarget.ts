@@ -1,3 +1,5 @@
+import { getCatalog, type Locale } from "../i18n/catalog";
+
 /**
  * Pure helpers for the GET parameters defined by the Web Share Target API.
  * Keeping this separate from any page lets a future share-target entry point
@@ -158,4 +160,19 @@ function normalizeInline(value: string): string {
 function normalizeBlock(value: string): string {
   return value.replace(/\r\n?/g, "\n").trim();
 }
-import { getCatalog, type Locale } from "../i18n/catalog";
+
+export function shareDraftBlock(title: string, source: string): string {
+  return appendTextBlock(title, shareSourceWithoutTitle(title, source));
+}
+
+function shareSourceWithoutTitle(title: string, source: string): string {
+  const cleanTitle = title.trim();
+  const cleanSource = source.trim();
+  if (!cleanTitle) return cleanSource;
+  if (cleanSource === cleanTitle) return "";
+  const lineBreak = cleanSource.indexOf("\n");
+  if (lineBreak >= 0 && cleanSource.slice(0, lineBreak).trim() === cleanTitle) {
+    return cleanSource.slice(lineBreak + 1).trim();
+  }
+  return cleanSource;
+}

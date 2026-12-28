@@ -1,7 +1,7 @@
 import { markdownValue } from "../test/markdownEditor";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharePage } from "./SharePage";
 import { api } from "../lib/api";
@@ -65,21 +65,15 @@ const emptyAgenda = {
 };
 
 function renderPage() {
-  return render(
-    <MemoryRouter>
-      <RefreshProvider>
-        <SharePage />
-      </RefreshProvider>
-    </MemoryRouter>,
-  );
-}
-
-async function openMoreActions() {
-  const summary = await screen.findByText("Weitere Aktionen");
-  if (!summary.closest("details")?.open) await userEvent.click(summary);
+  const router = createMemoryRouter([{
+    path: "*", element: <RefreshProvider><SharePage /></RefreshProvider>,
+  }]);
+  return render(<RouterProvider router={router} />);
 }
 
 async function openMaterialSearch() {
+  const intent = await screen.findByRole("button", { name: "Material ablegen" });
+  if (intent.getAttribute("aria-pressed") !== "true") await userEvent.click(intent);
   if (!screen.queryByLabelText("Aufgaben und Projekte durchsuchen")) {
     await userEvent.click(screen.getByRole("button", { name: "Ziel suchen …" }));
   }
@@ -87,7 +81,8 @@ async function openMaterialSearch() {
 }
 
 async function openNoteSearch() {
-  await openMoreActions();
+  const intent = await screen.findByRole("button", { name: "An Notiz anhängen" });
+  if (intent.getAttribute("aria-pressed") !== "true") await userEvent.click(intent);
   if (!screen.queryByLabelText("Notizziele durchsuchen")) {
     await userEvent.click(screen.getByRole("button", { name: "Notizziel suchen …" }));
   }
@@ -123,10 +118,34 @@ describe("SharePage reference destinations", () => {
       people: [],
       contexts: [],
     });
+
     mockedApi.searchTasks.mockResolvedValue([]);
     mockedApi.getAgenda.mockResolvedValue(emptyAgenda);
     mockedDeletePendingShareTarget.mockResolvedValue();
     window.history.replaceState(null, "", "/");
+  });
+
+  it("requires a project-bound material destination before uploading staged files", async () => {
+    const file = new File(["source"], "source.pdf", { type: "application/pdf" });
+    mockedReadPendingShareTarget.mockResolvedValue({ title: "Shared", text: "", url: "", files: [file] });
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Visible project" })]);
+    mockedApi.searchTasks.mockResolvedValue([
+      makeTask({ id: 12, kind: "reference", title: "Standalone target", projectId: null }),
+      makeTask({ id: 13, kind: "reference", title: "Unavailable project target", projectId: 99 }),
+    ]);
+    window.localStorage.setItem("machbar:recent-share-targets", JSON.stringify([
+        { kind: "task", id: 12 }, { kind: "task", id: 13 },
+    ]));
+    window.history.replaceState(null, "", "/?shareId=required-project#/share");
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Material ablegen" }));
+    expect(await screen.findByRole("button", { name: "Als Material speichern" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Ohne Projekt" })).not.toBeInTheDocument();
+    await userEvent.type(await openMaterialSearch(), "target");
+    expect(screen.queryByRole("button", { name: /Standalone target|Unavailable project target/ })).not.toBeInTheDocument();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedDeletePendingShareTarget).not.toHaveBeenCalled();
   });
 
   it("creates a Reference as a direct child of a Project destination", async () => {
@@ -171,8 +190,7 @@ describe("SharePage reference destinations", () => {
     window.history.replaceState(null, "", `/?${payload}#/share`);
     renderPage();
 
-    await openMoreActions();
-    await userEvent.click(await screen.findByRole("button", { name: "Als Aufgabe erfassen" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Aufgabe erfassen" }));
 
     expect(markdownValue(screen.getByLabelText("Notizen"))).toBe(
       "https://example.test/article",
@@ -198,24 +216,17 @@ describe("SharePage reference destinations", () => {
     await userEvent.type(await openMaterialSearch(), "Urlaub");
     await userEvent.click(screen.getAllByRole("button", { name: /Urlaub/ }).at(-1)!);
     await userEvent.type(await openMaterialSearch(), "Urlaub");
-    await openMoreActions();
-    await userEvent.click(screen.getByRole("button", { name: "Als Aufgabe erfassen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Aufgabe erfassen" }));
 
     expect(screen.getByRole("button", { name: "Inhalt bearbeiten" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Anmerkung hinzufügen" })).toBeDisabled();
-    expect(screen.getByLabelText("Aufgaben und Projekte durchsuchen")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Ohne Projekt" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
-    expect(
-      screen.getAllByRole("button", { name: /Urlaub/ }).every((button) =>
-        button.hasAttribute("disabled"),
-      ),
-    ).toBe(true);
+    expect(screen.queryByLabelText("Aufgaben und Projekte durchsuchen")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Als Material speichern" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
     expect(screen.getByRole("button", { name: "Inhalt bearbeiten" })).toBeDisabled();
-    expect(screen.getByLabelText("Aufgaben und Projekte durchsuchen")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Material ablegen" })).toBeDisabled();
 
     finishCreate(makeTask());
   });
@@ -232,8 +243,8 @@ describe("SharePage reference destinations", () => {
     );
     renderPage();
 
-    await openMoreActions();
     await userEvent.click(await screen.findByRole("button", { name: "Mit KI verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
 
     await waitFor(() =>
       expect(mockedApi.createIntake).toHaveBeenCalledWith({
@@ -256,7 +267,7 @@ describe("SharePage reference destinations", () => {
 
     await userEvent.type(await openNoteSearch(), "Zu lesen");
     await userEvent.click(screen.getByRole("button", { name: /Zu lesen/ }));
-    await userEvent.click(screen.getByRole("button", { name: /An Notizen bei/ }));
+    await userEvent.click(screen.getByRole("button", { name: "An Notizen anhängen" }));
 
     await waitFor(() =>
       expect(mockedApi.appendTaskNotes).toHaveBeenCalledWith(
@@ -267,6 +278,7 @@ describe("SharePage reference destinations", () => {
   });
 
   it("creates a Reference as a child of an existing Reference destination", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Schweiz Urlaub" })]);
     const reference = makeTask({
       id: 12,
       kind: "reference",
@@ -286,7 +298,7 @@ describe("SharePage reference destinations", () => {
     renderPage();
 
     await userEvent.type(await openMaterialSearch(), "Unterkunft");
-    expect(screen.getByText("Schweiz Urlaub › Unterkunft")).toBeInTheDocument();
+    expect(screen.getAllByText("Schweiz Urlaub › Unterkunft").length).toBeGreaterThan(0);
     const matchingDestinations = screen.getAllByRole("button", {
       name: /Unterkunft/,
     });
@@ -299,6 +311,7 @@ describe("SharePage reference destinations", () => {
         title: "Ferienwohnung Beatenberg",
         notes: "https://booking.example/fw",
         projectId: 4,
+        expectedParentProjectId: 4,
         parentTaskId: 12,
       }, expect.any(Object)),
     );
@@ -317,7 +330,7 @@ describe("SharePage reference destinations", () => {
 
     await userEvent.type(await openNoteSearch(), "Urlaub");
     await userEvent.click(screen.getAllByRole("button", { name: /Urlaub planen/ }).at(-1)!);
-    await userEvent.click(screen.getByRole("button", { name: /An Notizen bei/ }));
+    await userEvent.click(screen.getByRole("button", { name: "An Notizen anhängen" }));
 
     await waitFor(() =>
       expect(mockedApi.appendTaskNotes).toHaveBeenCalledWith(
@@ -364,9 +377,11 @@ describe("SharePage reference destinations", () => {
   });
 
   it("retains a staged material draft and reuses uploads and creation identity on retry", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Steuer" })]);
     const file = new File(["receipt"], "receipt.pdf", {
       type: "application/pdf",
     });
+
     mockedReadPendingShareTarget.mockResolvedValue({
       title: "Beleg",
       text: "Rechnung prüfen",
@@ -388,6 +403,8 @@ describe("SharePage reference destinations", () => {
     renderPage();
 
     await setAnnotation("Für die Steuer");
+    await userEvent.type(await openMaterialSearch(), "Steuer");
+    await userEvent.click((await screen.findAllByRole("button", { name: /Steuer/ })).at(-1)!);
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Temporary create failure",
@@ -403,7 +420,7 @@ describe("SharePage reference destinations", () => {
       kind: "reference",
       title: "Beleg",
       notes: "Rechnung prüfen\n\n[receipt.pdf](paperless:93)\n\nFür die Steuer",
-      projectId: null,
+      projectId: 4,
       parentTaskId: null,
     };
     expect(mockedApi.createTask.mock.calls[0]?.[0]).toEqual(expectedInput);
@@ -415,7 +432,46 @@ describe("SharePage reference destinations", () => {
     expect(mockedDeletePendingShareTarget).toHaveBeenCalledWith("material-retry");
   });
 
+  it.each([null, 8])("requires reselection after the parent moves to project %s during upload", async (movedProjectId) => {
+    let finishUpload!: (result: Awaited<ReturnType<typeof api.uploadPaperlessDocument>>) => void;
+    mockedReadPendingShareTarget.mockResolvedValue({
+      title: "Beleg", text: "", url: "", files: [new File(["receipt"], "receipt.pdf", { type: "application/pdf" })],
+    });
+    mockedApi.getProjects.mockResolvedValue([
+      makeProject({ id: 4, title: "Original" }), makeProject({ id: 8, title: "Other" }),
+    ]);
+    mockedApi.searchTasks
+      .mockResolvedValueOnce([makeTask({ id: 12, kind: "reference", title: "Folder", projectId: 4 })])
+      .mockResolvedValue([makeTask({ id: 12, kind: "reference", title: "Folder", projectId: movedProjectId })]);
+    mockedApi.uploadPaperlessDocument.mockImplementationOnce(() => new Promise(resolve => { finishUpload = resolve; }));
+    mockedApi.createTask
+      .mockRejectedValueOnce(Object.assign(new Error("Moved"), { name: "ApiError", code: "stale_write_conflict" }))
+      .mockResolvedValueOnce(makeTask({ id: 93, kind: "reference", projectId: 4 }));
+    window.history.replaceState(null, "", "/?shareId=moved-parent#/share");
+    renderPage();
+    await screen.findByRole("heading", { name: "Beleg" });
+    await userEvent.type(await openMaterialSearch(), "Folder");
+    await userEvent.click((await screen.findAllByRole("button", { name: /Folder/ })).at(-1)!);
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    await act(async () => finishUpload({ id: 93, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
+    expect(mockedApi.createTask.mock.calls[0]?.[0]).toMatchObject({
+      projectId: 4, parentTaskId: 12, expectedParentProjectId: 4,
+    });
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
+    expect(mockedDeletePendingShareTarget).not.toHaveBeenCalled();
+    await userEvent.type(await openMaterialSearch(), "Original");
+    await userEvent.click((await screen.findAllByRole("button", { name: /Original/ })).at(-1)!);
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce();
+    expect(mockedApi.createTask.mock.calls[0]?.[1]).toBe(mockedApi.createTask.mock.calls[1]?.[1]);
+  });
+
   it("does not apply a Calendar deadline when sharing to a Reference destination", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Schweiz Urlaub" })]);
     const reference = makeTask({
       id: 12,
       kind: "reference",

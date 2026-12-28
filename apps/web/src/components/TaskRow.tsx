@@ -35,9 +35,8 @@ import { TaskRowAttachmentPreview } from "./TaskRowAttachmentPreview";
 import { MaterialCard } from "./MaterialCard";
 import { WorkItemActionRail } from "./WorkItemActionRail";
 import { InlineSuccessorComposer } from "./InlineSuccessorComposer";
-import type { AttentionTone } from "../lib/attentionTone";
+import { todayTaskEmphasis, type AttentionTone } from "../lib/attentionTone";
 import { taskRailActions, type RailAction } from "../lib/workItemRail";
-import { IconActionGlyph } from "./IconActionButton";
 
 const LONG_PRESS_MS = 480;
 
@@ -68,6 +67,8 @@ export interface TaskRowProps {
   compactDescendants?: boolean;
   /** Optional compiled-view emphasis; status styling remains the fallback. */
   attentionTone?: AttentionTone;
+  /** Calendar date used by the loaded Today agenda projection. */
+  attentionDate?: string;
 }
 
 /** Short, status-like label for the primary-swipe reveal background. */
@@ -97,6 +98,7 @@ export function TaskRow({
   showRevisitDate = false,
   compactDescendants = false,
   attentionTone,
+  attentionDate,
 }: TaskRowProps) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -134,6 +136,35 @@ export function TaskRow({
 
   const task = taskProp;
   const isReference = task.kind === "reference";
+  const displayedStatus = attentionTone && inlineCompletionAcknowledged ? "done" : task.status;
+  const classifiedEmphasis = !isReference && attentionTone &&
+    displayedStatus !== "done" && displayedStatus !== "cancelled"
+    ? todayTaskEmphasis(task, attentionDate)
+    : null;
+  const todayEmphasis = classifiedEmphasis === "low" &&
+    (task.status !== "actionable" || !task.executable || task.blocked ||
+      task.effectivelyDeferred === true || task.effectivelyDeferred === null)
+    ? "neutral"
+    : classifiedEmphasis;
+  const todayEmphasisLabel =
+    todayEmphasis === "important-urgent"
+      ? strings.todayImportantUrgent
+      : todayEmphasis === "urgent"
+        ? strings.todayUrgent
+        : todayEmphasis === "important"
+          ? strings.todayImportant
+          : null;
+  const deferredLabel =
+    task.effectivelyDeferred === true
+      ? strings.attentionDeferred
+      : task.effectivelyDeferred === null
+        ? strings.attentionUnavailable
+        : null;
+  const accessibleTaskLabel = [
+    task.title,
+    todayEmphasisLabel,
+    deferredLabel,
+  ].filter(Boolean).join(" — ");
   const nextActionBadge = useNextActionBadge(task);
   const attachments = useMemo(
     () => extractPaperlessReferences(task.notes),
@@ -200,7 +231,7 @@ export function TaskRow({
   const [showHiddenTerminal, setShowHiddenTerminal] = useState(false);
   const isDone = task.status === "done" || inlineCompletionAcknowledged;
   const isCancelled = task.status === "cancelled";
-  const overdue = isOverdue(task.dueDate, task.status);
+  const overdue = isOverdue(task.dueDate, displayedStatus);
   const ownerMember =
     task.effectiveOwnerId === null
       ? null
@@ -326,7 +357,7 @@ export function TaskRow({
   return (
     <>
     <li
-      className={`task-row task-row-surface-${task.status}${attentionTone ? ` task-row-attention-${attentionTone}` : ""}`}
+      className={`task-row${isReference ? " task-row-reference" : ` task-row-surface-${displayedStatus}${todayEmphasis ? ` task-row-attention-${todayEmphasis}` : ""}`}`}
       style={{ listStyle: "none" }}
       data-workitem-id={taskProp.id}
       data-workitem-role="task"
@@ -387,21 +418,17 @@ export function TaskRow({
             {collapsed ? "▸" : "▾"}
           </button>
         ) : null}
-        <div className={`task-row-leading-controls${organizeEnabled ? " has-drag-handle" : ""}${isReference ? " has-reference-glyph" : ""}`}>
+        <div className={`task-row-leading-controls${organizeEnabled ? " has-drag-handle" : ""}`}>
           {/*
             Hidden on coarse pointers (touch) via CSS only — see
             `.task-row-checkbox` in styles/index.css — since swiping/chips
             cover that role there. Kept for mouse/keyboard users, and the
             detail sheet's explicit Erledigen/Wieder-öffnen button (opened by
             tapping the row) remains a non-gesture path everywhere.
-            A reference is never actionable, so it renders a static glyph in
-            this slot instead -- no lifecycle affordance at all.
+            References have no lifecycle affordance; their document icon is
+            part of the material card instead.
           */}
-          {isReference ? (
-            <span className="task-row-checkbox task-row-reference-glyph" aria-hidden="true">
-              <IconActionGlyph kind="notes" />
-            </span>
-          ) : (
+          {!isReference ? (
             <button
               type="button"
               className={`task-row-checkbox${isDone ? " done" : ""}${isCancelled ? " cancelled" : ""}`}
@@ -411,7 +438,7 @@ export function TaskRow({
             >
               {isDone ? "✓" : isCancelled ? "×" : ""}
             </button>
-          )}
+          ) : null}
           {organizeEnabled ? (
             // The one always-visible structural control per row: press and
             // drag it to move the task. Arrow keys move the task directly
@@ -457,11 +484,7 @@ export function TaskRow({
               type="button"
               className="task-row-main"
               ref={mainButtonRef}
-              aria-label={task.effectivelyDeferred === true
-                ? `${task.title} — ${strings.attentionDeferred}`
-                : task.effectivelyDeferred === null
-                  ? `${task.title} — ${strings.attentionUnavailable}`
-                  : task.title}
+              aria-label={accessibleTaskLabel}
               aria-describedby={checklistProgress ? checklistProgressDescriptionId : undefined}
               disabled={outlineRefreshing}
               onClick={() => dispatch({ type: "task.open", taskId: task.id })}
@@ -476,6 +499,9 @@ export function TaskRow({
                   )}
                   <div className={`task-row-title${isDone ? " done" : ""}${isCancelled ? " cancelled" : ""}`}>
                     {task.title}
+                    {todayEmphasisLabel ? (
+                      <span className="task-row-emphasis-label">{todayEmphasisLabel}</span>
+                    ) : null}
                     {task.discussionRequested ? <span className="workitem-discussion-indicator" aria-label={strings.discussionMarked} title={strings.discussionMarked}>◌</span> : null}
                     {task.blocked ? <span aria-label={strings.blockedBy}> 🔒</span> : null}
                     {task.reminders.length > 0 ? <span aria-label={strings.reminders}> 🔔</span> : null}
@@ -502,13 +528,13 @@ export function TaskRow({
                           : strings.nextActionBadgeMarked}
                     </span>
                   ) : null}
-                  {!isCompact && task.status !== "actionable" ? (
+                  {task.status !== "actionable" ? (
                     <span className={`task-row-meta-item task-row-state task-row-state-${task.status}`}>
                       {strings.taskStatusLabels[task.status]}
                     </span>
                   ) : null}
                   {task.externalWait?.waitingFor?.trim() ? (
-                    <span className="task-row-meta-item">
+                    <span className="task-row-meta-item task-row-waiting">
                       {strings.waitingFor}: {task.externalWait.waitingFor.trim()}
                     </span>
                   ) : null}
@@ -700,6 +726,7 @@ export function TaskRow({
               depth={depth + 1}
               compactDescendants={compactDescendants}
               {...(attentionTone ? { attentionTone } : {})}
+              {...(attentionDate ? { attentionDate } : {})}
             />
           ))}
           {hiddenTerminalChildren.length > 0 && showHiddenTerminal
@@ -711,6 +738,7 @@ export function TaskRow({
                   depth={depth + 1}
                   compactDescendants={compactDescendants}
                   {...(attentionTone ? { attentionTone } : {})}
+                  {...(attentionDate ? { attentionDate } : {})}
                 />
               ))
             : null}

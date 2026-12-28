@@ -49,8 +49,8 @@ export interface InteractionScopeValue {
   moveBy: ((workItemId: number, direction: StructuralMoveDirection, row: Element) => boolean) | null;
   registerStructuralCapability: (capability: StructuralCapability) => () => void;
   captureTarget: CaptureTarget;
-  captureOpen: (() => void) | null;
-  setCaptureOpen: (handler: (() => void) | null) => void;
+  captureOpen: ((intent?: "material") => void) | null;
+  setCaptureOpen: (handler: (() => (intent?: "material") => void) | null) => void;
   helpOpen: (() => void) | null;
   setHelpOpen: (handler: (() => void) | null) => void;
   /**
@@ -129,7 +129,7 @@ export function InteractionScopeProvider({ children, captureTarget = { kind: "in
       return true;
     }, [capabilities]);
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<number>>(() => new Set());
-  const [captureOpen, setCaptureOpen] = useState<(() => void) | null>(null);
+  const [captureOpen, setCaptureOpen] = useState<((intent?: "material") => void) | null>(null);
   const [helpOpen, setHelpOpen] = useState<(() => void) | null>(null);
   const isCollapsed = useCallback((workItemId: number) => collapsedIds.has(workItemId), [collapsedIds]);
   const setCollapsed = useCallback((workItemId: number, value: boolean) => {

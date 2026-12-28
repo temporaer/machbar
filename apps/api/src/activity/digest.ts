@@ -13,6 +13,7 @@ import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { Graph } from "../domain/graph.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
+import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, isProtectedHandoffActivity, loadHandoffAcceptanceParticipants } from "../repo/handoffActivity.js";
 
 interface DigestEvent {
   id: number;
@@ -1121,6 +1122,7 @@ export function getActivityDigest(
   db: Db,
   viewerMemberId: number,
   timezone = "UTC",
+  authenticatedMemberId: number | null = null,
 ): ActivityDigest {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
@@ -1157,14 +1159,23 @@ export function getActivityDigest(
     const { rows, projects } = loadWorkItems(txDb);
     const graph = Graph.load(txDb);
     const allEvents = loadEvents(txDb, acknowledgedThroughEventId, maximum);
-    const visible = allEvents.filter((event) =>
+    const handoffs = loadHandoffAcceptanceParticipants(txDb, allEvents);
+    const accepted = allEvents.filter((event) =>
+      isWorkHandoffAcceptance(event) && authenticatedMemberId === viewerMemberId &&
+      canSeeHandoffAcceptance(event, authenticatedMemberId, handoffs),
+    ).map((event) => ({
+      ...makeEntry(`handoff-accepted:${event.metadata.responsibilityHandoffId}`, "personal", 2, "responsibility_handoff_accepted", [event]),
+      primary: null,
+    }));
+    const visible = allEvents.filter((event) => !isWorkHandoffAcceptance(event) &&
+      (!isProtectedHandoffActivity(event, rows.get(stableId(event) ?? -1)?.privacyOwnerMemberId) || authenticatedMemberId === viewerMemberId)).filter((event) =>
       visibleToViewer(event, viewerMemberId, rows),
     );
     const classifiedEntries = groupEvents(visible).flatMap((group) =>
       classify(group, viewerMemberId, rows, projects, graph, timezone),
     );
     const entries = aggregate(
-      deduplicateExecutableOutcomes(classifiedEntries),
+      deduplicateExecutableOutcomes([...classifiedEntries, ...accepted]),
     ).sort(
       (a, b) =>
         a.priority - b.priority ||

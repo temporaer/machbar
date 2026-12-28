@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useContext, useEffect } from "react";
 import { useInteractionScope } from "./interactionScope";
+import { IntakeSourceSuspended } from "./intakeSource";
 import { useWorkItemCommands } from "./useWorkItemCommands";
 import { shouldSuppressGlobalShortcuts } from "./keyboardShortcuts";
 import type { StructuralMoveDirection } from "./interactionScope";
@@ -66,8 +67,10 @@ const TASK_COMMAND_KEYS: Record<string, (taskId: number) => WorkItemCommand> = {
 export function useWorkItemKeyboardNav() {
   const scope = useInteractionScope();
   const dispatch = useWorkItemCommands();
+  const suspended = useContext(IntakeSourceSuspended);
 
   useEffect(() => {
+    if (suspended) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey) return;
@@ -140,5 +143,5 @@ export function useWorkItemKeyboardNav() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [scope, dispatch]);
+  }, [scope, dispatch, suspended]);
 }

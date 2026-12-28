@@ -103,16 +103,38 @@ requirements and confirm again. No mutation is retried automatically.
 ### 1. Capture
 
 Record an idea, request, link, or commitment without completing a form first.
-The `+` button opens the title field immediately; photo, file, and **Verarbeiten**
-are secondary actions in the same sheet. Every task capture uses the existing
-canonical task-creation operation. Global captures go to **Eingang** as
-unclassified items; captures made inside a project inherit that destination,
+The `+` button opens **Direkt** with the title field and **Erstellen** in the
+sheet header. **Text / KI** opens assisted intake; **Foto / Datei** offers
+attachment capture and a choice between manual filing and **Verarbeiten**.
+**Zusätzliche Angaben** reveals person, context, planning, effort, priority and
+deadline. Priority stays unset unless chosen. Switching modes retains drafts
+and selected files. Remove a staged attachment to exclude it from submission.
+**Zurück zur Quelle** returns from review to the live draft without creating
+suggested tasks. An unsaved draft can be kept open or explicitly discarded;
+this does not store a draft across app restarts. Every task capture uses the existing
+canonical task-creation operation. Standalone manual captures offer **Inbox**
+or **Aktiv**. Inbox starts selected; a deliberately set deadline, execution
+date or responsible person, or at least two distinct planning properties
+(context, effort or priority), suggests Aktiv until the person explicitly
+chooses either option. Source text,
+attachments, prefilled values and organizational tags alone do not change the
+suggestion. An explicit choice stays with the draft. Inbox creates an
+unclassified item; Aktiv creates an actionable task without requesting
+clarification. Captures made inside a project inherit that destination,
 which can be changed in the composer. After capture, the form resets and shows
 the created task with an **Öffnen** action. If a captured task needs steps, add
 them directly. The default keeps it as a task and classifies the Inbox item in
 the same transaction as its first child; **Als Projekt behandeln** is an
 optional branch through the existing guarded conversion. Unsupported
 conversions leave the original task and the whole step batch intact.
+
+In Quick Add, **Material ablegen** opens a separate title and notes draft.
+Choose a recent destination or search for a project or nested material by
+breadcrumb. A project opened from its own page is preselected if available.
+**Als Material speichern** files the literal text and any staged attachment;
+it does not interpret task shortcuts. Return to **Direkt** to resume the
+unchanged task draft. An Inbox task can still be captured without a project.
+Existing standalone material remains accessible and editable.
 
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an
 existing visible project. Review shows its title and active/backlog status.
@@ -180,8 +202,9 @@ stay literal title text and are not created by capture syntax.
 Installed Android PWAs can receive text, URLs, and files from the operating
 system share sheet. Review and edit the title, source, and optional annotation
 before choosing what happens: **Als Material speichern** creates a reference
-with or without a selected project, **An Notiz anhängen** updates the selected
-task or project's notes, and **Verarbeiten** sends the content to intake.
+in a selected project or nested material within a project, **An Notiz anhängen**
+updates the selected task or project's notes, and **Verarbeiten** sends the
+content to intake.
 **Als Aufgabe erfassen** keeps the ordinary capture path and any parsed
 Calendar deadline. Successful material capture offers **Ansehen**; failed
 creates keep the draft and staged files available for a safe retry.

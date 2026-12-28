@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
+import { createSession } from "../src/auth/repository.js";
+import { SESSION_COOKIE } from "../src/auth/routes.js";
 import { createMachbarMcpServer } from "../src/mcp/tools.js";
+import { Graph } from "../src/domain/graph.js";
 import {
   closeTestContext,
   createTestContext,
@@ -210,11 +213,12 @@ describe("MCP integration", () => {
     ).json() as { id: number; name: string };
   }
 
-  async function connectMcp(memberId: number, scope: "household" | "work" = "household") {
+  async function connectMcp(memberId: number, scope: "household" | "work" = "household", grants?: { canRead: boolean; canWrite: boolean }) {
     const server = createMachbarMcpServer({
       db: ctx.handle.db,
       memberId,
       scope,
+      ...(grants ? { ...grants, credentialType: "pocket_id" as const } : {}),
     });
     const client = new Client({ name: "test", version: "1.0.0" });
     const [clientTransport, serverTransport] =
@@ -223,6 +227,855 @@ describe("MCP integration", () => {
     await client.connect(clientTransport);
     return { client, server };
   }
+
+  it("replaces and clears notes without losing other content or accepting stale revisions", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Material", taskKind: "reference", notes: "Original" });
+    const project = insertTestProject(ctx.handle.db, { title: "Project", notes: "Original" });
+    const refs = [task.id, project.id].map((workItemId) => ctx.handle.db.insert(schema.externalWorkItemRefs).values({
+      workItemId, source: "test", externalId: `ref-${workItemId}`, metadataJson: "{}", createdAt: "2026-01-01T00:00:00.000Z",
+    }).returning().get());
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        const args = { [idField]: item.id, expectedRevision: item.revision };
+        const updated = await client.callTool({ name, arguments: { ...args, notes: "## Grüße 🏡\n- [x] Fertig" } });
+        expect(updated.isError).not.toBe(true);
+        const current = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!;
+        expect(current.notes).toBe("## Grüße 🏡\n- [x] Fertig");
+        expect(current.title).toBe(item.title);
+        const noOp = await client.callTool({ name, arguments: { ...args, expectedRevision: current.revision } });
+        expect(noOp.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.revision).toBe(current.revision);
+        const stale = await client.callTool({ name, arguments: { ...args, notes: "" } });
+        expect(stale.isError).toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.notes).toBe(current.notes);
+        const cleared = await client.callTool({ name, arguments: { ...args, expectedRevision: current.revision, notes: "" } });
+        expect(cleared.isError).not.toBe(true);
+        const afterClear = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!;
+        expect(afterClear.notes).toBe("");
+        const clearedWithNull = await client.callTool({ name, arguments: {
+          ...args, expectedRevision: afterClear.revision, notes: null,
+        } });
+        expect(clearedWithNull.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()!.notes).toBe("");
+      }
+      expect(ctx.handle.db.select().from(schema.externalWorkItemRefs).all()).toEqual(refs);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("does not replace or clear Paperless Markdown links embedded in notes", async () => {
+    const member = await createMember();
+    const originalNotes = [
+      "Keep the normal prose and these attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+      "[Manual][manual]",
+      "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
+    ].join("\n\n");
+    const replacementNotes = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+      "[Manual][manual]",
+      "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
+    ].join("\n\n");
+    const withoutReferenceDefinition = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+    ].join("\n\n");
+    const withoutImage = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "[Manual][manual]",
+      "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
+    ].join("\n\n");
+    const withoutReferenceUse = [
+      "Updated prose around the retained attachments.",
+      "[Invoice](paperless:42)",
+      "![Scan](paperless:43)",
+      "[manual]: paperless:44",
+      "[manual]: https://example.invalid/ignored",
+    ].join("\n\n");
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Reference with Paperless content",
+      taskKind: "reference",
+      notes: originalNotes,
+    });
+    const project = insertTestProject(ctx.handle.db, { title: "Project with Paperless content", notes: originalNotes });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        const current = ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get()!;
+        const omitted = await client.callTool({ name, arguments: { [idField]: item.id, expectedRevision: current.revision } });
+        expect(omitted.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()?.notes)
+          .toBe(originalNotes);
+        const afterOmitted = ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get()!;
+
+        const preserved = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: afterOmitted.revision, notes: replacementNotes,
+        } });
+        expect(preserved.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: replacementNotes, revision: afterOmitted.revision + 1 });
+
+        const afterReplace = ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get()!;
+        const stale = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: current.revision, notes: "Stale prose without attachments",
+        } });
+        expect(stale.isError).toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: replacementNotes, revision: afterReplace.revision });
+        for (const notes of ["", null, withoutReferenceDefinition, withoutReferenceUse, withoutImage]) {
+          const denied = await client.callTool({ name, arguments: {
+            [idField]: item.id, expectedRevision: afterReplace.revision, notes,
+          } });
+          expect(denied.isError).toBe(true);
+          expect(JSON.stringify(denied)).not.toContain("Invoice");
+          expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+            .toMatchObject({ notes: replacementNotes, revision: afterReplace.revision });
+        }
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("preserves standalone Paperless definitions in task and project notes", async () => {
+    const member = await createMember();
+    const originalNotes = "Reference for later.\n\n[m]: paperless:44";
+    const retainedNotes = "Updated guidance.\n\n[m]: paperless:44";
+    const task = insertTestTask(ctx.handle.db, { title: "Task", notes: originalNotes });
+    const project = insertTestProject(ctx.handle.db, { title: "Project", notes: originalNotes });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        for (const notes of [null, "", "Replacement prose"]) {
+          const rejected = await client.callTool({ name, arguments: {
+            [idField]: item.id, expectedRevision: item.revision, notes,
+          } });
+          expect(rejected.isError).toBe(true);
+          expect(ctx.handle.db.select().from(schema.workItems)
+            .where(eq(schema.workItems.id, item.id)).get())
+            .toMatchObject({ notes: originalNotes, revision: item.revision });
+        }
+        const accepted = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: retainedNotes,
+        } });
+        expect(accepted.isError).not.toBe(true);
+        const stale = await client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: null,
+        } });
+        expect(stale.isError).toBe(true);
+        expect(JSON.stringify(stale)).toContain("This item was changed by another client");
+        expect(ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: retainedNotes, revision: item.revision + 1 });
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("rejects a shadowing empty first reference definition for tasks and projects", async () => {
+    const member = await createMember();
+    const originalNotes = "[Manual][m]\n\n[m]: paperless:44";
+    const shadowedNotes = "[Manual][m]\n\n[m]: <>\n\n[m]: paperless:44";
+    const retainedNotes = "Updated guidance.\n\n[Guide][m]\n\n[m]: paperless:44";
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Reference with attachment",
+      taskKind: "reference",
+      notes: originalNotes,
+    });
+    const project = insertTestProject(ctx.handle.db, {
+      title: "Project with attachment",
+      notes: originalNotes,
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const [name, idField, item] of [
+        ["machbar_update_task", "taskId", task],
+        ["machbar_update_project", "projectId", project],
+      ] as const) {
+        const rejected = await client.callTool({ name, arguments: {
+          [idField]: item.id,
+          expectedRevision: item.revision,
+          notes: shadowedNotes,
+        } });
+        expect(rejected.isError).toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: originalNotes, revision: item.revision });
+
+        const accepted = await client.callTool({ name, arguments: {
+          [idField]: item.id,
+          expectedRevision: item.revision,
+          notes: retainedNotes,
+        } });
+        expect(accepted.isError).not.toBe(true);
+        expect(ctx.handle.db.select().from(schema.workItems)
+          .where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ notes: retainedNotes, revision: item.revision + 1 });
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("edits dependencies and project criteria through revision-bound targeted commands", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Action", status: "actionable" });
+    const dependency = insertTestTask(ctx.handle.db, { title: "Before", status: "actionable" });
+    const project = insertTestProject(ctx.handle.db, { title: "Outcome" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const add = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: task.revision, operation: "add",
+      } });
+      expect(add.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const stale = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: task.revision, operation: "remove",
+      } });
+      expect(stale.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const readTask = await client.callTool({ name: "machbar_get_task", arguments: { taskId: task.id } });
+      expect(readTask.structuredContent).toEqual({ result: expect.objectContaining({ blocked: true }) });
+      const cycle = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: dependency.id, dependsOnTaskId: task.id, expectedRevision: dependency.revision, operation: "add",
+      } });
+      expect(cycle.isError).toBe(true);
+      const taskNow = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()!;
+      const removed = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: dependency.id, expectedRevision: taskNow.revision, operation: "remove",
+      } });
+      expect(removed.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(0);
+      const criterion = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Outcome",
+      } });
+      expect(criterion.isError).not.toBe(true);
+      const rows = ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all();
+      expect(rows).toHaveLength(1);
+      const projectNow = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const checked = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: projectNow.revision, operation: "check", criterionId: rows[0]!.id, checked: true,
+      } });
+      expect(checked.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]!.checked).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!.status).toBe("backlog");
+      const afterCheck = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const staleEdit = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: projectNow.revision, operation: "edit", criterionId: rows[0]!.id, text: "Stale",
+      } });
+      expect(staleEdit.isError).toBe(true);
+      const unknown = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: afterCheck.revision, operation: "remove", criterionId: rows[0]!.id + 1000,
+      } });
+      expect(unknown.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]!.text).toBe("Outcome");
+      const edited = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: afterCheck.revision, operation: "edit", criterionId: rows[0]!.id, text: "Updated",
+      } });
+      expect(edited.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]).toMatchObject({ text: "Updated", checked: true });
+      const currentProject = () => ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const invoke = (args: Record<string, unknown>) => client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: currentProject().revision, ...args,
+      } });
+      expect((await invoke({ operation: "add", text: "Second" })).isError).not.toBe(true);
+      expect((await invoke({ operation: "check", criterionId: rows[0]!.id, checked: false })).isError).not.toBe(true);
+      const criteria = ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all().sort((a, b) => a.position - b.position);
+      expect(criteria.map(({ text, checked }) => ({ text, checked }))).toEqual([
+        { text: "Updated", checked: false }, { text: "Second", checked: false },
+      ]);
+      expect((await invoke({ operation: "remove", criterionId: rows[0]!.id })).isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toMatchObject([{ id: criteria[1]!.id, text: "Second", position: 0 }]);
+      expect(currentProject().status).toBe("backlog");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("restricts new writes by visibility, credential scope and operation permission", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const task = insertTestTask(ctx.handle.db, { title: "Visible", status: "actionable" });
+    const hidden = insertTestTask(ctx.handle.db, { title: "Private", status: "actionable", privacyOwnerMemberId: other.id });
+    const work = insertTestTask(ctx.handle.db, { title: "Work", status: "actionable", scope: "work", ownerMemberId: member.id, ownerInheritanceMode: "explicit" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const target of [hidden.id, work.id, 999999, task.id]) {
+        const denied = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+          taskId: task.id, dependsOnTaskId: target, expectedRevision: task.revision, operation: "add",
+        } });
+        expect(denied.isError).toBe(true);
+      }
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(0);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    const readOnly = await connectMcp(member.id, "household", { canRead: true, canWrite: false });
+    try {
+      const names = (await readOnly.client.listTools()).tools.map((tool) => tool.name);
+      expect(names).not.toContain("machbar_manage_dependency");
+      expect(names).not.toContain("machbar_manage_project_criterion");
+      const denied = await readOnly.client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: work.id, expectedRevision: task.revision, operation: "add",
+      } });
+      expect(denied.isError).toBe(true);
+    } finally {
+      await readOnly.client.close();
+      await readOnly.server.close();
+    }
+  });
+
+  it("isolates notes, dependency removals, and criterion IDs across fixed scope and members", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const householdTask = insertTestTask(ctx.handle.db, { title: "Household sentinel", notes: "Household notes" });
+    const privateTask = insertTestTask(ctx.handle.db, {
+      title: "Private sentinel", notes: "Private notes", privacyOwnerMemberId: other.id,
+    });
+    const ownWorkTask = insertTestTask(ctx.handle.db, {
+      title: "Own work sentinel", scope: "work", ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit", notes: "Own work notes",
+    });
+    const otherWorkTask = insertTestTask(ctx.handle.db, {
+      title: "Other work sentinel", scope: "work", ownerMemberId: other.id,
+      ownerInheritanceMode: "explicit", notes: "Other work notes",
+    });
+    const ownWorkProject = insertTestProject(ctx.handle.db, {
+      title: "Own work project", scope: "work", ownerMemberId: member.id, notes: "Own project notes",
+    });
+    const otherWorkProject = insertTestProject(ctx.handle.db, {
+      title: "Other work project sentinel", scope: "work", ownerMemberId: other.id, notes: "Other project notes",
+    });
+    const householdProject = insertTestProject(ctx.handle.db, {
+      title: "Household project sentinel", notes: "Household project notes",
+    });
+    const privateProject = insertTestProject(ctx.handle.db, {
+      title: "Private project sentinel", notes: "Private project notes", privacyOwnerMemberId: other.id,
+    });
+    const visibleSource = insertTestTask(ctx.handle.db, { title: "Visible source" });
+    const hiddenSource = insertTestTask(ctx.handle.db, {
+      title: "Hidden source sentinel", privacyOwnerMemberId: other.id,
+    });
+    const visibleTarget = insertTestTask(ctx.handle.db, { title: "Visible target" });
+    const hiddenTarget = insertTestTask(ctx.handle.db, {
+      title: "Hidden target sentinel", privacyOwnerMemberId: other.id,
+    });
+    const inaccessibleSourceEdge = ctx.handle.db.insert(schema.taskDependencies).values({
+      taskId: hiddenSource.id, dependsOnTaskId: visibleTarget.id,
+    }).returning().get()!;
+    const inaccessibleTargetEdge = ctx.handle.db.insert(schema.taskDependencies).values({
+      taskId: visibleSource.id, dependsOnTaskId: hiddenTarget.id,
+    }).returning().get()!;
+    const project = insertTestProject(ctx.handle.db, { title: "Criterion owner" });
+    const otherProject = insertTestProject(ctx.handle.db, { title: "Foreign criterion owner" });
+    const foreignCriterion = ctx.handle.db.insert(schema.workItemAcceptanceCriteria)
+      .values({ workItemId: otherProject.id, text: "Foreign criterion sentinel", position: 0 })
+      .returning().get();
+
+    const household = await connectMcp(member.id, "household");
+    try {
+      for (const [name, idField, item, sentinel] of [
+        ["machbar_update_task", "taskId", privateTask, "Private sentinel"],
+        ["machbar_update_task", "taskId", ownWorkTask, "Own work sentinel"],
+        ["machbar_update_project", "projectId", privateProject, "Private project sentinel"],
+        ["machbar_update_project", "projectId", ownWorkProject, "Own work project"],
+      ] as const) {
+        const response = await household.client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: "Unauthorized replacement",
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain(sentinel);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ revision: item.revision, notes: item.notes });
+      }
+      const inaccessibleRemovals: Array<[number, number]> = [
+        [hiddenSource.id!, visibleTarget.id!],
+        [visibleSource.id!, hiddenTarget.id!],
+      ];
+      for (const [taskId, dependsOnTaskId] of inaccessibleRemovals) {
+        const source = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, taskId)).get()!;
+        const response = await household.client.callTool({ name: "machbar_manage_dependency", arguments: {
+          taskId, dependsOnTaskId, expectedRevision: source.revision, operation: "remove",
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain("Hidden source sentinel");
+        expect(JSON.stringify(response)).not.toContain("Hidden target sentinel");
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, taskId)).get()!.revision).toBe(source.revision);
+      }
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, inaccessibleSourceEdge.id!)).get()).toBeDefined();
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, inaccessibleTargetEdge.id!)).get()).toBeDefined();
+
+      const currentProject = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!;
+      const foreign = await household.client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: currentProject.revision, operation: "edit",
+        criterionId: foreignCriterion.id, text: "Unauthorized criterion edit",
+      } });
+      expect(foreign.isError).toBe(true);
+      expect(JSON.stringify(foreign)).not.toContain("Foreign criterion sentinel");
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!.revision).toBe(currentProject.revision);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).where(eq(schema.workItemAcceptanceCriteria.id, foreignCriterion.id)).get())
+        .toMatchObject({ workItemId: otherProject.id, text: "Foreign criterion sentinel" });
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+
+    const work = await connectMcp(member.id, "work");
+    try {
+      const ownTask = await work.client.callTool({ name: "machbar_update_task", arguments: {
+        taskId: ownWorkTask.id, expectedRevision: ownWorkTask.revision, notes: "Updated own work notes",
+      } });
+      const ownProject = await work.client.callTool({ name: "machbar_update_project", arguments: {
+        projectId: ownWorkProject.id, expectedRevision: ownWorkProject.revision, notes: "Updated own project notes",
+      } });
+      expect(ownTask.isError).not.toBe(true);
+      expect(ownProject.isError).not.toBe(true);
+      for (const [name, idField, item, sentinel] of [
+        ["machbar_update_task", "taskId", otherWorkTask, "Other work sentinel"],
+        ["machbar_update_task", "taskId", householdTask, "Household sentinel"],
+        ["machbar_update_project", "projectId", otherWorkProject, "Other work project sentinel"],
+        ["machbar_update_project", "projectId", householdProject, "Household project sentinel"],
+      ] as const) {
+        const response = await work.client.callTool({ name, arguments: {
+          [idField]: item.id, expectedRevision: item.revision, notes: "Unauthorized replacement",
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain(sentinel);
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get())
+          .toMatchObject({ revision: item.revision, notes: item.notes });
+      }
+    } finally {
+      await work.client.close();
+      await work.server.close();
+    }
+  });
+
+  it("uses domain behavior for terminal dependencies and terminal projects", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Action", status: "actionable" });
+    const done = insertTestTask(ctx.handle.db, { title: "Done", status: "done" });
+    const reference = insertTestTask(ctx.handle.db, { title: "Reference", taskKind: "reference" });
+    const project = insertTestProject(ctx.handle.db, { title: "Completed", status: "completed" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const add = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: done.id, expectedRevision: task.revision, operation: "add",
+      } });
+      expect(add.isError).not.toBe(true);
+      const read = await client.callTool({ name: "machbar_get_task", arguments: { taskId: task.id } });
+      expect(read.structuredContent).toEqual({ result: expect.objectContaining({
+        blocked: false, dependencies: [expect.objectContaining({ resolved: true })],
+      }) });
+      const currentTask = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()!;
+      const invalid = await client.callTool({ name: "machbar_manage_dependency", arguments: {
+        taskId: task.id, dependsOnTaskId: reference.id, expectedRevision: currentTask.revision, operation: "add",
+      } });
+      expect(invalid.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const criterion = await client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+        projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Later criterion",
+      } });
+      expect(criterion.isError).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get()!.status).toBe("done");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("allows only one concurrent dependency or criterion write for the same revision", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Action" });
+    const first = insertTestTask(ctx.handle.db, { title: "First" });
+    const second = insertTestTask(ctx.handle.db, { title: "Second" });
+    const project = insertTestProject(ctx.handle.db, { title: "Project" });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const dependencies = await Promise.all([first.id, second.id].map((dependsOnTaskId) =>
+        client.callTool({ name: "machbar_manage_dependency", arguments: {
+          taskId: task.id, dependsOnTaskId, expectedRevision: task.revision, operation: "add",
+        } }),
+      ));
+      expect(dependencies.filter((response) => !response.isError)).toHaveLength(1);
+      expect(dependencies.filter((response) => response.isError)).toHaveLength(1);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toHaveLength(1);
+      const criteria = await Promise.all(["First", "Second"].map((text) =>
+        client.callTool({ name: "machbar_manage_project_criterion", arguments: {
+          projectId: project.id, expectedRevision: project.revision, operation: "add", text,
+        } }),
+      ));
+      expect(criteria.filter((response) => !response.isError)).toHaveLength(1);
+      expect(criteria.filter((response) => response.isError)).toHaveLength(1);
+      expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toHaveLength(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("converts standalone tasks without losing commitments or private visibility", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const captured = insertTestTask(ctx.handle.db, { title: "Captured", status: "captured" });
+    const committed = insertTestTask(ctx.handle.db, {
+      title: "Private commitment",
+      status: "actionable",
+      scope: "household",
+      privacyOwnerMemberId: member.id,
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      scheduledDate: "2027-01-02",
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const backlog = await client.callTool({
+        name: "machbar_convert_task_to_project",
+        arguments: { taskId: captured.id, expectedRevision: captured.revision, status: "backlog", expectedDescendantRevisions: [] },
+      });
+      expect(backlog.structuredContent).toEqual({ result: { projectId: captured.id, revision: captured.revision + 1, preservedTaskId: null } });
+
+      const active = await client.callTool({
+        name: "machbar_convert_task_to_project",
+        arguments: { taskId: committed.id, expectedRevision: committed.revision, status: "active", expectedDescendantRevisions: [], driverMemberId: member.id, progressDecision: "retain_existing" },
+      });
+      const result = (active.structuredContent as { result: { projectId: number; revision: number; preservedTaskId: number } }).result;
+      expect(result).toEqual({ projectId: committed.id, revision: committed.revision + 1, preservedTaskId: expect.any(Number) });
+      const preserved = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, result.preservedTaskId)).get();
+      expect(preserved).toMatchObject({ parentId: committed.id, scheduledDate: "2027-01-02", privacyOwnerMemberId: member.id });
+      const otherMcp = await connectMcp(other.id);
+      try {
+        const hidden = await otherMcp.client.callTool({ name: "machbar_get_task", arguments: { taskId: result.preservedTaskId } });
+        expect(hidden.isError).toBe(true);
+      } finally {
+        await otherMcp.client.close();
+        await otherMcp.server.close();
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("rejects stale, nested, and unconfirmed activation without partial conversion", async () => {
+    const member = await createMember();
+    const root = insertTestTask(ctx.handle.db, { title: "Root", status: "captured" });
+    const child = insertTestTask(ctx.handle.db, { title: "Child", status: "captured", parentTaskId: root.id });
+    const unready = insertTestTask(ctx.handle.db, { title: "Unready", status: "captured", ownerMemberId: member.id, ownerInheritanceMode: "explicit" });
+    const terminal = insertTestTask(ctx.handle.db, { title: "Done", status: "done" });
+    const reference = insertTestTask(ctx.handle.db, { title: "Reference", status: "captured", taskKind: "reference" });
+    const activityBefore = ctx.handle.db.select().from(schema.activityEvents).all();
+    const notificationsBefore = ctx.handle.db.select().from(schema.notificationEvents).all();
+    const itemsBefore = ctx.handle.db.select().from(schema.workItems).all();
+    const { client, server } = await connectMcp(member.id);
+    try {
+      for (const args of [
+        { taskId: root.id, expectedRevision: root.revision + 1, status: "backlog", expectedDescendantRevisions: [{ taskId: child.id, revision: child.revision }] },
+        { taskId: root.id, expectedRevision: root.revision, status: "backlog", expectedDescendantRevisions: [] },
+        { taskId: child.id, expectedRevision: child.revision, status: "backlog", expectedDescendantRevisions: [] },
+        { taskId: root.id, expectedRevision: root.revision, status: "active", expectedDescendantRevisions: [{ taskId: child.id, revision: child.revision }] },
+        { taskId: unready.id, expectedRevision: unready.revision, status: "active", expectedDescendantRevisions: [], driverMemberId: member.id, progressDecision: "retain_existing" },
+        { taskId: unready.id, expectedRevision: unready.revision, status: "active", expectedDescendantRevisions: [], driverMemberId: member.id + 100, progressDecision: "retain_existing" },
+        { taskId: terminal.id, expectedRevision: terminal.revision, status: "backlog", expectedDescendantRevisions: [] },
+        { taskId: reference.id, expectedRevision: reference.revision, status: "backlog", expectedDescendantRevisions: [] },
+      ]) {
+        const response = await client.callTool({ name: "machbar_convert_task_to_project", arguments: args });
+        expect(response.isError).toBe(true);
+      }
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, root.id)).get()).toMatchObject({ role: "task", revision: root.revision });
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, child.id)).get()).toMatchObject({ role: "task", revision: child.revision });
+      for (const task of [unready, terminal, reference]) {
+        expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get()).toMatchObject({ role: "task", revision: task.revision });
+      }
+      expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual(itemsBefore);
+      expect(ctx.handle.db.select().from(schema.activityEvents).all()).toEqual(activityBefore);
+      expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(notificationsBefore);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("preserves waits, reminders, dependencies, references, and retry identity", async () => {
+    const member = await createMember();
+    const task = insertTestTask(ctx.handle.db, { title: "Committed", status: "actionable", scheduledDate: "2027-01-02" });
+    const prerequisite = insertTestTask(ctx.handle.db, { title: "Prerequisite" });
+    const dependent = insertTestTask(ctx.handle.db, { title: "Dependent" });
+    ctx.handle.db.insert(schema.taskExternalWaits).values({ taskId: task.id, waitingFor: "Reply" }).run();
+    const reminder = ctx.handle.db.insert(schema.taskReminders).values({ taskId: task.id, kind: "absolute", at: "2030-01-01T09:00:00.000Z" }).returning().get();
+    const outgoing = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: task.id, dependsOnTaskId: prerequisite.id }).returning().get();
+    const incoming = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: dependent.id, dependsOnTaskId: task.id }).returning().get();
+    const reference = ctx.handle.db.insert(schema.externalWorkItemRefs).values({ workItemId: task.id, source: "test", externalId: "ref", metadataJson: "{}", createdAt: "2026-01-01T00:00:00.000Z" }).returning().get();
+    const { client, server } = await connectMcp(member.id);
+    const args = { taskId: task.id, expectedRevision: task.revision, status: "backlog", expectedDescendantRevisions: [] };
+    try {
+      const converted = await client.callTool({ name: "machbar_convert_task_to_project", arguments: args });
+      const result = (converted.structuredContent as { result: { preservedTaskId: number } }).result;
+      expect(result.preservedTaskId).toEqual(expect.any(Number));
+      expect(ctx.handle.db.select().from(schema.taskExternalWaits).all()).toEqual([expect.objectContaining({ taskId: result.preservedTaskId, waitingFor: "Reply" })]);
+      expect(ctx.handle.db.select().from(schema.taskReminders).where(eq(schema.taskReminders.id, reminder.id)).get()).toMatchObject({ taskId: result.preservedTaskId });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, outgoing.id)).get()).toMatchObject({ taskId: result.preservedTaskId, dependsOnTaskId: prerequisite.id });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, incoming.id)).get()).toMatchObject({ taskId: dependent.id, dependsOnTaskId: result.preservedTaskId });
+      expect(ctx.handle.db.select().from(schema.externalWorkItemRefs).where(eq(schema.externalWorkItemRefs.id, reference.id)).get()).toMatchObject({ workItemId: task.id });
+      const before = ctx.handle.db.select().from(schema.workItems).all();
+      const retry = await client.callTool({ name: "machbar_convert_task_to_project", arguments: args });
+      expect(retry.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual(before);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("enforces tool grants and scope for direct conversion calls", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const work = insertTestTask(ctx.handle.db, { title: "Work", status: "actionable", scope: "work", ownerMemberId: member.id, ownerInheritanceMode: "explicit" });
+    const privateTask = insertTestTask(ctx.handle.db, { title: "Other private", status: "captured", privacyOwnerMemberId: other.id });
+    const readOnly = await connectMcp(member.id, "work", { canRead: true, canWrite: false });
+    const writeOnly = await connectMcp(member.id, "work", { canRead: false, canWrite: true });
+    const household = await connectMcp(member.id);
+    const args = { taskId: work.id, expectedRevision: work.revision, status: "backlog", expectedDescendantRevisions: [] };
+    try {
+      expect((await readOnly.client.listTools()).tools.map(({ name }) => name)).not.toContain("machbar_convert_task_to_project");
+      expect((await readOnly.client.callTool({ name: "machbar_convert_task_to_project", arguments: args })).isError).toBe(true);
+      expect((await household.client.callTool({ name: "machbar_convert_task_to_project", arguments: args })).isError).toBe(true);
+      expect((await household.client.callTool({ name: "machbar_convert_task_to_project", arguments: { ...args, taskId: privateTask.id, expectedRevision: privateTask.revision } })).isError).toBe(true);
+      expect((await writeOnly.client.listTools()).tools.map(({ name }) => name)).toContain("machbar_convert_task_to_project");
+      expect((await writeOnly.client.callTool({ name: "machbar_convert_task_to_project", arguments: args })).structuredContent).toEqual({ result: { ok: true } });
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, work.id)).get()).toMatchObject({ role: "story", ownerMemberId: member.id });
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, privateTask.id)).get()).toMatchObject({ role: "task" });
+    } finally {
+      for (const connection of [readOnly, writeOnly, household]) {
+        await connection.client.close();
+        await connection.server.close();
+      }
+    }
+  });
+
+  it("uses the reviewed outline and canonical dependency mapping, and retains recurrence history", async () => {
+    const member = await createMember();
+    const root = insertTestTask(ctx.handle.db, { title: "Outline", status: "actionable" });
+    const child = insertTestTask(ctx.handle.db, { title: "Step", taskKind: "action", parentTaskId: root.id });
+    const blocker = insertTestTask(ctx.handle.db, { title: "Blocker" });
+    const dependency = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: root.id, dependsOnTaskId: blocker.id }).returning().get();
+    const recurring = insertTestTask(ctx.handle.db, { title: "Routine", status: "actionable", repeatAfterDays: 7, dueDate: "2027-01-01" });
+    const occurrence = ctx.handle.db.insert(schema.taskRecurrenceOccurrences).values({
+      taskId: recurring.id, scheduledDate: "2026-01-01", deadlineDate: "2026-01-01",
+      completedOn: "2026-01-01", completedAt: "2026-01-01T09:00:00.000Z", result: "hit",
+    }).returning().get();
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const converted = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        taskId: root.id, expectedRevision: root.revision, status: "backlog",
+        expectedDescendantRevisions: [{ taskId: child.id, revision: child.revision }],
+        dependencyMappings: [{ dependencyId: dependency.id, targetTaskId: child.id, sourceEndpoint: "task" }],
+      } });
+      expect(converted.isError, JSON.stringify(converted)).not.toBe(true);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, dependency.id)).get()).toMatchObject({ taskId: child.id, dependsOnTaskId: blocker.id });
+      const routine = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        taskId: recurring.id, expectedRevision: recurring.revision, status: "backlog", expectedDescendantRevisions: [],
+      } });
+      const preservedId = (routine.structuredContent as { result: { preservedTaskId: number } }).result.preservedTaskId;
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, preservedId)).get()).toMatchObject({ repeatAfterDays: 7, dueDate: "2027-01-01" });
+      expect(ctx.handle.db.select().from(schema.taskRecurrenceOccurrences).where(eq(schema.taskRecurrenceOccurrences.id, occurrence.id)).get()).toMatchObject({ taskId: preservedId });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it.each(["household", "work"] as const)("only permits visible, in-scope dependency overrides for %s conversion", async (scope) => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const ownership = scope === "work" ? { scope, ownerMemberId: member.id, ownerInheritanceMode: "explicit" as const } : { scope };
+    const root = insertTestTask(ctx.handle.db, { title: "Shared source", status: "actionable", taskKind: "action", ...ownership });
+    const first = insertTestTask(ctx.handle.db, { title: "First", taskKind: "action", parentTaskId: root.id, ...ownership });
+    const second = insertTestTask(ctx.handle.db, { title: "Second", taskKind: "action", parentTaskId: root.id, ...ownership });
+    const visible = insertTestTask(ctx.handle.db, { title: "Visible dependent", taskKind: "action", ...ownership });
+    const hidden = insertTestTask(ctx.handle.db, {
+      title: "Private dependent", taskKind: "action", scope,
+      ownerMemberId: other.id, ownerInheritanceMode: "explicit", privacyOwnerMemberId: other.id,
+    });
+    const hiddenPrerequisite = insertTestTask(ctx.handle.db, {
+      title: "Private prerequisite", taskKind: "action", scope,
+      ownerMemberId: other.id, ownerInheritanceMode: "explicit", privacyOwnerMemberId: other.id,
+    });
+    const crossScope = insertTestTask(ctx.handle.db, {
+      title: "Other scope", taskKind: "action", scope: scope === "work" ? "household" : "work",
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+    });
+    const visibleEdge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: visible.id, dependsOnTaskId: root.id }).returning().get();
+    const hiddenEdge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: hidden.id, dependsOnTaskId: root.id }).returning().get();
+    const hiddenOutgoing = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: root.id, dependsOnTaskId: hiddenPrerequisite.id }).returning().get();
+    const crossScopeEdge = ctx.handle.db.insert(schema.taskDependencies).values({ taskId: crossScope.id, dependsOnTaskId: root.id }).returning().get();
+    const { client, server } = await connectMcp(member.id, scope);
+    const args = {
+      taskId: root.id, expectedRevision: root.revision, status: "backlog",
+      expectedDescendantRevisions: [{ taskId: first.id, revision: first.revision }, { taskId: second.id, revision: second.revision }],
+    };
+    try {
+      const before = {
+        items: ctx.handle.db.select().from(schema.workItems).all(),
+        edges: ctx.handle.db.select().from(schema.taskDependencies).all(),
+        activity: ctx.handle.db.select().from(schema.activityEvents).all(),
+        notifications: ctx.handle.db.select().from(schema.notificationEvents).all(),
+        contributions: ctx.handle.db.select().from(schema.contributionEvents).all(),
+      };
+      const denied: string[] = [];
+      for (const [dependencyId, sourceEndpoint] of [
+        [hiddenEdge.id, "dependsOnTask"], [hiddenOutgoing.id, "task"],
+        [crossScopeEdge.id, "dependsOnTask"], [visibleEdge.id, "task"], [999999, "dependsOnTask"],
+      ] as const) {
+        const response = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+          ...args, dependencyMappings: [{ dependencyId, targetTaskId: second.id, sourceEndpoint }],
+        } });
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response)).not.toContain("Private dependent");
+        denied.push(JSON.stringify(response.content));
+      }
+      expect(denied.every((content) => content === denied[0])).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual(before.items);
+      expect(ctx.handle.db.select().from(schema.taskDependencies).all()).toEqual(before.edges);
+      expect(ctx.handle.db.select().from(schema.activityEvents).all()).toEqual(before.activity);
+      expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(before.notifications);
+      expect(ctx.handle.db.select().from(schema.contributionEvents).all()).toEqual(before.contributions);
+
+      const converted = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        ...args, dependencyMappings: [{ dependencyId: visibleEdge.id, targetTaskId: first.id, sourceEndpoint: "dependsOnTask" }],
+      } });
+      expect(converted.isError, JSON.stringify(converted)).not.toBe(true);
+      const preservedId = (converted.structuredContent as { result: { preservedTaskId: number } }).result.preservedTaskId;
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, visibleEdge.id)).get()).toMatchObject({ dependsOnTaskId: first.id });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, hiddenEdge.id)).get()).toMatchObject({ taskId: hidden.id, dependsOnTaskId: preservedId });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, hiddenOutgoing.id)).get()).toMatchObject({ taskId: preservedId, dependsOnTaskId: hiddenPrerequisite.id });
+      expect(ctx.handle.db.select().from(schema.taskDependencies).where(eq(schema.taskDependencies.id, crossScopeEdge.id)).get()).toMatchObject({ dependsOnTaskId: preservedId });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("matches the existing conversion route for a planned actionable task", async () => {
+    const member = await createMember();
+    const makeTask = () => insertTestTask(ctx.handle.db, {
+      title: "Same commitment", taskKind: "action", status: "actionable",
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      scheduledDate: "2027-01-02", dueDate: "2027-01-03",
+    });
+    const mcpTask = makeTask();
+    const routeTask = makeTask();
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const mcp = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        taskId: mcpTask.id, expectedRevision: mcpTask.revision, status: "backlog", expectedDescendantRevisions: [],
+      } });
+      expect(mcp.isError, JSON.stringify(mcp)).not.toBe(true);
+      const route = await ctx.app.inject({ method: "POST", url: `/api/tasks/${routeTask.id}/convert-to-story`, payload: { status: "backlog", expectedRevision: routeTask.revision } });
+      expect(route.statusCode, route.body).toBe(201);
+      const projectFields = (id: number) => ctx.handle.db.select({
+        role: schema.workItems.role, status: schema.workItems.status,
+        ownerMemberId: schema.workItems.ownerMemberId, dueDate: schema.workItems.dueDate,
+        scheduledDate: schema.workItems.scheduledDate, revision: schema.workItems.revision,
+      }).from(schema.workItems).where(eq(schema.workItems.id, id)).get();
+      const childFields = (id: number) => ctx.handle.db.select({
+        role: schema.workItems.role, status: schema.workItems.status,
+        ownerMemberId: schema.workItems.ownerMemberId, ownerInheritanceMode: schema.workItems.ownerInheritanceMode,
+        dueDate: schema.workItems.dueDate, scheduledDate: schema.workItems.scheduledDate,
+      }).from(schema.workItems).where(eq(schema.workItems.parentId, id)).all();
+      expect(projectFields(mcpTask.id)).toEqual(projectFields(routeTask.id));
+      expect(childFields(mcpTask.id)).toEqual(childFields(routeTask.id));
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("refuses conversion when the outline includes an inaccessible descendant", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const root = insertTestTask(ctx.handle.db, { title: "Shared root", status: "captured" });
+    const hidden = insertTestTask(ctx.handle.db, { title: "Hidden", parentTaskId: root.id, privacyOwnerMemberId: other.id });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const response = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        taskId: root.id, expectedRevision: root.revision, status: "backlog", expectedDescendantRevisions: [],
+      } });
+      expect(response.isError).toBe(true);
+      expect(JSON.stringify(response)).not.toContain("Hidden");
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, root.id)).get()).toMatchObject({ role: "task", revision: root.revision });
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, hidden.id)).get()).toMatchObject({ role: "task", parentId: root.id });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("does not mistake a task with an invisible parent for a standalone task", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const parent = insertTestTask(ctx.handle.db, { title: "Other work", scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+    const child = insertTestTask(ctx.handle.db, { title: "My step", scope: "work", parentTaskId: parent.id, ownerMemberId: member.id, ownerInheritanceMode: "explicit" });
+    const { client, server } = await connectMcp(member.id, "work");
+    try {
+      const response = await client.callTool({ name: "machbar_convert_task_to_project", arguments: {
+        taskId: child.id, expectedRevision: child.revision, status: "backlog", expectedDescendantRevisions: [],
+      } });
+      expect(response.isError).toBe(true);
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, child.id)).get()).toMatchObject({ role: "task", parentId: parent.id, revision: child.revision });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("keeps every supported tool available to legacy agents", async () => {
+    const member = await createMember();
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const tools = await client.listTools();
+      expect(tools.tools).toHaveLength(45);
+      expect(tools.tools.map(({ name }) => name)).toContain("machbar_convert_task_to_project");
+      expect(tools.tools.map(({ name }) => name)).toContain(
+        "machbar_project_lifecycle_command",
+      );
+      expect(tools.tools.map(({ name }) => name)).toContain(
+        "machbar_assess_intervention",
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 
   it("creates a scoped token, stores only its hash, and revokes it", async () => {
     const member = await createMember();
@@ -267,12 +1120,108 @@ describe("MCP integration", () => {
     expect(initialized.statusCode).toBe(200);
     expect(initialized.json().result.serverInfo.name).toBe("machbar");
 
+    const project = insertTestProject(ctx.handle.db, { title: "Work project", scope: "work", ownerMemberId: member.id });
+    const write = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: { authorization: "Bearer " + body.token, accept: "application/json, text/event-stream" },
+      payload: {
+        jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "machbar_manage_project_criterion", arguments: { projectId: project.id, expectedRevision: project.revision, operation: "add", text: "Outcome" } },
+      },
+    });
+    expect(write.json().result.isError).not.toBe(true);
+    expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toHaveLength(1);
+
     const revoked = await ctx.app.inject({
       method: "DELETE",
       url: `/api/integrations/mcp/agents/${body.agent.id}`,
       headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
     });
     expect(revoked.statusCode).toBe(204);
+    expect(
+      (
+        await ctx.app.inject({
+          method: "POST",
+          url: "/api/mcp",
+          headers: {
+            authorization: "Bearer " + body.token,
+            accept: "application/json, text/event-stream",
+          },
+          payload: {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/list",
+            params: {},
+          },
+        })
+      ).statusCode,
+    ).toBe(401);
+  });
+
+  it("never advertises client reset, even when Pocket ID MCP OAuth is enabled", async () => {
+    const listEligibleMapping = async (
+      mcpOAuth: {
+        resourceUrl: string;
+        requiredScope: "machbar:mcp:household";
+      } | null,
+    ) => {
+      await closeTestContext(ctx);
+      ctx = createTestContext({
+        oidc: {
+          issuerUrl: "https://id.example",
+          clientId: "machbar",
+          clientSecret: "test-secret",
+          publicUrl: "https://machbar.example",
+          sessionTtlDays: 30,
+        },
+        mcpOAuth,
+      });
+      const member = ctx.handle.db.insert(schema.members)
+        .values({ name: "OAuth eligibility member", color: "" })
+        .returning()
+        .get();
+      ctx.handle.db.insert(schema.mcpClientReservations).values({
+        issuerUrl: "https://id.example",
+        clientId: "oauth-eligibility-client",
+        ownerMemberId: member.id,
+        lastObservedAt: Math.floor(Date.now() / 1000) - 1,
+      }).run();
+      ctx.handle.db.insert(schema.mcpAgents).values({
+        name: "Revoked Pocket ID",
+        memberId: member.id,
+        scope: "work",
+        credentialType: "pocket_id",
+        issuerUrl: "https://id.example",
+        clientId: "oauth-eligibility-client",
+        revokedAt: "2026-09-16T08:00:00.000Z",
+      }).run();
+
+      const listed = await ctx.app.inject({
+        method: "GET",
+        url: "/api/integrations/mcp/agents",
+        headers: {
+          cookie: `${SESSION_COOKIE}=${createSession(ctx.handle.db, member.id, 30).token}`,
+          origin: "https://machbar.example",
+        },
+      });
+      expect(listed.statusCode).toBe(200);
+      return listed.json();
+    };
+
+    const oauthEnabled = await listEligibleMapping({
+      resourceUrl: "https://machbar.example/api/mcp",
+      requiredScope: "machbar:mcp:household",
+    });
+    expect(oauthEnabled).toEqual([
+      expect.objectContaining({ canReregister: false }),
+    ]);
+
+    const oauthDisabled = await listEligibleMapping(null);
+    expect(oauthDisabled).toEqual([
+      expect.objectContaining({ canReregister: false }),
+    ]);
+    const body = { token: "unissued" };
     expect(
       (
         await ctx.app.inject({
@@ -291,6 +1240,228 @@ describe("MCP integration", () => {
         })
       ).statusCode,
     ).toBe(401);
+  });
+
+  it("authenticates before parsing MCP bodies and bounds authenticated requests", async () => {
+    const missingCredentialMalformed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: { "content-type": "application/json" },
+      payload: "{",
+    });
+    expect(missingCredentialMalformed.statusCode).toBe(401);
+    expect(missingCredentialMalformed.json().error.code).toBe(
+      "integration_authentication_required",
+    );
+
+    const invalidCredential = "not-a-valid-mcp-token";
+    const invalidCredentialMalformed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization: "Bearer " + invalidCredential,
+        "content-type": "application/json",
+      },
+      payload: "{",
+    });
+    expect(invalidCredentialMalformed.statusCode).toBe(401);
+    expect(JSON.stringify(invalidCredentialMalformed.json())).not.toContain(
+      invalidCredential,
+    );
+
+    const missingCredentialOversized = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: { "content-type": "application/json" },
+      payload: JSON.stringify({ body: "x".repeat(1024 * 1024) }),
+    });
+    expect(missingCredentialOversized.statusCode).toBe(401);
+
+    const member = await createMember();
+    const created = await ctx.app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp/agents",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+      payload: { name: "Boundary test", scope: "household" },
+    });
+    const token = created.json().token as string;
+    const authorization = "Bearer " + token;
+    const authenticatedOversized = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization,
+        accept: "application/json, text/event-stream",
+      },
+      payload: { body: "x".repeat(1024 * 1024) },
+    });
+    expect(authenticatedOversized.statusCode).toBe(413);
+    expect(JSON.stringify(authenticatedOversized.json())).not.toContain(token);
+
+    const initialized = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization,
+        accept: "application/json, text/event-stream",
+      },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "boundary-test", version: "1.0.0" },
+        },
+      },
+    });
+    expect(initialized.statusCode).toBe(200);
+    expect(initialized.json().result.serverInfo.name).toBe("machbar");
+
+    const discovery = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      headers: {
+        authorization,
+        accept: "application/json, text/event-stream",
+      },
+      payload: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    });
+    expect(discovery.statusCode).toBe(200);
+    expect(discovery.json().result.tools.length).toBeGreaterThan(0);
+  });
+
+  it("applies the MCP boundary and sanitization to encoded route paths", async () => {
+    for (const url of ["/api/%6dcp?source=test", "/%61pi/mcp"]) {
+      const unauthenticated = await ctx.app.inject({
+        method: "POST",
+        url,
+        headers: { "content-type": "application/json" },
+        payload: "{",
+      });
+      expect(unauthenticated.statusCode).toBe(401);
+      expect(unauthenticated.json().error.code).toBe("integration_authentication_required");
+    }
+
+    const member = await createMember();
+    const agent = await ctx.app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp/agents",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+      payload: { name: "Encoded route", scope: "household" },
+    });
+    const malformed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/%6dcp",
+      headers: {
+        authorization: "Bearer " + agent.json().token,
+        "content-type": "application/json",
+      },
+      payload: "{",
+    });
+    expect(malformed.statusCode).toBe(400);
+    expect(malformed.json().error).toEqual({
+      code: "malformed_request",
+      message: "The request could not be processed.",
+    });
+  });
+
+  it("preserves the OAuth challenge for malformed unauthenticated MCP requests", async () => {
+    const oauthContext = createTestContext({
+      oidc: {
+        issuerUrl: "https://pocket.example",
+        clientId: "machbar",
+        clientSecret: "client-secret",
+        publicUrl: "https://machbar.example",
+        sessionTtlDays: 30,
+      },
+      mcpOAuth: {
+        resourceUrl: "https://machbar.example/api/mcp",
+        requiredScope: "machbar:mcp:household",
+      },
+    });
+    try {
+      const response = await oauthContext.app.inject({
+        method: "POST",
+        url: "/api/%6dcp",
+        headers: { "content-type": "application/json" },
+        payload: "{",
+      });
+      expect(response.statusCode).toBe(401);
+      expect(response.headers["www-authenticate"]).toContain(
+        'resource_metadata="https://machbar.example/.well-known/oauth-protected-resource/api/mcp"',
+      );
+      expect(response.headers["www-authenticate"]).not.toContain("error=");
+      expect(response.json().error.code).toBe(
+        "integration_authentication_required",
+      );
+    } finally {
+      await closeTestContext(oauthContext);
+    }
+  });
+
+  it("applies per-source and per-source-agent rate limits at the MCP route", async () => {
+    const member = await createMember();
+    const createAgent = async (name: string) => {
+      const response = await ctx.app.inject({
+        method: "POST",
+        url: "/api/integrations/mcp/agents",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+        payload: { name, scope: "household" },
+      });
+      return response.json().token as string;
+    };
+    const firstAuthorization = "Bearer " + await createAgent("Rate test one");
+    const secondAuthorization = "Bearer " + await createAgent("Rate test two");
+    const initialize = (authorization: string, id: number) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/api/mcp",
+        headers: {
+          authorization,
+          accept: "application/json, text/event-stream",
+        },
+        payload: {
+          jsonrpc: "2.0",
+          id,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "rate-test", version: "1.0.0" },
+          },
+        },
+      });
+
+    for (let id = 1; id <= 60; id += 1) {
+      expect((await initialize(firstAuthorization, id)).statusCode).toBe(200);
+    }
+    const overAgentLimit = await initialize(firstAuthorization, 61);
+    expect(overAgentLimit.statusCode).toBe(429);
+    expect(overAgentLimit.json().error.code).toBe("mcp_rate_limit_exceeded");
+    expect(overAgentLimit.headers["retry-after"]).toBeDefined();
+
+    expect((await initialize(secondAuthorization, 62)).statusCode).toBe(200);
+
+    for (let id = 1; id <= 58; id += 1) {
+      expect(
+        (
+          await ctx.app.inject({
+            method: "POST",
+            url: id % 2 === 0 ? "/api/%6dcp" : "/api/mcp",
+            payload: { invalid: true },
+          })
+        ).statusCode,
+      ).toBe(401);
+    }
+    const overSourceLimit = await ctx.app.inject({
+      method: "POST",
+      url: "/api/mcp",
+      payload: { invalid: true },
+    });
+    expect(overSourceLimit.statusCode).toBe(429);
+    expect(overSourceLimit.json().error.code).toBe("mcp_rate_limit_exceeded");
   });
 
   it("enforces the agent scope for reads, creates, and mutations", async () => {
@@ -1390,6 +2561,48 @@ describe("MCP integration", () => {
     await server.close();
   });
 
+  it("exposes a revisit-only project's compact date alias separately from child work dates", async () => {
+    const member = await createMember();
+    const project = insertTestProject(ctx.handle.db, {
+      title: "School planning",
+      scope: "household",
+      revisitAt: "2026-10-10T23:30:00.000Z",
+    });
+    const child = insertTestTask(ctx.handle.db, {
+      title: "Prepare school form",
+      projectId: project.id,
+      scheduledDate: "2026-10-14",
+    });
+    const { client, server } = await connectMcp(member.id);
+    const before = ctx.handle.sqlite.serialize();
+    try {
+      const projects = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "School planning" },
+      });
+      expect(projects.structuredContent).toMatchObject({
+        result: { items: [expect.objectContaining({
+          id: project.id,
+          revisitAt: "2026-10-10T23:30:00.000Z",
+          scheduledDate: "2026-10-10",
+        })] },
+      });
+      expect(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin" }).format(new Date("2026-10-10T23:30:00.000Z")))
+        .toBe("2026-10-11");
+      const tasks = await client.callTool({
+        name: "machbar_search",
+        arguments: { projectId: project.id },
+      });
+      expect(tasks.structuredContent).toMatchObject({
+        result: { items: [expect.objectContaining({ id: child.id, scheduledDate: "2026-10-14" })] },
+      });
+      expect(ctx.handle.sqlite.serialize()).toEqual(before);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("keeps a future plan out of MCP Today despite a reached revisit", async () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, {
@@ -2042,5 +3255,401 @@ describe("MCP integration", () => {
 
     await client.close();
     await server.close();
+  });
+
+  it("searches large project inventories without projecting hierarchy revisions", async () => {
+    const member = await createMember();
+    const flat = Array.from({ length: 90 }, (_, index) =>
+      insertTestProject(ctx.handle.db, { title: `Flat ${index}` }),
+    );
+    let parentId = insertTestProject(ctx.handle.db, { title: "Nested root" }).id;
+    for (let index = 0; index < 12; index++) {
+      parentId = insertTestProject(ctx.handle.db, { title: `Nested ${index}`, parentId }).id;
+    }
+    const parentTask = insertTestTask(ctx.handle.db, { title: "Parent task", projectId: parentId });
+    const first = insertTestProject(ctx.handle.db, {
+      title: "Sparse needle",
+      parentId: parentTask.id,
+      ownerMemberId: member.id,
+      dueDate: "2027-02-01",
+      scheduledDate: "2027-01-03",
+      revisitAt: "2027-01-04T10:00:00.000Z",
+    });
+    const second = insertTestProject(ctx.handle.db, {
+      title: "Notes match",
+      notes: "SPARSE NEEDLE in private notes",
+      parentId: first.id,
+      revisitAt: "2027-01-05T10:00:00.000Z",
+    });
+    const { client, server } = await connectMcp(member.id);
+    const hierarchy = vi.spyOn(Graph.prototype, "hierarchyRevisionsFor");
+    try {
+      const call = (arguments_: Record<string, unknown>) => client.callTool({
+        name: "machbar_search_projects",
+        arguments: arguments_,
+      });
+      const flatExpected = {
+        items: [{
+          id: flat[0]!.id, revision: flat[0]!.revision, title: flat[0]!.title, status: "backlog",
+          ownerMemberId: null, dueDate: null, revisitAt: null, scheduledDate: null, parent: null,
+        }],
+        returned: 1, truncated: true, nextCursor: flat[0]!.id,
+      };
+      const flatPage = await call({ limit: 1 });
+      expect(flatPage.structuredContent).toEqual({ result: flatExpected });
+      expect(flatPage.content).toEqual([{ type: "text", text: JSON.stringify(flatExpected, null, 2) }]);
+      const firstExpected = {
+        items: [{
+          id: first.id, revision: first.revision, title: first.title, status: "backlog",
+          ownerMemberId: member.id, dueDate: "2027-02-01",
+          revisitAt: "2027-01-04T10:00:00.000Z", scheduledDate: "2027-01-03",
+          parent: { id: parentTask.id, title: parentTask.title, role: "task" },
+        }],
+        returned: 1, truncated: true, nextCursor: first.id,
+      };
+      const firstPage = await call({ query: "sparse needle", limit: 1 });
+      expect(firstPage.structuredContent).toEqual({ result: firstExpected });
+      expect(firstPage.content).toEqual([{ type: "text", text: JSON.stringify(firstExpected, null, 2) }]);
+      const secondExpected = {
+        items: [{
+          id: second.id, revision: second.revision, title: second.title, status: "backlog",
+          ownerMemberId: null, dueDate: null,
+          revisitAt: "2027-01-05T10:00:00.000Z", scheduledDate: "2027-01-05",
+          parent: { id: first.id, title: first.title, role: "story" },
+        }],
+        returned: 1, truncated: false, nextCursor: null,
+      };
+      const secondPage = await call({ query: "sparse needle", limit: 1, cursor: first.id });
+      expect(secondPage.structuredContent).toEqual({ result: secondExpected });
+      expect(secondPage.content).toEqual([{ type: "text", text: JSON.stringify(secondExpected, null, 2) }]);
+      const emptyExpected = { items: [], returned: 0, truncated: false, nextCursor: null };
+      const empty = await call({ query: "no matching projects", limit: 1 });
+      expect(empty.structuredContent).toEqual({ result: emptyExpected });
+      expect(empty.content).toEqual([{ type: "text", text: JSON.stringify(emptyExpected, null, 2) }]);
+      expect(hierarchy).not.toHaveBeenCalled();
+    } finally {
+      hierarchy.mockRestore();
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("finds a completed school project despite a truncated default search", async () => {
+    const member = await createMember();
+    insertTestProject(ctx.handle.db, { title: "School form open one" });
+    insertTestProject(ctx.handle.db, { title: "School form open two" });
+    const completed = insertTestProject(ctx.handle.db, {
+      title: "School form already submitted",
+      status: "completed",
+    });
+    const archived = insertTestProject(ctx.handle.db, {
+      title: "School form old year",
+      status: "archived",
+    });
+    const { client, server } = await connectMcp(member.id);
+    const before = ctx.handle.sqlite.serialize();
+    try {
+      const partial = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "School form", limit: 1 },
+      });
+      expect(partial.structuredContent).toMatchObject({
+        result: { returned: 1, truncated: true, nextCursor: expect.any(Number) },
+      });
+      expect(JSON.stringify(partial.structuredContent)).not.toContain(completed.title);
+      for (const [status, id] of [["completed", completed.id], ["archived", archived.id]] as const) {
+        const found = await client.callTool({
+          name: "machbar_search_projects",
+          arguments: { query: "School form", status },
+        });
+        expect(found.structuredContent).toMatchObject({
+          result: { items: [expect.objectContaining({ id, status })], truncated: false },
+        });
+      }
+      expect(ctx.handle.sqlite.serialize()).toEqual(before);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("searches visible projects with stable pagination and explicit terminal filters", async () => {
+    const member = await createMember();
+    const otherMember = await createMember("Other");
+    const expectedProjects = Array.from({ length: 52 }, (_, index) =>
+      insertTestProject(ctx.handle.db, {
+        title: `Discovery needle ${index}`,
+        status: index % 2 === 0 ? "active" : "backlog",
+        scope: "household",
+      }),
+    );
+    const parentOne = insertTestProject(ctx.handle.db, {
+      title: "First parent",
+      scope: "household",
+    });
+    const parentTwo = insertTestProject(ctx.handle.db, {
+      title: "Second parent",
+      scope: "household",
+    });
+    const duplicateOne = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle duplicate",
+      scope: "household",
+      parentId: parentOne.id,
+    });
+    const duplicateTwo = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle duplicate",
+      scope: "household",
+      parentId: parentTwo.id,
+    });
+    const notesMatch = insertTestProject(ctx.handle.db, {
+      title: "Notes-only project",
+      notes: "Discovery needle in relevant notes",
+      scope: "household",
+    });
+    const workParent = insertTestProject(ctx.handle.db, {
+      title: "Work-only parent title",
+      scope: "work",
+      ownerMemberId: member.id,
+    });
+    const householdChild = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle household child",
+      scope: "household",
+      parentId: workParent.id,
+    });
+    const completed = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle completed",
+      status: "completed",
+      scope: "household",
+    });
+    const archived = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle archived",
+      status: "archived",
+      scope: "household",
+    });
+    const privateProject = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle private",
+      scope: "household",
+      privacyOwnerMemberId: otherMember.id,
+    });
+    const otherMemberWork = insertTestProject(ctx.handle.db, {
+      title: "Discovery needle other member work",
+      scope: "work",
+      ownerMemberId: otherMember.id,
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const firstPage = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", limit: 50 },
+      });
+      const firstResult = (firstPage.structuredContent as {
+        result: {
+          items: Array<{ id: number; revision: number; title: string; notes?: string }>;
+          returned: number;
+          truncated: boolean;
+          nextCursor: number | null;
+        };
+      }).result;
+      expect(firstResult).toMatchObject({
+        returned: 50,
+        truncated: true,
+        nextCursor: expect.any(Number),
+      });
+      expect(firstResult.items).not.toContainEqual(
+        expect.objectContaining({ id: privateProject.id }),
+      );
+      expect(firstResult.items).not.toContainEqual(
+        expect.objectContaining({ id: otherMemberWork.id }),
+      );
+      expect(firstResult.items[0]).toMatchObject({
+        id: expectedProjects[0]!.id,
+        revision: 1,
+      });
+      expect(firstResult.items[0]).not.toHaveProperty("notes");
+
+      const secondPage = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: {
+          query: "Discovery needle",
+          limit: 50,
+          cursor: firstResult.nextCursor,
+        },
+      });
+      const secondResult = (secondPage.structuredContent as {
+        result: {
+          items: Array<{
+            id: number;
+            title: string;
+            parent: { id: number; title: string; role: string } | null;
+          }>;
+          returned: number;
+          truncated: boolean;
+          nextCursor: number | null;
+        };
+      }).result;
+      expect(secondResult).toMatchObject({
+        returned: 6,
+        truncated: false,
+        nextCursor: null,
+      });
+      const traversedIds = [
+        ...firstResult.items.map(({ id }) => id),
+        ...secondResult.items.map(({ id }) => id),
+      ];
+      expect(traversedIds).toEqual(
+        [
+          ...expectedProjects.map(({ id }) => id),
+          duplicateOne.id,
+          duplicateTwo.id,
+          notesMatch.id,
+          householdChild.id,
+        ].sort((a, b) => a - b),
+      );
+      expect(secondResult.items.filter(
+        ({ title }) => title === "Discovery needle duplicate",
+      )).toHaveLength(2);
+      expect(secondResult.items.find(({ id }) => id === duplicateOne.id)?.parent)
+        .toEqual({ id: parentOne.id, title: parentOne.title, role: "story" });
+      expect(secondResult.items.find(({ id }) => id === duplicateTwo.id)?.parent)
+        .toEqual({ id: parentTwo.id, title: parentTwo.title, role: "story" });
+      expect(secondResult.items.find(({ id }) => id === householdChild.id)?.parent)
+        .toBeNull();
+      expect(secondResult.items).toContainEqual(
+        expect.objectContaining({ id: notesMatch.id }),
+      );
+
+      const defaultStatuses = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", limit: 50 },
+      });
+      const defaultItems = (
+        defaultStatuses.structuredContent as {
+          result: { items: Array<{ id: number }> };
+        }
+      ).result.items;
+      expect(defaultItems).not.toContainEqual(
+        expect.objectContaining({ id: completed.id }),
+      );
+      expect(defaultItems).not.toContainEqual(
+        expect.objectContaining({ id: archived.id }),
+      );
+      const empty = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "no visible matching project" },
+      });
+      expect((empty.structuredContent as {
+        result: {
+          items: unknown[];
+          returned: number;
+          truncated: boolean;
+          nextCursor: number | null;
+        };
+      }).result).toEqual({
+        items: [],
+        returned: 0,
+        truncated: false,
+        nextCursor: null,
+      });
+      for (const [status, id] of [
+        ["completed", completed.id],
+        ["archived", archived.id],
+      ] as const) {
+        const terminal = await client.callTool({
+          name: "machbar_search_projects",
+          arguments: { query: "Discovery needle", status },
+        });
+        expect(
+          (terminal.structuredContent as {
+            result: { items: Array<{ id: number }> };
+          }).result.items,
+        ).toEqual([expect.objectContaining({ id })]);
+      }
+      const active = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", status: "active", limit: 50 },
+      });
+      expect(
+        (active.structuredContent as {
+          result: { items: Array<{ id: number }> };
+        }).result.items.every(({ id }) =>
+          expectedProjects.some((project) => project.id === id && project.status === "active"),
+        ),
+      ).toBe(true);
+      const backlog = await client.callTool({
+        name: "machbar_search_projects",
+        arguments: { query: "Discovery needle", status: "backlog", limit: 50 },
+      });
+      expect(
+        (backlog.structuredContent as {
+          result: { items: Array<{ id: number }> };
+        }).result.items.map(({ id }) => id),
+      ).toEqual(
+        [
+          ...expectedProjects
+            .filter((project) => project.status === "backlog")
+            .map(({ id }) => id),
+          duplicateOne.id,
+          duplicateTwo.id,
+          notesMatch.id,
+          householdChild.id,
+        ].sort((a, b) => a - b),
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("exposes configured household AI context only to household readers", async () => {
+    const member = await createMember();
+    const household = await connectMcp(member.id, "household");
+    try {
+      const initial = await household.client.callTool({
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      });
+      expect(initial.structuredContent).toEqual({
+        result: {
+          householdDescription: null,
+          longTermDirection: null,
+          suggestionGuidance: null,
+        },
+      });
+
+      ctx.handle.db.insert(schema.householdAiContext).values({
+        id: 1,
+        householdDescription: "Household context",
+        longTermDirection: "Long-term direction",
+        suggestionGuidance: "Suggestion preferences",
+      }).run();
+      const configured = await household.client.callTool({
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      });
+      expect(configured.structuredContent).toEqual({
+        result: {
+          householdDescription: "Household context",
+          longTermDirection: "Long-term direction",
+          suggestionGuidance: "Suggestion preferences",
+        },
+      });
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+
+    const work = await connectMcp(member.id, "work");
+    try {
+      expect(
+        (await work.client.listTools()).tools.map(({ name }) => name),
+      ).not.toContain("machbar_get_household_ai_context");
+      expect((await work.client.callTool({
+        name: "machbar_get_household_ai_context",
+        arguments: {},
+      })).isError).toBe(true);
+    } finally {
+      await work.client.close();
+      await work.server.close();
+    }
   });
 });

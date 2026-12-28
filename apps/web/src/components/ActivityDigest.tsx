@@ -37,6 +37,8 @@ function entryText(
       : { dateStyle: "long", timeStyle: "short" }).format(parsed);
   };
   switch (entry.kind) {
+    case "responsibility_handoff_accepted":
+      return strings.activityDigestHandoffAccepted(actor);
     case "task_assigned":
       return strings.activityDigestTaskAssigned(actor, title);
     case "task_unassigned":

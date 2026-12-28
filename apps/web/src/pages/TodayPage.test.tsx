@@ -5,19 +5,31 @@ import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../test/testUtils";
 import { TodayPage } from "./TodayPage";
 import { IdentitySelector } from "../components/IdentitySelector";
-import { api } from "../lib/api";
+import { api, browserCalendarDate, type ResponsibilityHandoff } from "../lib/api";
 import { makeMember, makeProject, makeTag, makeTask } from "../test/fixtures";
 import {
   calendarDateForInstant,
   newDateOnlyRevisitAt,
   type Agenda,
 } from "@machbar/shared";
+import { addIsoCalendarDays } from "../lib/naturalDate";
 import { TIMED_ELIGIBILITY_REFRESH_MS, useRefresh } from "../lib/refresh";
 
 vi.mock("../lib/api", () => ({
+  browserCalendarDate: vi.fn(() => {
+    const now = new Date();
+    return [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0"),
+    ].join("-");
+  }),
   api: {
     getMembers: vi.fn(),
+    getAuthStatus: vi.fn(),
     getAgenda: vi.fn(),
+    getResponsibilityHandoffs: vi.fn(),
+    resolveResponsibilityHandoff: vi.fn(),
     getActivityDigest: vi.fn(),
     getContributionSummary: vi.fn(),
     getHomeAssistantStatus: vi.fn(),
@@ -53,6 +65,8 @@ describe("TodayPage", () => {
     window.sessionStorage.clear();
     vi.clearAllMocks();
     mockedApi.getMembers.mockResolvedValue([makeMember({ id: 1 })]);
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: false, authenticated: false, member: null });
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([]);
     mockedApi.getContributionSummary.mockResolvedValue({
       windowStartedAt: "2026-08-21T10:00:00.000Z",
       windowEndedAt: "2026-08-28T10:00:00.000Z",
@@ -346,7 +360,7 @@ describe("TodayPage", () => {
     await userEvent.click(toggle);
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "all"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "all", expect.any(String)),
     );
     expect(await screen.findByText("Jonas' Aufgabe")).toBeInTheDocument();
     expect(toggle).toHaveAttribute("aria-pressed", "true");
@@ -355,18 +369,19 @@ describe("TodayPage", () => {
 
     await userEvent.click(toggle);
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "work"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "work", expect.any(String)),
     );
     expect(toggle).toHaveAccessibleName("Nur eigene Aufgaben anzeigen");
 
     await userEvent.click(toggle);
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(1, "mine", expect.any(String)),
     );
   });
 
   it("keeps a completed checkbox in place briefly, then regroups it from server data", async () => {
-    const task = makeTask({ id: 9001, title: "Bleibt kurz in Today", status: "actionable" });
+    vi.mocked(browserCalendarDate).mockReturnValueOnce("2026-08-25");
+    const task = makeTask({ id: 9001, title: "Bleibt kurz in Today", status: "actionable", priority: 1, dueDate: "2026-08-24" });
     const done = makeTask({ ...task, status: "done", revision: 2 });
     let completed = false;
     mockedApi.getAgenda.mockImplementation(async () => ({
@@ -375,9 +390,13 @@ describe("TodayPage", () => {
     mockedApi.completeTask.mockImplementation(async () => { completed = true; return done; });
     renderWithProviders(<TodayPage />);
     const row = (await screen.findByText(task.title)).closest("li")!;
+    expect(row).toHaveClass("task-row-attention-important-urgent");
     const sourceSection = row.closest(".section")!;
     fireEvent.click(within(row).getByRole("button", { name: "Erledigt" }));
     await waitFor(() => expect(row.querySelector(".task-row-title")).toHaveClass("done"));
+    expect(row).toHaveClass("task-row-surface-done");
+    expect(row.className).not.toContain("task-row-attention-");
+    expect(within(row).getByRole("button", { name: task.title })).toBeVisible();
     expect(screen.queryByText("Heute erledigt (1)")).not.toBeInTheDocument();
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 3_100)); });
     await screen.findByText("Heute erledigt (1)");
@@ -509,19 +528,444 @@ describe("TodayPage", () => {
       }),
     );
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all", expect.any(String)),
     );
     first.unmount();
 
     renderWithProviders(<TodayPage />);
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all"),
+      expect(mockedApi.getAgenda).toHaveBeenLastCalledWith(null, "all", expect.any(String)),
     );
     expect(
       screen.getByRole("button", {
         name: "Nur eigene Arbeitsaufgaben anzeigen",
       }),
     ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps only the latest decline actionable and surfaces a committed stale acceptance", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const handoff = (
+      id: number,
+      workItemId: number,
+      requestedAt: string,
+      status: ResponsibilityHandoff["status"],
+      direction: ResponsibilityHandoff["direction"],
+      requesterMemberId = requester.id,
+      recipientMemberId = recipient.id,
+      title = "Shared task",
+    ): ResponsibilityHandoff => ({
+      id, entityType: "task", workItemId, requesterMemberId, recipientMemberId,
+      requestedAt, resolvedAt: status === "pending" ? null : requestedAt,
+      attentionAcknowledgedAt: null,
+      status, direction, needsAttention: id === 3, item: {
+        title, status: "actionable", dueDate: null, scheduledDate: null,
+        revisitAt: null, currentOwnerMemberId: requester.id, inheritedTaskCount: 0,
+      },
+    });
+
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([
+      handoff(1, 77, "2026-01-01T10:00:00.000Z", "declined", "outgoing"),
+      handoff(2, 77, "2026-01-02T10:00:00.000Z", "accepted", "outgoing"),
+      handoff(3, 78, "2026-01-03T10:00:00.000Z", "declined", "outgoing", requester.id, recipient.id, "Latest decline"),
+      handoff(4, 99, "2026-01-04T10:00:00.000Z", "pending", "incoming", recipient.id, requester.id, "Changed task"),
+      handoff(5, 100, "2026-01-05T10:00:00.000Z", "declined", "incoming", recipient.id, requester.id, "Incoming decline"),
+    ]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue(
+      handoff(4, 99, "2026-01-04T10:00:00.000Z", "stale", "incoming", recipient.id, requester.id, "Changed task"),
+    );
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText(/Jonas hat abgelehnt/)).toBeVisible();
+    await userEvent.click(screen.getByText("Letzte Übergaben"));
+    expect(screen.getByText("Incoming decline")).toBeVisible();
+    expect(screen.getAllByText("Status: abgelehnt")).toHaveLength(2);
+    expect(screen.getByText("Status: übernommen")).toBeVisible();
+    expect(screen.getAllByText(/Jonas hat abgelehnt/)).toHaveLength(1);
+
+    const staleCard = screen.getByText("Changed task").closest<HTMLElement>(".card")!;
+    await userEvent.click(within(staleCard).getByRole("button", { name: "Übernehmen" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Die Aufgabe hat sich geändert. Bitte frage eine neue Übergabe an.");
+    expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(4, "accept");
+  });
+
+  it("keeps each action error visible and dismissible after the handoff list empties", async () => {
+    const member = makeMember({ id: 1, name: "Mira" });
+    const other = makeMember({ id: 2, name: "Jonas" });
+    const handoff = (id: number): ResponsibilityHandoff => ({
+      id, entityType: "task", workItemId: id + 100, requesterMemberId: other.id,
+      recipientMemberId: member.id, requestedAt: "2026-01-01T10:00:00.000Z",
+      resolvedAt: null, attentionAcknowledgedAt: null, status: "pending",
+      direction: "incoming", needsAttention: false,
+      item: { title: `Task ${id}`, status: "actionable", dueDate: null, scheduledDate: null,
+        revisitAt: null, currentOwnerMemberId: other.id, inheritedTaskCount: 0 },
+    });
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member });
+    mockedApi.getMembers.mockResolvedValue([member, other]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([handoff(1), handoff(2)]);
+    window.localStorage.setItem("machbar:identity-member-id", String(member.id));
+    mockedApi.resolveResponsibilityHandoff
+      .mockRejectedValueOnce(new Error("First action failed"))
+      .mockImplementationOnce(async () => {
+        mockedApi.getResponsibilityHandoffs.mockResolvedValue([]);
+        return { ...handoff(2), status: "stale" };
+      });
+    renderWithProviders(<TodayPage />);
+    const first = (await screen.findByText("Task 1")).closest<HTMLElement>(".card")!;
+    await userEvent.click(within(first).getByRole("button", { name: "Übernehmen" }));
+    expect(await screen.findByText("First action failed")).toBeVisible();
+    const second = screen.getByText("Task 2").closest<HTMLElement>(".card")!;
+    await userEvent.click(within(second).getByRole("button", { name: "Übernehmen" }));
+    expect(await screen.findByText("Die Aufgabe hat sich geändert. Bitte frage eine neue Übergabe an.")).toBeVisible();
+    await waitFor(() => expect(screen.queryByText("Task 2")).not.toBeInTheDocument());
+    expect(screen.getByText("First action failed")).toBeVisible();
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(2);
+    await userEvent.click(within(alerts[0]!).getByRole("button", { name: "Schließen" }));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("keeps loaded handoffs visible and interactive when the independent agenda initially fails", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 32,
+      entityType: "task",
+      workItemId: 132,
+      requesterMemberId: recipient.id,
+      recipientMemberId: requester.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Independent handoff",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockRejectedValue(new Error("Agenda unavailable"));
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue({ ...pending, status: "accepted", resolvedAt: "2026-01-03T11:00:00.000Z" });
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Independent handoff")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Übernehmen" }));
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(32, "accept"));
+  });
+
+  it("keeps loaded handoffs visible and interactive after an agenda scope switch fails", async () => {
+    mockedApi.getAgenda.mockReset();
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 33,
+      entityType: "task",
+      workItemId: 133,
+      requesterMemberId: recipient.id,
+      recipientMemberId: requester.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Handoff across scope failure",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockImplementation((_memberId, requestedScope) =>
+      requestedScope === "all"
+        ? Promise.reject(new Error("Scope agenda unavailable"))
+        : Promise.resolve(makeEmptyAgenda()),
+    );
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue({ ...pending, status: "accepted", resolvedAt: "2026-01-03T11:00:00.000Z" });
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Handoff across scope failure")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", {
+      name: "Aufgaben aller Personen anzeigen",
+    }));
+    expect(await screen.findByText("Scope agenda unavailable")).toBeVisible();
+    expect(screen.getByText("Handoff across scope failure")).toBeVisible();
+    const acceptButton = screen.getByRole("button", { name: "Übernehmen" });
+    expect(acceptButton).toBeEnabled();
+    expect(acceptButton.closest("[inert]")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Zuständigkeitsübergaben" }).closest("[inert]")).toBeNull();
+    await userEvent.click(acceptButton);
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(33, "accept"));
+  });
+
+  it("keeps loaded handoffs interactive while an agenda refresh fails", async () => {
+    mockedApi.getAgenda.mockReset();
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 34,
+      entityType: "task",
+      workItemId: 134,
+      requesterMemberId: recipient.id,
+      recipientMemberId: requester.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Handoff during refresh error",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue({ ...pending, status: "accepted", resolvedAt: "2026-01-03T11:00:00.000Z" });
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      dueToday: [makeTask({ title: "Still loaded agenda" })],
+    });
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Still loaded agenda")).toBeVisible();
+    expect(await screen.findByText("Handoff during refresh error")).toBeVisible();
+    mockedApi.getAgenda.mockRejectedValue(new Error("Agenda refresh unavailable"));
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByText("Agenda refresh unavailable")).toBeVisible();
+    expect(screen.getByText("Still loaded agenda")).toBeVisible();
+    expect(screen.getByText("Still loaded agenda").closest("[inert]")).not.toBeNull();
+    expect(screen.getByText("Handoff during refresh error")).toBeVisible();
+    const acceptButton = screen.getByRole("button", { name: "Übernehmen" });
+    expect(acceptButton).toBeEnabled();
+    expect(acceptButton.closest("[inert]")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Zuständigkeitsübergaben" }).closest("[inert]")).toBeNull();
+    await userEvent.click(acceptButton);
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(34, "accept"));
+  });
+
+  it("shows a failed handoff load and lets the user retry it", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 31,
+      entityType: "task",
+      workItemId: 131,
+      requesterMemberId: requester.id,
+      recipientMemberId: recipient.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Retryable handoff",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs
+      .mockRejectedValueOnce(new Error("Handoff read failed"))
+      .mockResolvedValueOnce([pending]);
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Handoff read failed");
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    expect(await screen.findByText("Retryable handoff")).toBeVisible();
+    expect(mockedApi.getResponsibilityHandoffs).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps loaded handoffs actionable and offers retry after a failed refresh", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const handoff = (id: number, title: string): ResponsibilityHandoff => ({
+      id,
+      entityType: "task",
+      workItemId: id + 100,
+      requesterMemberId: requester.id,
+      recipientMemberId: recipient.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title,
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    });
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs
+      .mockResolvedValueOnce([handoff(41, "Previously loaded handoff")])
+      .mockRejectedValueOnce(new Error("Handoff refresh failed"))
+      .mockResolvedValueOnce([handoff(42, "Refreshed handoff")]);
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Previously loaded handoff")).toBeVisible();
+    act(() => window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Handoff refresh failed");
+    expect(screen.getByText("Previously loaded handoff")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Übernehmen" })).toBeEnabled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    expect(await screen.findByText("Refreshed handoff")).toBeVisible();
+    expect(screen.queryByText("Previously loaded handoff")).not.toBeInTheDocument();
+  });
+
+  it("hides loaded handoffs when authentication is retired", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const pending: ResponsibilityHandoff = {
+      id: 51,
+      entityType: "task",
+      workItemId: 151,
+      requesterMemberId: requester.id,
+      recipientMemberId: recipient.id,
+      requestedAt: "2026-01-03T10:00:00.000Z",
+      resolvedAt: null,
+      attentionAcknowledgedAt: null,
+      status: "pending",
+      direction: "incoming",
+      needsAttention: false,
+      item: {
+        title: "Mira's handoff",
+        status: "actionable",
+        dueDate: null,
+        scheduledDate: null,
+        revisitAt: null,
+        currentOwnerMemberId: requester.id,
+        inheritedTaskCount: 0,
+      },
+    };
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getResponsibilityHandoffs.mockResolvedValue([pending]);
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText("Mira's handoff")).toBeVisible();
+    act(() => window.dispatchEvent(new Event("machbar:authentication-required")));
+    await waitFor(() => expect(screen.queryByText("Mira's handoff")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Erneut versuchen" })).not.toBeInTheDocument();
+    expect(mockedApi.getResponsibilityHandoffs).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps declines in history but only asks current owners of open work to replan", async () => {
+    const requester = makeMember({ id: 1, name: "Mira" });
+    const recipient = makeMember({ id: 2, name: "Jonas" });
+    const row = (
+      id: number,
+      workItemId: number,
+      title: string,
+      direction: ResponsibilityHandoff["direction"],
+      item: ResponsibilityHandoff["item"],
+      attentionAcknowledgedAt: string | null = null,
+    ): ResponsibilityHandoff => ({
+      id, entityType: "task", workItemId,
+      requesterMemberId: requester.id, recipientMemberId: recipient.id,
+      requestedAt: `2026-01-${String(id).padStart(2, "0")}T10:00:00.000Z`,
+      resolvedAt: `2026-01-${String(id).padStart(2, "0")}T10:00:00.000Z`,
+      attentionAcknowledgedAt, status: "declined", direction, item, needsAttention: id === 11 && attentionAcknowledgedAt === null,
+    });
+    const item = (title: string, status: string, owner: number | null): ResponsibilityHandoff["item"] => ({
+      title, status, dueDate: null, scheduledDate: null, revisitAt: null,
+      currentOwnerMemberId: owner, inheritedTaskCount: 0,
+    });
+    const currentDecline = row(11, 111, "Still mine", "outgoing", item("Still mine", "actionable", requester.id));
+    const reassigned = row(12, 112, "Reassigned", "outgoing", item("Reassigned", "actionable", recipient.id));
+    const completed = row(13, 113, "Completed", "outgoing", item("Completed", "done", requester.id));
+    const deleted = row(14, 114, "Deleted", "outgoing", null);
+    const acknowledged = row(15, 115, "Kept", "outgoing", item("Kept", "actionable", requester.id), "2026-01-15T10:00:00.000Z");
+    const incoming = row(16, 116, "Incoming decline", "incoming", item("Incoming decline", "actionable", requester.id));
+    const retainedCurrentDecline = { ...currentDecline, attentionAcknowledgedAt: "2026-02-01T10:00:00.000Z", needsAttention: false };
+    mockedApi.getAuthStatus.mockResolvedValue({ enabled: true, authenticated: true, member: requester });
+    mockedApi.getMembers.mockResolvedValue([requester, recipient]);
+    mockedApi.getActivityDigest.mockResolvedValue(null as never);
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    window.localStorage.setItem("machbar:identity-member-id", String(requester.id));
+    mockedApi.getResponsibilityHandoffs
+      .mockResolvedValueOnce([currentDecline, reassigned, completed, deleted, acknowledged, incoming])
+      .mockResolvedValue([retainedCurrentDecline, reassigned, completed, deleted, acknowledged, incoming]);
+    mockedApi.resolveResponsibilityHandoff.mockResolvedValue(retainedCurrentDecline);
+
+    renderWithProviders(<TodayPage />);
+
+    const attentionCard = (await screen.findByText("Still mine")).closest(".card")!;
+    expect(attentionCard).toHaveTextContent(/Jonas hat abgelehnt/);
+    expect(screen.getAllByText("Still mine")).toHaveLength(1);
+    await userEvent.click(screen.getByText("Letzte Übergaben"));
+    for (const title of ["Reassigned", "Completed", "Kept", "Incoming decline"]) {
+      expect(screen.getByText(title)).toBeVisible();
+    }
+    expect(screen.queryByText("Deleted")).not.toBeInTheDocument();
+    expect(screen.getByText("Privater Arbeitseintrag")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Zuständigkeit behalten" }));
+    await waitFor(() => expect(mockedApi.resolveResponsibilityHandoff).toHaveBeenCalledWith(11, "retain"));
+    await waitFor(() => expect((screen.getByText("Still mine").closest(".card") as HTMLElement)).not.toHaveTextContent(/Jonas hat abgelehnt/));
+    expect(screen.getByText("Still mine")).toBeVisible();
   });
 
   it("never labels stale personal data as the household view after a failed switch", async () => {
@@ -579,6 +1023,47 @@ describe("TodayPage", () => {
     );
     expect(await screen.findByText("Frisch geladen")).toBeInTheDocument();
     expect(screen.queryByText("Bleibt sichtbar")).not.toBeInTheDocument();
+  });
+
+  it("keeps urgency on the loaded projection date until a refreshed agenda replaces it", async () => {
+    let resolveRefresh!: (agenda: Agenda) => void;
+    const refresh = new Promise<Agenda>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const task = makeTask({
+      id: 4981,
+      title: "Deadline crossing projection day",
+      dueDate: "2026-08-28",
+    });
+    vi.mocked(browserCalendarDate)
+      .mockReturnValueOnce("2026-08-24")
+      .mockReturnValueOnce("2026-08-25");
+    mockedApi.getAgenda
+      .mockResolvedValueOnce({
+        ...makeEmptyAgenda(),
+        unscheduled: [task],
+      })
+      .mockImplementationOnce((_memberId, _scope, date) => {
+        expect(date).toBe("2026-08-25");
+        return refresh;
+      });
+    const { container } = renderWithProviders(<TodayPage />);
+
+    await screen.findByText("Deadline crossing projection day");
+    const row = container.querySelector('[data-workitem-id="4981"]')!;
+    expect(row).toHaveClass("task-row-attention-neutral");
+
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(mockedApi.getAgenda).toHaveBeenCalledTimes(2));
+    expect(container.querySelector('[data-workitem-id="4981"]')).toHaveClass("task-row-attention-neutral");
+
+    await act(async () => resolveRefresh({
+      ...makeEmptyAgenda(),
+      dueSoon: [task],
+    }));
+    await waitFor(() => expect(
+      container.querySelector('[data-workitem-id="4981"]'),
+    ).toHaveClass("task-row-attention-urgent"));
   });
 
   it("revalidates visible Today when time-based eligibility can have changed", async () => {
@@ -720,10 +1205,16 @@ describe("TodayPage", () => {
     expect(screen.getByText("Keller aufräumen")).toBeVisible();
   });
 
-  it("folds available work when a foreground attention bucket exists and applies tones", async () => {
+  it("folds available work when foreground attention exists and emphasizes real deadlines", async () => {
+    const today = "2026-08-25";
+    vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
     mockedApi.getAgenda.mockResolvedValue({
       ...makeEmptyAgenda(),
-      dueToday: [makeTask({ id: 5, title: "Heute erledigen" })],
+      dueToday: [makeTask({
+        id: 5,
+        title: "Heute erledigen",
+        dueDate: today,
+      })],
       unscheduled: [makeTask({ id: 6, title: "Ohne Termin" })],
       projects: [
         {
@@ -748,16 +1239,164 @@ describe("TodayPage", () => {
       .getByText("Weitere machbare Aufgaben (1)")
       .closest("details");
     expect(additional).not.toHaveAttribute("open");
-    expect(
-      container.querySelector(".task-row-attention-due-today"),
-    ).toBeInTheDocument();
-    expect(
-      container.querySelector(".task-row-attention-available"),
-    ).toBeInTheDocument();
+    expect(container.querySelector(".task-row-attention-urgent")).toBeInTheDocument();
+    expect(container.querySelector(".task-row-attention-neutral")).toBeInTheDocument();
     expect(
       container.querySelector(".project-agenda-row--due-today"),
     ).toBeInTheDocument();
   });
+
+  it("emphasizes deadline urgency and importance without changing Today section precedence", async () => {
+    const today = "2026-08-25";
+    vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
+    const overdue = addIsoCalendarDays(today, -1);
+    const soon = addIsoCalendarDays(today, 3);
+    const far = addIsoCalendarDays(today, 4);
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      overdue: [makeTask({ id: 5011, title: "Important overdue", dueDate: overdue, priority: 1 })],
+      dueToday: [makeTask({ id: 5012, title: "Unknown today", dueDate: today })],
+      planned: [
+        makeTask({ id: 5013, title: "Important planned", priority: 2 }),
+        makeTask({ id: 5014, title: "Planned with near deadline", dueDate: soon }),
+      ],
+      revisit: [makeTask({ id: 5015, title: "Important revisit", priority: 2, revisitAt: `${today}T06:00:00.000Z` })],
+      dueSoon: [makeTask({ id: 5016, title: "Normal due soon", dueDate: soon, priority: 3 })],
+      unscheduled: [
+        makeTask({ id: 5017, title: "Far deadline", dueDate: far, priority: 5 }),
+      ],
+    });
+    const { container } = renderWithProviders(<TodayPage />);
+
+    await screen.findByText("Important overdue");
+
+    expect(container.querySelector('[data-workitem-id="5011"]')).toHaveClass("task-row-attention-important-urgent");
+    expect(container.querySelector('[data-workitem-id="5012"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5013"]')).toHaveClass("task-row-attention-important");
+    expect(container.querySelector('[data-workitem-id="5014"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5015"]')).toHaveClass("task-row-attention-important");
+    expect(container.querySelector('[data-workitem-id="5016"]')).toHaveClass("task-row-attention-urgent");
+    expect(container.querySelector('[data-workitem-id="5017"]')).not.toHaveClass("task-row-attention-urgent");
+    expect(screen.getByText("Wichtig · dringend")).toBeInTheDocument();
+    expect(screen.getAllByText("Dringend").length).toBeGreaterThan(1);
+    expect(screen.getAllByText("Wichtig").length).toBeGreaterThan(1);
+    expect(screen.getByRole("button", { name: "Important overdue — Wichtig · dringend" })).toBeInTheDocument();
+
+    const sectionTitles = [...container.querySelectorAll(".section-title")].map((node) => node.textContent);
+    expect(sectionTitles.indexOf("Überfällig")).toBeLessThan(sectionTitles.indexOf("Heute fällig"));
+    expect(sectionTitles.indexOf("Heute fällig")).toBeLessThan(sectionTitles.indexOf("Für heute geplant"));
+    expect(sectionTitles.indexOf("Für heute geplant")).toBeLessThan(sectionTitles.indexOf("Wiedervorlage"));
+    expect(sectionTitles.indexOf("Wiedervorlage")).toBeLessThan(sectionTitles.indexOf("Bald fällig"));
+  });
+
+  it("quiets only executable low-priority rows, including nested rows", async () => {
+    vi.mocked(browserCalendarDate).mockReturnValueOnce("2026-08-25");
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      planned: [
+        makeTask({
+          id: 5101, title: "Unknown parent", priority: null,
+          children: [
+            makeTask({ id: 5102, title: "Low child", parentTaskId: 5101, priority: 4 }),
+            makeTask({ id: 5103, title: "Blocked child", parentTaskId: 5101, priority: 5, blocked: true, executable: false }),
+            makeTask({ id: 5104, title: "Unknown availability", parentTaskId: 5101, priority: 5, effectivelyDeferred: null }),
+            makeTask({ id: 5105, title: "Low urgent", parentTaskId: 5101, priority: 5, dueDate: "2026-08-28" }),
+            makeTask({ id: 5106, title: "Material", parentTaskId: 5101, priority: 4, kind: "reference" }),
+          ],
+        }),
+        makeTask({ id: 5107, title: "Ordinary", priority: 3 }),
+        makeTask({ id: 5108, title: "Parked", priority: 4, status: "someday" }),
+      ],
+    });
+    const { container } = renderWithProviders(<TodayPage />);
+    await screen.findByText("Unknown parent");
+    const row = (id: number) => container.querySelector(`[data-workitem-id="${id}"]`);
+    expect(row(5101)).toHaveClass("task-row-attention-neutral");
+    expect(row(5102)).toHaveClass("task-row-attention-low");
+    expect(row(5103)).toHaveClass("task-row-attention-neutral");
+    expect(row(5104)).toHaveClass("task-row-attention-neutral");
+    expect(row(5105)).toHaveClass("task-row-attention-urgent");
+    expect(row(5106)).toHaveClass("task-row-reference");
+    expect(row(5106)).not.toHaveClass("task-row-attention-low");
+    expect(row(5107)).toHaveClass("task-row-attention-neutral");
+    expect(row(5108)).toHaveClass("task-row-surface-someday");
+    expect(row(5108)).not.toHaveClass("task-row-attention-low");
+  });
+
+  it.each([
+    ["de", "Weitere wichtige Aufgaben (1)", "Weitere machbare Aufgaben (2)", "Wichtig"],
+    ["en", "Other important tasks (1)", "More ready tasks (2)", "Important"],
+  ] as const)(
+    "surfaces ready important work in %s while keeping its tree and remaining work in the existing disclosure",
+    async (locale, importantHeadingLabel, availableHeadingLabel, importantCue) => {
+      const today = "2026-08-25";
+      vi.mocked(browserCalendarDate).mockReturnValueOnce(today);
+      const importantChild = makeTask({
+        id: 5022,
+        title: "Important eligible child",
+        parentTaskId: 5021,
+        priority: 2,
+      });
+      const routineChild = makeTask({
+        id: 5023,
+        title: "Routine child",
+        parentTaskId: 5021,
+        priority: 3,
+      });
+      const candidateTree = makeTask({
+        id: 5021,
+        title: "Candidate parent",
+        priority: null,
+        children: [importantChild, routineChild],
+      });
+      const routine = makeTask({ id: 5024, title: "Routine ready task", priority: null });
+      const blockedChild = makeTask({
+        id: 5027,
+        title: "Blocked important child",
+        parentTaskId: 5026,
+        priority: 1,
+        blocked: true,
+      });
+      const blockedTree = makeTask({
+        id: 5026,
+        title: "Blocked tree",
+        children: [blockedChild],
+      });
+      mockedApi.getAgenda.mockResolvedValue({
+        ...makeEmptyAgenda(),
+        dueToday: [makeTask({
+          id: 5025,
+          title: "Deadline attention",
+          dueDate: today,
+        })],
+        unscheduled: [candidateTree, routine, blockedTree],
+      });
+      const { container } = renderWithProviders(<TodayPage />, { locale });
+
+      const importantHeading = await screen.findByText(importantHeadingLabel);
+      expect(screen.getByText("Candidate parent")).toBeVisible();
+      expect(screen.getByText("Important eligible child")).toBeVisible();
+      expect(screen.getByText("Routine child")).toBeVisible();
+      expect(
+        screen.getByRole("button", {
+          name: `Important eligible child — ${importantCue}`,
+        }),
+      ).toBeVisible();
+      expect(importantHeading.closest(".section")).toContainElement(
+        container.querySelector('[data-workitem-id="5021"]'),
+      );
+      expect(container.querySelectorAll('[data-workitem-id="5021"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-workitem-id="5022"]')).toHaveLength(1);
+
+      const available = screen.getByText(availableHeadingLabel).closest("details");
+      expect(available).not.toHaveAttribute("open");
+      await userEvent.click(available!.querySelector("summary")!);
+      expect(screen.getByText("Routine ready task")).toBeVisible();
+      expect(screen.getByText("Blocked tree")).toBeVisible();
+      expect(container.querySelectorAll('[data-workitem-id="5024"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-workitem-id="5026"]')).toHaveLength(1);
+    },
+  );
 
   it("zeigt keinen eigenen Projekte-Abschnitt mehr in der Heute-Ansicht", async () => {
     mockedApi.getAgenda.mockResolvedValue({
@@ -953,7 +1592,7 @@ describe("TodayPage", () => {
     // different/other member's id (only a transient `null` may precede it,
     // while identity is still resolving on first mount).
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(1, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(1, "mine", expect.any(String)),
     );
     for (const [memberId, scope] of mockedApi.getAgenda.mock.calls) {
       expect(memberId === null || memberId === 1).toBe(true);
@@ -971,7 +1610,7 @@ describe("TodayPage", () => {
     renderWithProviders(<TodayPage />);
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine", expect.any(String)),
     );
   });
 
@@ -989,7 +1628,7 @@ describe("TodayPage", () => {
     );
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(null, "mine", expect.any(String)),
     );
     const initialCalls = mockedApi.getAgenda.mock.calls.length;
 
@@ -997,12 +1636,12 @@ describe("TodayPage", () => {
     await userEvent.click(option);
 
     await waitFor(() =>
-      expect(mockedApi.getAgenda).toHaveBeenCalledWith(2, "mine"),
+      expect(mockedApi.getAgenda).toHaveBeenCalledWith(2, "mine", expect.any(String)),
     );
     expect(mockedApi.getAgenda.mock.calls.length).toBeGreaterThan(initialCalls);
     // The last call must reflect only the newly selected member — the
     // previous member's id must never be requested again after switching.
-    expect(mockedApi.getAgenda.mock.calls.at(-1)).toEqual([2, "mine"]);
+    expect(mockedApi.getAgenda.mock.calls.at(-1)).toEqual([2, "mine", expect.any(String)]);
   });
 
   it("renders task subtrees compactly, hiding terminal descendants behind an inline summary", async () => {
@@ -1010,6 +1649,8 @@ describe("TodayPage", () => {
       id: 401,
       title: "Erledigter Nachkomme",
       status: "done",
+      priority: 1,
+      dueDate: "2026-08-25",
     });
     const openChild = makeTask({
       id: 402,
@@ -1039,5 +1680,8 @@ describe("TodayPage", () => {
     });
     await userEvent.click(toggle);
     expect(await screen.findByText("Erledigter Nachkomme")).toBeInTheDocument();
+    const done = screen.getByRole("button", { name: "Erledigter Nachkomme" }).closest(".task-row");
+    expect(done).toHaveClass("task-row-surface-done");
+    expect(done?.className).not.toContain("task-row-attention-");
   });
 });

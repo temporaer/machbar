@@ -25,6 +25,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useTaskDetail, type WorkRefinementOrigin } from "../lib/taskDetailContext";
 import { BottomSheet } from "./BottomSheet";
 import { isReadAccessError, isStaleWriteConflict, localizedErrorMessage } from "../lib/errorMessage";
+import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
+import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
 
 /**
  * The single host for every focused task workflow reachable through a
@@ -79,12 +81,17 @@ function TaskWorkflowContent({ state, openingId }: {
 }) {
   const workflow = useTaskWorkflow();
   const strings = useStrings();
-  const { members, currentMemberId } = useIdentity();
+  const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const taskActions = useTaskActions();
+  const handoffState = useResponsibilityHandoffs(authEnabled && authenticated && state.kind === "assignOwner", currentMemberId);
+  const handoffActions = useResponsibilityHandoffActions();
   const taskDetail = useTaskDetail();
   const location = useLocation();
   const navigate = useNavigate();
   const taskId = state.taskId;
+  const pendingHandoff = handoffState.handoffs.find((handoff) =>
+    handoff.entityType === "task" && handoff.workItemId === taskId &&
+    handoff.direction === "outgoing" && handoff.status === "pending");
   const initialLocationKey = useRef(location.key);
   const [endedError, setEndedError] = useState<string | null>(null);
   const [requirementsEpoch, setRequirementsEpoch] = useState(0);
@@ -208,7 +215,25 @@ function TaskWorkflowContent({ state, openingId }: {
                 ? "parent"
                 : "project"
           }
+          canOffer={authEnabled && authenticated &&
+            handoffState.loading === false && handoffState.error === null && handoffState.refreshError === null &&
+            currentMemberId !== null && task.effectiveOwnerId === currentMemberId &&
+            task.status !== "done" && task.status !== "cancelled" && task.kind !== "reference" &&
+            task.privacyOwnerMemberId == null}
+          excludeMemberId={currentMemberId}
+          pendingRecipientName={pendingHandoff
+            ? members.find((member) => member.id === pendingHandoff.recipientMemberId)?.name ?? strings.unknownMember
+            : null}
+          handoffLoading={handoffState.loading}
+          handoffError={handoffState.error ?? handoffState.refreshError}
+          onRetryHandoffs={handoffState.reload}
+          onWithdraw={pendingHandoff
+            ? async () => { await handoffActions.resolve(pendingHandoff.id, "withdraw"); }
+            : undefined}
           onClose={close}
+          onOffer={async (recipientMemberId) => {
+            await run(() => taskActions.offerResponsibility(task, recipientMemberId));
+          }}
           onSelect={async ({ ownerMemberId, ownerInheritanceMode }, cleanedTitle) => {
             await run(() => taskActions.assignOwner(
               task,

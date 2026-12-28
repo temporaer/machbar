@@ -235,6 +235,7 @@ export interface CreateTaskInput {
   needsClarification?: boolean;
   projectId?: number | null;
   parentTaskId?: number | null;
+  expectedParentProjectId?: number;
   status?: TaskStatus;
   ownerMemberId?: number | null;
   ownerInheritanceMode?: InheritanceMode;
@@ -261,7 +262,7 @@ export interface CreateTaskInput {
 }
 
 /** Body for `POST /api/tasks/:id/children` (no `projectId`/`parentTaskId`, both implied). */
-export type CreateChildTaskInput = Omit<CreateTaskInput, "projectId" | "parentTaskId">;
+export type CreateChildTaskInput = Omit<CreateTaskInput, "projectId" | "parentTaskId" | "expectedParentProjectId">;
 
 export interface CreateTaskStepBatchInput {
   steps: Array<{ title: string; dueDate?: string | null; scheduledDate?: string | null }>;
@@ -283,7 +284,7 @@ export interface CreateTaskStepBatchResult {
   convertedProject?: ProjectWithActions | null;
 }
 
-export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "parentTaskId" | "projectId">> & {
+export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "parentTaskId" | "projectId" | "expectedParentProjectId">> & {
   discussionRequested?: boolean;
   externalWait?: { waitingFor: string | null; revisitDate?: string | null } | null;
   additionalNextAction?: boolean;
@@ -354,6 +355,7 @@ export type ProjectWorkflowAction =
 export type ProjectWithActions = Project & {
   availableActions: ProjectWorkflowAction[];
   activationReadiness: ProjectActivationReadiness;
+  ancestors?: WorkItemAncestor[];
 };
 export type StuckProjectWithActions = StuckProject & {
   availableActions: ProjectWorkflowAction[];
@@ -507,9 +509,42 @@ export interface CreateMemberInput {
 
 export type UpdateMemberInput = Partial<CreateMemberInput>;
 
+export function browserCalendarDate(now = new Date()): string {
+  return [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
 export type AgendaResponse = Agenda & {
   followUp?: Task[];
 };
+
+export interface ResponsibilityHandoff {
+  id: number;
+  entityType: "task" | "project";
+  workItemId: number;
+  requesterMemberId: number;
+  recipientMemberId: number;
+  requestedAt: string;
+  resolvedAt: string | null;
+  attentionAcknowledgedAt: string | null;
+  status: "pending" | "accepted" | "declined" | "withdrawn" | "superseded" | "stale";
+  direction: "incoming" | "outgoing";
+  needsAttention: boolean;
+  item: {
+    title: string;
+    status: string;
+    dueDate: string | null;
+    scheduledDate: string | null;
+    revisitAt: string | null;
+    currentOwnerMemberId: number | null;
+    inheritedTaskCount: number;
+  } | null;
+}
+
+type ResponsibilityHandoffMutationResult = Omit<ResponsibilityHandoff, "direction" | "item" | "needsAttention">;
 
 export type AgendaScope = "mine" | "all" | "work";
 
@@ -604,8 +639,22 @@ export function paperlessDocumentDownloadUrl(id: number): string {
 }
 
 export const api = {
-
+  recordForegroundPresence: async (signal: AbortSignal) => {
+    const response = await fetch(apiUrl("/presence/foreground"), {
+      method: "POST",
+      signal,
+    });
+    if (response.status === 401 && !signal.aborted && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("machbar:authentication-required"));
+    }
+    if (!response.ok) throw new Error("Foreground presence update failed.");
+  },
   getAuthStatus: () => request<AuthStatus>("/auth/status"),
+  getResponsibilityHandoffs: () => request<ResponsibilityHandoff[]>("/responsibility-handoffs"),
+  offerResponsibility: (input: { entityType: "task" | "project"; workItemId: number; recipientMemberId: number; expectedRevision: number }) =>
+    request<ResponsibilityHandoffMutationResult>("/responsibility-handoffs", { method: "POST", body: JSON.stringify(input) }),
+  resolveResponsibilityHandoff: (id: number, decision: "accept" | "decline" | "withdraw" | "retain") =>
+    request<ResponsibilityHandoffMutationResult>(`/responsibility-handoffs/${id}/resolve`, { method: "POST", body: JSON.stringify({ decision }) }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   getPushConfig: () => request<PushConfig>("/push/config"),
   getPushNotificationPreferences: () =>
@@ -891,13 +940,8 @@ export const api = {
   getAgenda: (
     memberId?: number | null,
     scope: AgendaScope = "mine",
+    date = browserCalendarDate(),
   ) => {
-    const now = new Date();
-    const date = [
-      now.getFullYear(),
-      String(now.getMonth() + 1).padStart(2, "0"),
-      String(now.getDate()).padStart(2, "0"),
-    ].join("-");
     return request<AgendaResponse>(
       `/agenda/today${query({
         memberId: scope === "all" ? undefined : memberId,
@@ -956,10 +1000,20 @@ export const api = {
     ),
   listMcpAgents: () =>
     request<McpAgent[]>("/integrations/mcp/agents"),
-  createMcpAgent: (name: string, scope: "household" | "work") =>
+  createMcpAgent: (
+    name: string,
+    scope: "household" | "work",
+    mapping?: {
+      credentialType: "pocket_id";
+      issuerUrl: string;
+      clientId: string;
+      canRead: boolean;
+      canWrite: boolean;
+    },
+  ) =>
     request<McpAgentToken>("/integrations/mcp/agents", {
       method: "POST",
-      body: JSON.stringify({ name, scope }),
+      body: JSON.stringify({ name, scope, ...mapping }),
     }),
   revokeMcpAgent: (id: number) =>
     request<void>(`/integrations/mcp/agents/${id}`, {

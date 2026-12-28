@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isIP } from "node:net";
 
 export interface Env {
   port: number;
@@ -11,11 +12,22 @@ export interface Env {
   webDistDir: string;
   oidc: OidcConfig | null;
   mcpOAuth: McpOAuthConfig | null;
+  mcpTrustedProxyIps: string[];
   push: VapidConfig | null;
   paperless: PaperlessConfig | null;
 }
 
 export const MCP_HOUSEHOLD_SCOPE = "machbar:mcp:household" as const;
+export const MCP_OPERATION_SCOPES = {
+  household: {
+    read: "machbar:mcp:household:read",
+    write: "machbar:mcp:household:write",
+  },
+  work: {
+    read: "machbar:mcp:work:read",
+    write: "machbar:mcp:work:write",
+  },
+} as const;
 
 export interface McpOAuthConfig {
   resourceUrl: string;
@@ -162,6 +174,15 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
         requiredScope: MCP_HOUSEHOLD_SCOPE,
       }
     : null;
+  const mcpTrustedProxyIps = (source.MCP_TRUSTED_PROXY_IPS ?? "127.0.0.1,::1")
+    .split(",")
+    .map((address) => address.trim())
+    .filter(Boolean);
+  if (mcpTrustedProxyIps.some((address) => !isIP(address))) {
+    throw new Error(
+      "MCP_TRUSTED_PROXY_IPS must contain only comma-separated IP addresses.",
+    );
+  }
   const push = loadVapidConfig(source);
   const paperless = loadPaperlessConfig(source);
   if (
@@ -185,6 +206,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     webDistDir,
     oidc,
     mcpOAuth,
+    mcpTrustedProxyIps,
     push,
     paperless,
   };

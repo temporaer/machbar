@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import type { Task } from "@machbar/shared";
 import { BottomSheet } from "./BottomSheet";
@@ -19,6 +19,7 @@ export function TaskClarificationSheet({
   onFailure?: (cause: unknown) => void;
 }) {
   const strings = useStrings();
+  const formId = useId();
   const { timezone, loaded } = useHouseholdTimezone();
   const taskActions = useTaskActions();
   const today = calendarDateForInstant(new Date().toISOString(), timezone) ?? "";
@@ -55,8 +56,16 @@ export function TaskClarificationSheet({
   };
 
   return (
-    <BottomSheet title={strings.clarificationRevisitTitle} onClose={onClose}>
-      <form className="stack" onSubmit={(event) => void submit(event)}>
+    <BottomSheet
+      title={strings.clarificationRevisitTitle}
+      onClose={onClose}
+      headerActions={
+        <button type="submit" form={formId} className="btn btn-primary" disabled={!loaded || saving || !date}>
+          {saving ? strings.saving : strings.save}
+        </button>
+      }
+    >
+      <form id={formId} className="stack" onSubmit={(event) => void submit(event)}>
         <p className="text-muted">{strings.clarificationRevisitNote}</p>
         <label htmlFor={`clarification-revisit-${task.id}`}>
           {strings.clarificationRevisitDate}
@@ -74,9 +83,6 @@ export function TaskClarificationSheet({
         <div className="row row-end">
           <button type="button" className="btn" disabled={saving} onClick={onClose}>
             {strings.cancel}
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={!loaded || saving || !date}>
-            {saving ? strings.saving : strings.save}
           </button>
         </div>
       </form>

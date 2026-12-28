@@ -1,16 +1,34 @@
 import {
   createRemoteJWKSet,
+  customFetch,
   errors,
   jwtVerify,
   type JWTPayload,
 } from "jose";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Member } from "@machbar/shared";
 import type { Db } from "../db/client.js";
-import type { McpOAuthConfig, OidcConfig } from "../env.js";
+import { MCP_OPERATION_SCOPES, type McpOAuthConfig, type OidcConfig } from "../env.js";
 import { AppError } from "../errors.js";
 import { findOidcMemberByIdentity } from "../auth/repository.js";
+import * as schema from "../db/schema.js";
+import type { McpAuthentication } from "./mcp.js";
+import { listMembers } from "../domain/members.js";
 
-const JWT_CLOCK_TOLERANCE_SECONDS = 60;
+export const MCP_OAUTH_CLOCK_TOLERANCE_SECONDS = 60;
+const DISCOVERY_TIMEOUT_MS = 10_000;
+const ALLOWED_JWT_ALGORITHMS = [
+  "RS256",
+  "RS384",
+  "RS512",
+  "PS256",
+  "PS384",
+  "PS512",
+  "ES256",
+  "ES384",
+  "ES512",
+  "EdDSA",
+] as const;
 const PROVIDER_UNAVAILABLE_JOSE_CODES = new Set([
   "ERR_JOSE_GENERIC",
   "ERR_JWK_INVALID",
@@ -28,6 +46,7 @@ export interface McpOAuthMetadata {
 
 export interface McpOAuthProviderOptions {
   discover?: (issuerUrl: string) => Promise<McpOAuthMetadata>;
+  jwksFetch?: typeof fetch;
 }
 
 interface DiscoveryDocument {
@@ -70,7 +89,9 @@ async function discoverPocketId(issuerUrl: string): Promise<McpOAuthMetadata> {
     ".well-known/openid-configuration",
     `${issuerUrl.replace(/\/$/, "")}/`,
   );
-  const response = await fetch(discoveryUrl);
+  const response = await fetch(discoveryUrl, {
+    signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`Pocket ID discovery failed with HTTP ${response.status}.`);
   }
@@ -112,6 +133,31 @@ function isProviderUnavailable(error: unknown): boolean {
   );
 }
 
+function exactMachineScopes(payload: JWTPayload): Set<string> | null {
+  if (
+    typeof payload.scope !== "string" ||
+    !Array.isArray(payload.scp) ||
+    !payload.scp.every((scope) => typeof scope === "string")
+  ) {
+    return null;
+  }
+  const spaceScopes = payload.scope.split(/\s+/).filter(Boolean);
+  const arrayScopes = payload.scp as string[];
+  if (
+    new Set(spaceScopes).size !== spaceScopes.length ||
+    new Set(arrayScopes).size !== arrayScopes.length ||
+    spaceScopes.length !== arrayScopes.length ||
+    spaceScopes.some((scope) => !arrayScopes.includes(scope))
+  ) {
+    return null;
+  }
+  return new Set(spaceScopes);
+}
+
+function isMachineSubject(subject: unknown): subject is string {
+  return typeof subject === "string" && subject.startsWith("client-");
+}
+
 export class McpOAuthProvider {
   private metadataPromise: Promise<McpOAuthMetadata> | null = null;
   private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
@@ -138,7 +184,9 @@ export class McpOAuthProvider {
 
   private async jwksFor(uri: string) {
     if (!this.jwks || this.jwksUri !== uri) {
-      this.jwks = createRemoteJWKSet(new URL(uri));
+      this.jwks = createRemoteJWKSet(new URL(uri), this.options.jwksFetch
+        ? { [customFetch]: this.options.jwksFetch }
+        : undefined);
       this.jwksUri = uri;
     }
     return this.jwks;
@@ -147,7 +195,7 @@ export class McpOAuthProvider {
   async authenticate(
     db: Db,
     token: string,
-  ): Promise<{ member: Member; scope: "household"; agentId: null }> {
+  ): Promise<McpAuthentication> {
     let metadata: McpOAuthMetadata;
     try {
       metadata = await this.metadata();
@@ -161,7 +209,8 @@ export class McpOAuthProvider {
         issuer: this.oidc.issuerUrl,
         audience: this.oauth.resourceUrl,
         requiredClaims: ["exp"],
-        clockTolerance: JWT_CLOCK_TOLERANCE_SECONDS,
+        clockTolerance: MCP_OAUTH_CLOCK_TOLERANCE_SECONDS,
+        algorithms: [...ALLOWED_JWT_ALGORITHMS],
       });
       payload = verified.payload;
     } catch (error) {
@@ -174,6 +223,11 @@ export class McpOAuthProvider {
     if (typeof payload.sub !== "string" || !payload.sub.trim()) {
       throw invalidToken();
     }
+
+    if (isMachineSubject(payload.sub)) {
+      return this.authenticateMachine(db, payload);
+    }
+
     const scopes = new Set(
       typeof payload.scope === "string"
         ? payload.scope.split(/\s+/).filter(Boolean)
@@ -197,6 +251,144 @@ export class McpOAuthProvider {
         "The Pocket ID identity is not linked to an existing Machbar member.",
       );
     }
-    return { member, scope: "household", agentId: null };
+    return {
+      kind: "oauth",
+      member,
+      scope: "household",
+      agentId: null,
+      canRead: true,
+      canWrite: true,
+      credentialType: "delegated",
+      clientId: null,
+    };
+  }
+
+  private authenticateMachine(
+    db: Db,
+    payload: JWTPayload,
+  ): McpAuthentication {
+    const clientId = payload.client_id;
+    const issuedAt = payload.iat;
+    const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    const supportedClaims = new Set([
+      "iss",
+      "sub",
+      "aud",
+      "client_id",
+      "scope",
+      "scp",
+      "iat",
+      "exp",
+      "jti",
+    ]);
+    if (
+      typeof clientId !== "string" ||
+      !clientId.trim() ||
+      typeof issuedAt !== "number" ||
+      !Number.isSafeInteger(issuedAt) ||
+      issuedAt < 0 ||
+      issuedAt >
+        Math.floor(Date.now() / 1000) + MCP_OAUTH_CLOCK_TOLERANCE_SECONDS ||
+      payload.sub !== `client-${clientId}` ||
+      audiences.length !== 1 ||
+      audiences[0] !== this.oauth.resourceUrl ||
+      Object.keys(payload).some((claim) => !supportedClaims.has(claim))
+    ) {
+      throw invalidToken();
+    }
+    const scopes = exactMachineScopes(payload);
+    if (!scopes) throw invalidToken();
+
+    const agent = db.transaction((tx) => {
+      const matches = tx
+        .select()
+        .from(schema.mcpAgents)
+        .where(
+          and(
+            eq(schema.mcpAgents.credentialType, "pocket_id"),
+            eq(schema.mcpAgents.issuerUrl, this.oidc.issuerUrl),
+            eq(schema.mcpAgents.clientId, clientId),
+            isNull(schema.mcpAgents.revokedAt),
+          ),
+        )
+        .all();
+      if (matches.length !== 1 || !matches[0]) return null;
+      const activeAgent = matches[0];
+      const reservation = tx
+        .select()
+        .from(schema.mcpClientReservations)
+        .where(and(
+          eq(schema.mcpClientReservations.issuerUrl, this.oidc.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, clientId),
+        ))
+        .get();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      // A replacement cutoff cannot exclude unseen tokens without a proven issuer-clock bound.
+      if (
+        !reservation ||
+        reservation.lastObservedAt === null ||
+        nowSeconds < reservation.lastObservedAt ||
+        activeAgent.iatNotBefore !== null
+      ) {
+        return null;
+      }
+      if (!tx.select({ id: schema.members.id })
+        .from(schema.members)
+        .where(eq(schema.members.id, activeAgent.memberId))
+        .get()) {
+        return null;
+      }
+      // A reset must not make a currently ungranted signed scope newly usable.
+      tx.update(schema.mcpClientReservations)
+        .set({
+          lastObservedAt: nowSeconds,
+          lastAcceptedIat: Math.max(
+            reservation.lastAcceptedIat ?? 0,
+            issuedAt,
+          ),
+        })
+        .where(and(
+          eq(schema.mcpClientReservations.issuerUrl, this.oidc.issuerUrl),
+          eq(schema.mcpClientReservations.clientId, clientId),
+        ))
+        .run();
+      return activeAgent;
+    });
+    if (!agent) throw invalidToken();
+    const member = listMembers(db).find(
+      (candidate: Member) => candidate.id === agent.memberId,
+    );
+    if (!member) throw invalidToken();
+
+    const grantedRead = scopes.has(
+      MCP_OPERATION_SCOPES[agent.scope].read,
+    );
+    const grantedWrite = scopes.has(
+      MCP_OPERATION_SCOPES[agent.scope].write,
+    );
+    const canRead = agent.canRead && grantedRead;
+    const canWrite = agent.canWrite && grantedWrite;
+    if (!canRead && !canWrite) {
+      throw AppError.forbidden(
+        "mcp_oauth_insufficient_scope",
+        "The MCP OAuth access token lacks a locally authorized operation scope.",
+      );
+    }
+
+    db.update(schema.mcpAgents)
+      .set({ lastUsedAt: new Date().toISOString() })
+      .where(eq(schema.mcpAgents.id, agent.id))
+      .run();
+
+    return {
+      kind: "agent",
+      agentId: agent.id,
+      member,
+      scope: agent.scope,
+      canRead,
+      canWrite,
+      credentialType: "pocket_id",
+      clientId,
+    };
   }
 }

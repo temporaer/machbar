@@ -32,6 +32,17 @@ export function MaterialCard({
   const strings = useStrings();
   const dispatch = useWorkItemCommands();
   const content = parseReferenceContent(task.notes);
+  const primaryWebLinkDomain = content.primaryWebLink
+    ? sourceDomain(content.primaryWebLink.url)
+    : "";
+  const primaryWebLinkLabelMatchesDomain =
+    content.primaryWebLink?.label.toLowerCase().replace(/^www\./, "") ===
+    primaryWebLinkDomain.toLowerCase();
+  const icon = content.primaryWebLink
+    ? "openProject"
+    : content.paperlessAttachments.length > 0
+      ? "attachment"
+      : "notes";
 
   return (
     <article
@@ -41,7 +52,7 @@ export function MaterialCard({
     >
       <div className="material-card-heading">
         <span className="material-card-icon" aria-hidden="true">
-          <IconActionGlyph kind="notes" />
+          <IconActionGlyph kind={icon} />
         </span>
         <span className="material-card-kind">{strings.materialLabel}</span>
         <button
@@ -60,16 +71,24 @@ export function MaterialCard({
           href={content.primaryWebLink.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`${strings.openLink}: ${sourceDomain(content.primaryWebLink.url)}`}
+          aria-label={`${strings.openLink}: ${content.primaryWebLink.label}${
+            !primaryWebLinkLabelMatchesDomain ? `, ${primaryWebLinkDomain}` : ""
+          }`}
         >
-          {sourceDomain(content.primaryWebLink.url)} ↗
+          <span>{content.primaryWebLink.label}</span>
+          {!primaryWebLinkLabelMatchesDomain ? (
+            <span className="material-card-source-domain">
+              {primaryWebLinkDomain}
+            </span>
+          ) : null}
+          <span aria-hidden="true">↗</span>
         </a>
       ) : null}
       {content.remainingText ? (
         <MarkdownNotes
           value={content.remainingText}
           className="material-card-notes"
-          interactive={false}
+          allowExternalImages={false}
         />
       ) : null}
       {content.paperlessAttachments.length > 0 ? (

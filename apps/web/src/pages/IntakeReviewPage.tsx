@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   intakeDraftIssues,
   intakeErrorIssues,
@@ -11,7 +11,7 @@ import {
   type IntakeOmission,
   type IntakeRecord,
 } from "@machbar/shared";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useBlocker, useLocation, useNavigate, useParams, type BlockerFunction } from "react-router-dom";
 import { api, apiUrl, ApiError } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { useIdentity } from "../lib/identity";
@@ -139,7 +139,23 @@ function intakeDateKeys(
   return keys;
 }
 
-export function IntakeReviewPage() {
+function SourceReturn({ busy, shouldBlock }: { busy: boolean; shouldBlock: BlockerFunction }) {
+  const strings = useStrings();
+  const navigate = useNavigate();
+  useBlocker(shouldBlock);
+  return (
+    <button type="button" className="btn btn-ghost" disabled={busy} autoFocus onClick={() => navigate(-1)}>
+      {strings.intakeBackToSource}
+    </button>
+  );
+}
+
+export function IntakeReviewPage({ sourceKey = null, sourceDirty = false, onConsumed }: {
+  sourceKey?: string | null;
+  sourceDirty?: boolean;
+  onConsumed?: () => void;
+}) {
+  const hasSource = sourceKey !== null;
   const { id = "" } = useParams();
   const strings = useStrings();
   const navigate = useNavigate();
@@ -181,7 +197,7 @@ export function IntakeReviewPage() {
     taskDetail.close();
   };
   useEffect(() => () => refinementHandoffCleanupRef.current(), []);
-  const returnAction = refinementOrigin ? <button className="btn btn-ghost" onClick={() => returnFromRefinement()}>{refinementOrigin.targetType === "task" ? strings.backToTask : strings.backToProject}</button> : null;
+  const refinementReturn = refinementOrigin ? <button className="btn btn-ghost" onClick={() => returnFromRefinement()}>{refinementOrigin.targetType === "task" ? strings.backToTask : strings.backToProject}</button> : null;
   const returnedAppliedJobRef = useRef<string | null>(null);
   const timezone = useMemo(
     () => Intl.DateTimeFormat().resolvedOptions().timeZone || INTAKE_TIMEZONE,
@@ -208,6 +224,7 @@ export function IntakeReviewPage() {
   }, [applyError]);
   const [retryHint, setRetryHint] = useState("");
   const [changeRequestOpen, setChangeRequestOpen] = useState(false);
+  const changeRequestFormId = useId();
   const [changeRequest, setChangeRequest] = useState("");
   const [invalidDateKeys, setInvalidDateKeys] = useState<Set<string>>(() => new Set());
   const reminderRowIdsRef = useRef<Map<string, string[]>>(new Map());
@@ -269,6 +286,27 @@ export function IntakeReviewPage() {
   const applyingRef = useRef(false);
   const failedSnapshotRef = useRef<string | null>(null);
   const mutationBaselineRevisionRef = useRef<number | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const consumed = record?.status === "applied" || record?.status === "partially_applied";
+  useLayoutEffect(() => {
+    if (hasSource && consumed) onConsumed?.();
+  }, [hasSource, consumed, onConsumed]);
+  const discarded = useRef(false);
+  const shouldBlockReturn: BlockerFunction = ({ nextLocation }) => {
+    if (discarded.current) return false;
+    if (busy || record?.status === "applying") return true;
+    if (sourceDirty && nextLocation.key !== sourceKey) return !window.confirm(strings.captureDiscardWarning);
+    const dirty = retryHintDirtyRef.current || hasInvalidInputs ||
+      (latestDraftRef.current && JSON.stringify(latestDraftRef.current) !== cleanDraftSnapshotRef.current);
+    return Boolean(dirty) && !window.confirm(strings.intakeLeaveUnsaved);
+  };
+  const returnAction = hasSource && !consumed ? (
+    <SourceReturn busy={busy || record?.status === "applying"} shouldBlock={shouldBlockReturn} />
+  ) : refinementReturn;
   const issues = useMemo(
     () => (draft ? intakeDraftIssues(draft, {
       memberIds: members.map((member) => member.id),
@@ -370,7 +408,7 @@ export function IntakeReviewPage() {
     if (JSON.stringify(current) === cleanDraftSnapshotRef.current) return true;
     if (JSON.stringify(current) === failedSnapshotRef.current) return false;
     const save = (async () => {
-      while (latestDraftRef.current) {
+      while (mounted.current && latestDraftRef.current) {
         const nextDraft = latestDraftRef.current;
         const snapshot = JSON.stringify(nextDraft);
         if (snapshot === cleanDraftSnapshotRef.current) return true;
@@ -408,6 +446,7 @@ export function IntakeReviewPage() {
     } finally {
       savePromiseRef.current = null;
       if (
+        mounted.current &&
         !applyingRef.current &&
         !conflictPendingRef.current &&
         latestDraftRef.current &&
@@ -443,11 +482,11 @@ export function IntakeReviewPage() {
 
   const enabledProposalCount = (draft?.calendarEvents.filter((event) => event.enabled).length ?? 0) +
     (draft?.workItems.filter((item) => item.enabled).length ?? 0);
-  if (state.loading && !record) return <LoadingState />;
+  if (state.loading && !record) return <>{returnAction}<LoadingState /></>;
   if (state.error && !record) {
     return <section className="card stack" role="alert">{returnAction}<h1>{strings.intakeExpired}</h1><p>{state.error}</p><Link className="btn" to="/today">{strings.toMachbar}</Link></section>;
   }
-  if (!record) return null;
+  if (!record) return returnAction;
   const diagnosticHref = apiUrl(`/intake/${encodeURIComponent(id)}`);
   const errorIssues = responseIssues.length > 0 ? responseIssues : intakeErrorIssues(record.error);
 
@@ -629,8 +668,13 @@ export function IntakeReviewPage() {
     setBusy(true);
     try {
       await api.deleteIntake(id);
+      if (!mounted.current) return;
+      discarded.current = true;
+      onConsumed?.();
       if (refinementOrigin) returnFromRefinement();
       else navigate("/today");
+    } catch (cause) {
+      setSaveError(localizedErrorMessage(cause, strings));
     } finally { setBusy(false); }
   };
   if (record.status === "analysis_failed" && !draft && !record.refinement?.proposal) {
@@ -713,9 +757,43 @@ export function IntakeReviewPage() {
   if (record.refinement?.proposal && ["ready", "analysis_failed"].includes(record.status)) {
     return <WorkRefinementReview record={record} {...(refinementOrigin ? { onReturn: () => returnFromRefinement() } : {})} onChange={(next) => { recordRef.current = next; revisionRef.current = next.revision; setRecord(next); }} />;
   }
-  if (!draft) return <LoadingState />;
+  if (!draft) return <>{returnAction}<LoadingState /></>;
   return (
     <section className="stack intake-review">
+      <div className="intake-approval-bar">
+        <div className="intake-approval-actions">
+          {returnAction}
+          <button
+            type="button"
+            className="btn btn-primary intake-approval-button"
+            disabled={busy || record.status !== "ready" || hasInvalidInputs || (!canAcceptIncomplete && selectedIssues.length > 0)}
+            onClick={() => void applyInitial(canAcceptIncomplete)}
+          >
+            {canAcceptIncomplete ? strings.intakeAcceptIncomplete :
+              record.breakdown ? strings.taskBreakdownApply : strings.intakeApplyCount(enabledProposalCount)}
+          </button>
+        </div>
+      </div>
+      {canAcceptIncomplete ? (
+        <div className="intake-approval-summary stack">
+          {omissionSummaries.length > 0 ? (
+            <>
+              <strong>{strings.intakeOmissions}</strong>
+              <ul>
+                {omissionSummaries.map((summary, index) => <li key={`${summary}-${index}`}>{summary}</li>)}
+              </ul>
+            </>
+          ) : null}
+          {normalizedSecondsCount > 0 ? (
+            <small>{strings.intakeTimestampSecondsAdded(normalizedSecondsCount)}</small>
+          ) : null}
+          {inferredTimezones.map((inferredTimezone) => (
+            <small key={inferredTimezone}>
+              {strings.intakeTimestampTimezoneAdded(inferredTimezone)}
+            </small>
+          ))}
+        </div>
+      ) : null}
       {record.status === "queued" || record.status === "analyzing" ? (
         <section className="card stack" role="status">
           <h2>{strings.intakeProcess}</h2>
@@ -811,76 +889,42 @@ export function IntakeReviewPage() {
           <IntakeDiagnosticLink href={diagnosticHref} />
         </section>
       ) : null}
-      {canAcceptIncomplete ? (
-        <div className="intake-approval-summary stack">
-          {omissionSummaries.length > 0 ? (
-            <>
-              <strong>{strings.intakeOmissions}</strong>
-              <ul>
-                {omissionSummaries.map((summary, index) => <li key={`${summary}-${index}`}>{summary}</li>)}
-              </ul>
-            </>
-          ) : null}
-          {normalizedSecondsCount > 0 ? (
-            <small>{strings.intakeTimestampSecondsAdded(normalizedSecondsCount)}</small>
-          ) : null}
-          {inferredTimezones.map((inferredTimezone) => (
-            <small key={inferredTimezone}>
-              {strings.intakeTimestampTimezoneAdded(inferredTimezone)}
-            </small>
-          ))}
-        </div>
-      ) : null}
-      <div className="intake-approval-bar">
-        <div className="intake-approval-actions">
-          {canAcceptIncomplete ? (
-            <button
-              type="button"
-              className="btn btn-primary intake-approval-button"
-              disabled={busy || record.status !== "ready" || hasInvalidInputs}
-              onClick={() => void applyInitial(true)}
-            >
-              {strings.intakeAcceptIncomplete}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary intake-approval-button"
-              disabled={busy || record.status !== "ready" || selectedIssues.length > 0 || hasInvalidInputs}
-              onClick={() => void applyInitial(false)}
-            >
-              {record.breakdown ? strings.taskBreakdownApply : strings.intakeApplyCount(enabledProposalCount)}
-            </button>
-          )}
+      <div className="row">
+        <button
+          type="button"
+          className="btn intake-discard-button"
+          disabled={busy || record.status !== "ready"}
+          onClick={() => void discard()}
+        >
+          {strings.intakeDiscard}
+        </button>
+        {record.status === "ready" ? (
           <button
             type="button"
-            className="btn intake-discard-button"
-            disabled={busy || record.status !== "ready"}
-            onClick={() => void discard()}
+            className="btn"
+            disabled={busy}
+            onClick={() => {
+              setChangeRequest(retryHintDirtyRef.current ? retryHint : record.retryHint ?? "");
+              setChangeRequestOpen(true);
+            }}
           >
-            {strings.intakeDiscard}
+            {strings.intakeRequestChanges}
           </button>
-          {record.status === "ready" ? (
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => {
-                setChangeRequest(retryHintDirtyRef.current ? retryHint : record.retryHint ?? "");
-                setChangeRequestOpen(true);
-              }}
-            >
-              {strings.intakeRequestChanges}
-            </button>
-          ) : null}
-        </div>
+        ) : null}
       </div>
       {changeRequestOpen && record.status === "ready" ? (
         <BottomSheet
           title={strings.intakeRequestChanges}
-          onClose={() => setChangeRequestOpen(false)}
+          closeDisabled={busy}
+          onClose={() => { if (!busy) setChangeRequestOpen(false); }}
+          headerActions={
+            <button type="submit" form={changeRequestFormId} className="btn btn-primary" disabled={busy}>
+              {strings.intakeReprocess}
+            </button>
+          }
         >
           <form
+            id={changeRequestFormId}
             className="stack"
             onSubmit={(event) => {
               event.preventDefault();
@@ -898,19 +942,9 @@ export function IntakeReviewPage() {
                 onChange={(event) => setChangeRequest(event.target.value)}
               />
             </label>
-            <div className="intake-approval-actions">
-              <button
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={() => setChangeRequestOpen(false)}
-              >
-                {strings.cancel}
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                {strings.intakeReprocess}
-              </button>
-            </div>
+            <button type="button" className="btn" disabled={busy} onClick={() => setChangeRequestOpen(false)}>
+              {strings.cancel}
+            </button>
           </form>
         </BottomSheet>
       ) : null}

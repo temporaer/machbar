@@ -59,6 +59,7 @@ export function CleanupRoundActionSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
+  const formId = useId();
   const textId = useId();
 
   const current = target.data?.item ?? null;
@@ -150,13 +151,22 @@ export function CleanupRoundActionSheet({
   const showText = flow.kind === "addCriterion" || flow.kind === "appendNotes" || flow.kind === "clarifyAdmin";
 
   return (
-    <BottomSheet title={heading} onClose={() => !busy && onClose()}>
+    <BottomSheet
+      title={heading}
+      onClose={() => !busy && onClose()}
+      headerActions={current ? (
+        <button type="submit" form={formId} className="btn btn-primary" disabled={!ready || busy}>
+          {confirmLabel}
+        </button>
+      ) : null}
+    >
       {target.loading && !current ? (
         <LoadingState />
       ) : !current ? (
         <ErrorState message={target.error ?? strings.cleanupRoundItemMissing} onRetry={target.reload} />
       ) : (
         <form
+          id={formId}
           className="stack cleanup-flow"
           onSubmit={(event) => {
             event.preventDefault();
@@ -187,9 +197,6 @@ export function CleanupRoundActionSheet({
             </p>
           ) : null}
           <div className="row">
-            <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
-              {confirmLabel}
-            </button>
             <button type="button" className="btn" disabled={busy} onClick={onClose}>
               {strings.cancel}
             </button>

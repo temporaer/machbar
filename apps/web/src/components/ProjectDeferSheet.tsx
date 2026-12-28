@@ -90,6 +90,16 @@ export function ProjectDeferSheet({
   return (
     <BottomSheet
       title={story.status === "active" ? strings.deferProject : story.status === "archived" ? strings.restoreProjectToBacklog : strings.revisit}
+      headerActions={customDate ? (
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={saving || !timezoneLoaded || !dateValid}
+          onClick={() => commitDate(revisitDate)}
+        >
+          {strings.save}
+        </button>
+      ) : null}
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -165,14 +175,6 @@ export function ProjectDeferSheet({
                 onValidityChange={setDateValid}
                 disabled={saving || !timezoneLoaded}
               />
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={saving || !timezoneLoaded || !dateValid}
-                onClick={() => commitDate(revisitDate)}
-              >
-                {strings.save}
-              </button>
             </div>
           ) : null}
         </div>

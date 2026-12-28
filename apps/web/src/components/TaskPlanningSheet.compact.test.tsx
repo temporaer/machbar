@@ -194,7 +194,9 @@ describe("compact planning", () => {
     openSection(section("planning-scheduled"));
     fireEvent.change(screen.getByLabelText("Geplant für"), { target: { value: "20.10.2026" } });
     fireEvent.blur(screen.getByLabelText("Geplant für"));
-    await user.click(screen.getByRole("button", { name: "Speichern" }));
+    const save = screen.getByRole("button", { name: "Speichern" });
+    expect(save.closest(".sheet-header")).not.toBeNull();
+    await user.click(save);
     await user.click(await screen.findByRole("button", { name: "Meine Änderung beibehalten" }));
     openSection(section("planning-prerequisites"));
     await user.click(screen.getByRole("button", { name: "#2" }));

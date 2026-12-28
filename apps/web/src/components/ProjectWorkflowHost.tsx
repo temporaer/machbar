@@ -21,6 +21,8 @@ import { useLocation, useNavigate } from "react-router-dom";
 import type { WorkRefinementOrigin } from "../lib/taskDetailContext";
 import { BottomSheet } from "./BottomSheet";
 import { isReadAccessError, isStaleWriteConflict, localizedErrorMessage } from "../lib/errorMessage";
+import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
+import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
 
 /**
  * Project counterpart of `TaskWorkflowHost.tsx` — the single place that
@@ -49,8 +51,10 @@ function ProjectWorkflowContent({
 }) {
   const workflow = useProjectWorkflow();
   const strings = useStrings();
-  const { members } = useIdentity();
+  const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const projectActions = useProjectActions();
+  const handoffState = useResponsibilityHandoffs(authEnabled && authenticated && opening.kind === "assignDriver", currentMemberId);
+  const handoffActions = useResponsibilityHandoffActions();
   const location = useLocation();
   const navigate = useNavigate();
   const mounted = useRef(false);
@@ -68,6 +72,11 @@ function ProjectWorkflowContent({
   const isCurrent = () => mounted.current && currentOpeningId.current === openingId;
   const [endedError, setEndedError] = useState<string | null>(null);
   const [requirementsEpoch, setRequirementsEpoch] = useState(0);
+  const pendingHandoff = opening.kind === "assignDriver"
+    ? handoffState.handoffs.find((handoff) =>
+        handoff.entityType === "project" && handoff.workItemId === opening.projectId &&
+        handoff.direction === "outgoing" && handoff.status === "pending")
+    : undefined;
   const ended = useRef(false);
   const endOnDenied = (cause: unknown) => {
     if (isCurrent() && isReadAccessError(cause)) {
@@ -183,7 +192,25 @@ function ProjectWorkflowContent({
           value={story.ownerMemberId}
           unassignedLabel={canClearDriver(story) ? strings.noDriver : null}
           hint={canClearDriver(story) ? undefined : strings.driverLockedHint}
+          canOffer={authEnabled && authenticated &&
+            handoffState.loading === false && handoffState.error === null && handoffState.refreshError === null &&
+            currentMemberId !== null && story.ownerMemberId === currentMemberId &&
+            story.status !== "completed" && story.status !== "archived" &&
+            story.privacyOwnerMemberId == null}
+          excludeMemberId={currentMemberId}
+          pendingRecipientName={pendingHandoff
+            ? members.find((member) => member.id === pendingHandoff.recipientMemberId)?.name ?? strings.unknownMember
+            : null}
+          handoffLoading={handoffState.loading}
+          handoffError={handoffState.error ?? handoffState.refreshError}
+          onRetryHandoffs={handoffState.reload}
+          onWithdraw={pendingHandoff
+            ? async () => { await handoffActions.resolve(pendingHandoff.id, "withdraw"); }
+            : undefined}
           onClose={close}
+          onOffer={async (recipientMemberId) => {
+            await run(() => projectActions.offerResponsibility(story, recipientMemberId));
+          }}
           onSelect={async (ownerMemberId) => {
             await run(() => projectActions.assignDriver(story, ownerMemberId));
           }}

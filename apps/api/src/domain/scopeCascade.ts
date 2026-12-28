@@ -6,8 +6,8 @@ import { nowIso } from "./workItemShared.js";
 
 /** Cascade a root scope change without carrying private project drivers into
  * household backlog. Task owners and drivers on non-backlog projects remain. */
-export function cascadeDescendantScope(db: Db, descendantIds: number[], scope: WorkItemScope): void {
-  if (descendantIds.length === 0) return;
+export function cascadeDescendantScope(db: Db, descendantIds: number[], scope: WorkItemScope): number[] {
+  if (descendantIds.length === 0) return [];
   const ownerlessBacklogProjects = scope === "household"
     ? db.select({ id: schema.workItems.id })
         .from(schema.workItems)
@@ -38,4 +38,5 @@ export function cascadeDescendantScope(db: Db, descendantIds: number[], scope: W
       updatedAt,
     }).where(inArray(schema.workItems.id, ownerlessBacklogProjects)).run();
   }
+  return ownerlessBacklogProjects;
 }

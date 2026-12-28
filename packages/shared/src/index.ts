@@ -71,6 +71,8 @@ export const notificationKinds = [
   "project_assigned",
   "task_reminder",
   "context_entered",
+  "responsibility_handoff_batch",
+  "critical_attention_batch",
 ] as const;
 export const pushNotificationPreferenceKinds = [
   "task_reminder",
@@ -135,6 +137,14 @@ export type ApiErrorCode =
   | "descendants_policy_required"
   | "external_wait_recurring_forbidden"
   | "external_wait_status_invalid"
+  | "handoff_already_resolved"
+  | "handoff_not_actionable"
+  | "handoff_owner_required"
+  | "handoff_participant_required"
+  | "handoff_recipient_invalid"
+  | "handoff_stale"
+  | "handoff_not_found"
+  | "member_required"
   | "internal_error"
   | "integration_authentication_required"
   | "integration_token_revoked"
@@ -147,10 +157,16 @@ export type ApiErrorCode =
   | "reflection_briefing_query_invalid"
   | "reflection_work_scope_forbidden"
   | "member_oidc_managed"
+  | "mcp_agent_client_already_registered"
+  | "mcp_agent_permission_required"
+  | "mcp_agent_reregistration_not_allowed"
   | "mcp_oauth_insufficient_scope"
   | "mcp_oauth_invalid_token"
+  | "mcp_oauth_invalid_issuer"
   | "mcp_oauth_member_unlinked"
+  | "mcp_oauth_not_configured"
   | "mcp_oauth_provider_unavailable"
+  | "mcp_rate_limit_exceeded"
   | "oidc_callback_rejected"
   | "oidc_browser_mismatch"
   | "oidc_flow_expired"
@@ -308,6 +324,7 @@ export interface PaperlessIntegrationStatus {
 
 export interface ActivityEventMetadata {
   changedFields?: string[];
+  responsibilityHandoffId?: number;
   previousStatus?: TaskStatus | ProjectStatus;
   nextStatus?: TaskStatus | ProjectStatus;
   before?: ActivityStateSnapshot;
@@ -364,6 +381,7 @@ export const activityDigestCategories = [
 export type ActivityDigestCategory = (typeof activityDigestCategories)[number];
 
 export const activityDigestEntryKinds = [
+  "responsibility_handoff_accepted",
   "task_assigned",
   "task_unassigned",
   "task_executable",
@@ -1021,6 +1039,13 @@ export interface McpAgent {
   memberId: number;
   privacyOwnerMemberId?: number | null;
   scope: WorkItemScope;
+  credentialType: "bearer" | "pocket_id";
+  issuerUrl: string | null;
+  clientId: string | null;
+  canRead: boolean;
+  canWrite: boolean;
+  canReregister?: boolean;
+  resetUnsafe?: boolean;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
@@ -1028,7 +1053,7 @@ export interface McpAgent {
 
 export interface McpAgentToken {
   agent: McpAgent;
-  token: string;
+  token: string | null;
   endpoint: string;
 }
 

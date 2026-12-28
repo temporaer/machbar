@@ -42,10 +42,6 @@ const ALLOWED_MUTATION_CALLERS = new Map([
     "apps/web/src/lib/useProjectActions.tsx",
     new Set(PROJECT_MUTATIONS),
   ],
-  [
-    "apps/web/src/pages/SharePage.tsx",
-    new Set(["updateTask", "updateProject"]),
-  ],
 ]);
 
 const DEPRECATED_NAMES = new Map([

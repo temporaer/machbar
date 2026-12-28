@@ -89,6 +89,8 @@ const notificationKinds = [
   "project_assigned",
   "task_reminder",
   "context_entered",
+  "responsibility_handoff_batch",
+  "critical_attention_batch",
 ] as const satisfies readonly NotificationKind[];
 
 const notificationEntityTypes = [
@@ -106,6 +108,13 @@ export const members = sqliteTable("members", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull().unique(),
   color: text("color").notNull(),
+});
+
+export const memberForegroundPresence = sqliteTable("member_foreground_presence", {
+  memberId: integer("member_id")
+    .primaryKey()
+    .references(() => members.id, { onDelete: "cascade" }),
+  lastForegroundAt: text("last_foreground_at").notNull(),
 });
 
 export const memberActivityDigestState = sqliteTable(
@@ -387,7 +396,17 @@ export const mcpAgents = sqliteTable(
       .notNull()
       .references(() => members.id, { onDelete: "cascade" }),
     scope: text("scope", { enum: ["household", "work"] }).notNull(),
-    tokenHash: text("token_hash").notNull().unique(),
+    credentialType: text("credential_type", {
+      enum: ["bearer", "pocket_id"],
+    })
+      .notNull()
+      .default("bearer"),
+    tokenHash: text("token_hash").unique(),
+    issuerUrl: text("issuer_url"),
+    clientId: text("client_id"),
+    canRead: integer("can_read", { mode: "boolean" }).notNull().default(true),
+    canWrite: integer("can_write", { mode: "boolean" }).notNull().default(true),
+    iatNotBefore: integer("iat_not_before"),
     createdAt: text("created_at")
       .notNull()
       .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
@@ -397,7 +416,46 @@ export const mcpAgents = sqliteTable(
   (t) => [
     index("mcp_agents_member_idx").on(t.memberId),
     index("mcp_agents_active_idx").on(t.revokedAt),
+    uniqueIndex("mcp_agents_active_client_idx")
+      .on(t.issuerUrl, t.clientId)
+      .where(sql`credential_type = 'pocket_id' AND revoked_at IS NULL`),
   ],
+);
+
+export const mcpAgentAudit = sqliteTable(
+  "mcp_agent_audit",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+    memberId: integer("member_id").notNull(),
+    agentId: integer("agent_id"),
+    clientId: text("client_id"),
+    credentialType: text("credential_type", {
+      enum: ["bearer", "pocket_id", "delegated"],
+    }).notNull(),
+    scope: text("scope", { enum: ["household", "work"] }).notNull(),
+    toolName: text("tool_name").notNull(),
+    succeeded: integer("succeeded", { mode: "boolean" }).notNull(),
+  },
+  (t) => [
+    index("mcp_agent_audit_created_at_idx").on(t.createdAt, t.id),
+    index("mcp_agent_audit_member_idx").on(t.memberId, t.createdAt, t.id),
+    index("mcp_agent_audit_agent_idx").on(t.agentId, t.createdAt, t.id),
+  ],
+);
+
+export const mcpClientReservations = sqliteTable(
+  "mcp_client_reservations",
+  {
+    issuerUrl: text("issuer_url").notNull(),
+    clientId: text("client_id").notNull(),
+    ownerMemberId: integer("owner_member_id"),
+    lastObservedAt: integer("last_observed_at"),
+    lastAcceptedIat: integer("last_accepted_iat"),
+  },
+  (t) => [primaryKey({ columns: [t.issuerUrl, t.clientId] })],
 );
 
 export const pushSubscriptions = sqliteTable(
@@ -764,6 +822,30 @@ export const notificationEvents = sqliteTable(
   ],
 );
 
+/** Durable, privacy-scoped responsibility offers and their resolution history. */
+export const responsibilityHandoffs = sqliteTable(
+  "responsibility_handoffs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    workItemId: integer("work_item_id").notNull(),
+    entityType: text("entity_type", { enum: ["task", "project"] }).notNull(),
+    requesterMemberId: integer("requester_member_id").notNull().references(() => members.id, { onDelete: "cascade" }),
+    recipientMemberId: integer("recipient_member_id").notNull().references(() => members.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["pending", "accepted", "declined", "withdrawn", "superseded", "stale"] }).notNull(),
+    requestedAt: text("requested_at").notNull(),
+    resolvedAt: text("resolved_at"),
+    resolvedByMemberId: integer("resolved_by_member_id").references(() => members.id, { onDelete: "set null" }),
+    revisionAtRequest: integer("revision_at_request").notNull(),
+    overduePushCoveredAt: text("overdue_push_covered_at"),
+    attentionAcknowledgedAt: text("attention_acknowledged_at"),
+  },
+  (t) => [
+    index("responsibility_handoffs_recipient_idx").on(t.recipientMemberId, t.status, t.requestedAt),
+    index("responsibility_handoffs_requester_idx").on(t.requesterMemberId, t.status, t.requestedAt),
+    uniqueIndex("responsibility_handoffs_one_pending_per_item").on(t.workItemId).where(sql`${t.status} = 'pending'`),
+  ],
+);
+
 export const contributionEvents = sqliteTable(
   "contribution_events",
   {
@@ -1047,6 +1129,24 @@ export const notificationDeliveries = sqliteTable(
       t.notificationEventId,
       t.pushSubscriptionId,
     ),
+  ],
+);
+
+export const criticalAttentionCoverage = sqliteTable(
+  "critical_attention_coverage",
+  {
+    memberId: integer("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    coverageKey: text("coverage_key").notNull(),
+    notificationEventId: integer("notification_event_id")
+      .notNull()
+      .references(() => notificationEvents.id, { onDelete: "cascade" }),
+    coveredAt: text("covered_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.memberId, t.coverageKey] }),
+    index("critical_attention_coverage_event_idx").on(t.notificationEventId),
   ],
 );
 

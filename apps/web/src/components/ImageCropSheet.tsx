@@ -138,7 +138,20 @@ export function ImageCropSheet({
 
   const edge = strings.cropEdge;
   return (
-    <BottomSheet title={strings.cropImage} onClose={onClose}>
+    <BottomSheet
+      title={strings.cropImage}
+      onClose={onClose}
+      headerActions={
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!ready || applying}
+          onClick={() => void apply()}
+        >
+          {applying ? strings.cropApplying : strings.applyCrop}
+        </button>
+      }
+    >
       <div className="stack image-crop-sheet">
         <div className="image-crop-preview" aria-busy={!ready && !error}>
           {preparedUrl ? (
@@ -207,14 +220,6 @@ export function ImageCropSheet({
             onClick={() => setCrop(initialCrop)}
           >
             {strings.cropReset}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!ready || applying}
-            onClick={() => void apply()}
-          >
-            {applying ? strings.cropApplying : strings.applyCrop}
           </button>
         </div>
       </div>

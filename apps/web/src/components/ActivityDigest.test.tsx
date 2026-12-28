@@ -102,6 +102,18 @@ describe("ActivityDigest", () => {
     expect(container.querySelector(".activity-digest")).toBeNull();
   });
 
+  it("renders a handoff acceptance without a work-item link", async () => {
+    mockedGetDigest.mockResolvedValue(digest([{
+      ...entry(1),
+      kind: "responsibility_handoff_accepted",
+      params: {},
+      primary: null,
+    }]));
+    renderDigest();
+    expect(await screen.findByText("Sarah hat eine Übergabe angenommen.")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("shows a retryable error when the initial fetch fails", async () => {
     mockedGetDigest.mockRejectedValue(new Error("offline"));
     renderDigest();

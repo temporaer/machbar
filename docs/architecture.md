@@ -25,6 +25,27 @@ Moving a root captured Inbox action into a task or project remains an explicit
 classification: the moved action becomes actionable and its clarification flag
 clears. This does not activate the destination or any parked ancestor.
 
+## Responsibility handoffs
+
+Handoffs are durable participant-scoped requests, not an ownership change until
+the recipient accepts. `responsibilityHandoffs.ts` owns offer, accept, decline,
+withdrawal, acknowledgement, and history; acceptance delegates to the existing
+revision-safe task or project mutation. Task/project CRUD, lifecycle commands,
+scope changes, structural moves, conversions, and deletion retire pending
+requests when their item, revision, effective owner, or actionability changes.
+List reads and overdue notification enqueue/dispatch reconcile stale requests
+before exposing or notifying them. The participant-filtered API keeps private
+work details hidden until the recipient has access, while declined sender
+attention can be acknowledged without removing either participant's history.
+Work-scope acceptance activity carries the handoff ID and is projected only
+to its participants without a work-item title, link, or state snapshot. The
+feed and digest share that provenance check, independently of later edits or
+privacy changes. Other handoff activity protected by work scope or current or
+recorded durable privacy requires an authenticated viewer in both feed and
+digest; ordinary activity visibility is unchanged.
+Today and the task/project owner workflow hosts share the same handoff read and
+resolution actions.
+
 ## AI clarification and reviewed application
 
 `canBreakDownTask` in the shared intake contract owns target eligibility for
@@ -45,7 +66,11 @@ instructions.
 
 Generation reuses Home Assistant `intake_analyze` and the structured intake plan.
 Intake, breakdown, and cleanup-round prompts share actionability, sizing, and
-finite-outcome guidance from `aiWorkGuidance.ts`, plus household AI context.
+finite-outcome guidance generated into `aiWorkGuidance.ts` from the versioned
+`skills/DOCTRINE.md`, plus household AI context. Portable Intake, Refinement,
+Review and Planning skills share that source; their packaging and limitations
+are described in `skills/README.md`. Planning is a new workflow, not an HA
+prompt migration. HA's lack of live lookup remains an adapter-specific limit.
 Source notes and existing children are data, not instructions. No web research
 is assumed.
 
@@ -204,11 +229,12 @@ system, or AI assistant. A person starts **Verarbeiten** from Quick Add or the
 share target. Machbar stores a short-lived intake job and asks the paired Home
 Assistant integration to run the configured AI Task entity:
 
-Quick Add opens the title composer immediately. Photo, file, and **Verarbeiten**
-remain secondary actions from that composer. Switching to AI intake keeps the
-task draft mounted; cancelling intake returns to the same draft. Successful
-task capture resets the composer and shows the created item with an **Öffnen**
-command routed through `useWorkItemCommands()`.
+Quick Add opens the title composer immediately. Its photo/file mode stages a
+source before the user chooses manual task capture or AI processing. The
+staged file and separate manual and assisted drafts survive mode switches;
+neither path submits automatically. Text intake retains its own draft.
+Successful task capture resets the composer and shows the created item with an
+**Öffnen** command routed through `useWorkItemCommands()`.
 
 ```text
 Quick Add / SharePage
@@ -858,6 +884,28 @@ identity fields. An explicit `scope=all` may broaden the Today read projection,
 but never changes mutation attribution. Normal household owner assignment
 remains collaborative rather than becoming a per-record ACL.
 
+The identity-scoped `RefreshProvider` reports foreground presence through
+`api.recordForegroundPresence` and `POST /api/presence/foreground`, aborting
+its requests when that scope retires. `apps/api/src/routes/presence.ts` binds
+the report to the session member and
+session cookie, uses server time, throttles writes, and retains the latest
+member-wide timestamp across devices in `member_foreground_presence`. Only a
+visible authenticated app visit/return or visible periodic check reports
+presence; ordinary API, machine, SSE, and background requests do not. New
+members have no inactivity baseline until a real foreground visit. The
+critical-attention push fallback in `apps/api/src/notifications/criticalAttention.ts`
+reuses the viewer-aware graph, Today agenda eligibility, and the notification
+outbox after 24 hours without foreground presence. The notification runner
+enqueues it and `apps/api/src/notifications/delivery.ts` revalidates and
+dispatches it. Its
+`critical_attention_coverage` rows make each deadline/urgency or handoff
+coverage durable; the runner rechecks presence, current eligibility, and
+subscriptions before dispatch and retry. Compatible pending handoff and
+critical-attention events are coalesced per device at dispatch without changing
+event membership; each successful device receives durable receipts for the
+represented events. Payloads contain aggregate counts, not work titles, and a
+foreground visit does not acknowledge activity or handoff attention.
+
 ### Home Assistant
 
 The HACS integration exchanges a short-lived pairing code for a hashed,
@@ -878,16 +926,49 @@ web UI. Only the SHA-256 token hash is stored in `mcp_agents`; the raw token is
 shown once and then sent as an `Authorization: Bearer` header. Every credential
 is permanently bound to its creator and to either the `household` or `work`
 scope. Tool handlers enforce that boundary before reads and mutations.
+ChatGPT Sites can use the same MCP tool contract through a member-bound Pocket
+ID machine client; no separate Machbar-side proxy, task model or write
+abstraction is needed. The Site adapter and its caller authorization remain
+separate from Machbar.
 
-When `MCP_OAUTH_ENABLED=true`, the same endpoint also accepts delegated Pocket
-ID API access tokens. Machbar validates the JWT signature through the
-discovered JWKS, configured issuer, exact `/api/mcp` audience, expiry, and
-fixed `machbar:mcp:household` scope, then maps the immutable `(issuer, sub)`
-pair to an already-linked member. OAuth is household-only and never provisions
-or updates a member; work access remains limited to explicit agent
-credentials. `apps/api/src/auth/routes.ts` is the common credential boundary,
-while `apps/api/src/mcp/tools.ts` remains independent of the credential
-mechanism.
+When `MCP_OAUTH_ENABLED=true`, the same endpoint accepts both delegated Pocket
+ID API access tokens and client-credentials tokens. Delegated tokens retain
+the fixed `machbar:mcp:household` scope and map the immutable `(issuer, sub)`
+pair to an already-linked member. A machine token must have Pocket ID v3.4's
+client subject (`client-<client_id>`), matching `client_id`, exact
+`${OIDC_PUBLIC_URL}/api/mcp` audience, a valid signature/expiry, and matching
+`scope`/`scp` operation grants. Machbar maps the configured issuer/client ID
+to an existing member and one fixed work/household scope; it never infers a
+human from the machine subject or accepts caller-supplied member IDs. Every
+request rechecks the active mapping, so local revocation applies to still-live
+JWTs. Issuer/client IDs are durably reserved to their original member even
+after revocation or member deletion. Re-registration is disabled because the
+deployed Pocket ID contract provides no verifiable maximum issuer-clock lead:
+an unseen, previously issued token with a future `iat` could become valid
+under replacement grants later. Accepted-token issuance ceilings and local
+timestamps cannot prove the never-revive guarantee. Register a new Pocket ID
+client with a new client ID instead. Active mappings from the old re-registration
+path carry a persisted `iat` cutoff and are rejected; original active mappings
+without a cutoff and their immediate revocation behavior are unchanged. Tool
+discovery and calls enforce the intersection of token operation scopes and the
+mapping's local grants. The shared policy excludes goal, intervention,
+observation, assessment, and Goal Coach tools before both discovery and handler
+dispatch for all machine mappings; existing named agents and delegated agents
+retain their existing member-scoped access. Mutations are audited against the
+mapped member and client/agent without storing arguments.
+`apps/api/src/auth/routes.ts` is the common credential boundary, while
+`apps/api/src/auth/mcpRequestBoundary.ts` trusts forwarded addresses only from
+configured proxy peers and applies bounded source/source-agent request limits.
+The early `onRequest` hook authenticates before body parsing; the post-parse
+hook revalidates the credential, member, scope, client mapping and grants before
+dispatch without charging quotas again. The route has a 1 MiB body limit,
+request-local 30-second idle timeout, and 60-second total request deadline.
+Live rate-limit buckets are retained until expiry; new identities are rejected
+when the bounded table is full. `apps/api/src/mcp/tools.ts` keeps tool policy
+independent of credential validation.
+Automatic request logs omit query strings. Unexpected tool-handler errors are
+replaced with a generic tool error; expected client-facing domain errors retain
+their messages, and failed mutation audit records remain attributed.
 
 Protected-resource metadata is permanent resource-server behavior. The
 Machbar authorization-server metadata and `/api/mcp/oauth/authorize` route are
@@ -899,7 +980,16 @@ secrets, authorization codes, or refresh tokens.
 
 `apps/api/src/mcp/tools.ts` is an adapter over the same graph projections,
 domain commands, revision checks, and transaction boundaries used by REST
-routes. MCP must not become a second mutation architecture.
+routes. Explicit note replacements use task/project updates, dependency edits
+use `taskCapabilities.ts`, and targeted project criterion edits use
+`acceptanceCriteria.ts` under a transactional project revision check. Each MCP
+call is an independent command, not an atomic multi-operation refinement.
+Project search pages the member-visible graph by stable project ID,
+matches titles and notes without returning notes, and includes terminal projects
+only when explicitly filtered. The household AI context MCP read reuses
+`getHouseholdAiContext` and is limited to household-scope readers; context text
+is background data and grants no access to work or private items. MCP must not
+become a second mutation architecture.
 
 ---
 
@@ -1458,9 +1548,9 @@ consumer sheet closes. Provider retirement isolates that owner from a new
 identity; local callbacks and state still require their own lifetime guards.
 
 Presentation components call those paths instead of rebuilding revision,
-refresh, and error handling. Unique workflows such as SharePage's append/date
-conflict behavior stay local because they do not duplicate an established
-action contract.
+refresh, and error handling. SharePage presents the append/date conflict;
+`shareNoteAction` decides whether confirmation is needed and `appendSharedNotes`
+uses the existing revision-aware task mutation or append endpoint.
 
 ### Server-confirmed interactions
 
@@ -1776,10 +1866,16 @@ keeps those Machbar routes as the primary action and adds a secondary direct
 Paperless-ngx document-detail link for metadata/archive editing.
 
 Global material capture starts in `QuickAdd` but keeps the selected browser
-`File` local. `CaptureForm.prepareNotes` uploads immediately before its task
-create call, so abandoning capture before commit creates no Paperless document.
-Successful uploads are retained across create retries. Capture always creates
-a task; project promotion remains the separate `task.convertToProject`
+`File` local. The task and Material forms keep independent drafts and share
+Quick Add's deferred upload, so abandoning capture before commit creates no
+Paperless document. Successful uploads are retained across create retries.
+The Direct editor exposes project selection immediately. Its additional
+details disclosure retains owner, context, scheduling, deadline and optional
+priority while collapsed. `PriorityChoiceGroup` is shared with the task
+priority editor; no selection means no priority, not a default ranking.
+`MaterialCapture` takes literal title and notes and preselects the launching
+project only once, after a successful read. It never parses task modifiers or
+falls back to standalone material. Project promotion remains the separate `task.convertToProject`
 workflow. `CaptureForm` is also the sole frontend application point for Machbar short
 syntax and its compact metadata modifiers. `apps/web/src/lib/captureSyntax.ts`
 owns React-free lexical detection,
@@ -1809,6 +1905,45 @@ opens the existing `SharePage` with an opaque pending ID. The ID remains in the
 OIDC `returnTo` URL, and `pendingShareTarget.ts` removes the staged payload only
 after SharePage has created or updated its selected destination. The service
 worker never forwards the operating-system POST or bypasses API authentication.
+SharePage presents material filing, task capture, note append, and AI intake as
+separate intents. Its persistent action header and independently scrolling body
+follow visual viewport resize and pan, so keyboard-reduced space does not hide
+the current confirmation. Switching intents retains the shared and capture drafts.
+`useMaterialDestination` derives material targets, recents and search from the
+caller's project/task projections. It retains the chosen project identity during
+refresh, suspends unavailable reads, and requires reselection after a confirmed
+move or removal. `MaterialDestination` shares search, recents and breadcrumbs
+between Share and Quick Add. `useMaterialFiling` owns the reads, pending guard,
+retry identity and invalidation for both. Quick Add rechecks the live selection
+after upload; Share submits its original selection for the server to verify,
+never a replacement derived from a newer read. `fileMaterial` supplies the selected parent's expected project
+to the existing task-create command. Its transaction rejects a parent that is no
+longer reference material in that project, before any write or notification;
+the user must choose a destination again after a conflict. Ordinary child
+creation remains unchanged.
+
+`useCaptureNotes` prepares notes only at manual submission. It retains successful
+uploads while the same files are staged across task, material and append retries.
+Removing or cropping a file retires its upload. `useStartIntake` instead sends
+the source files to the existing intake endpoint without a Paperless upload.
+The task editor passes resolved fields to `createCapturedTask`; ownership,
+context inheritance and Inbox classification are independent of form layout.
+
+`IntakeRoutes` retains the initiating route in memory only while its own
+intake is being reviewed. The identity gate owns this lifetime. The original
+forms stay mounted, including local files, crop results, modifiers and creation
+intents. Suspended sheets leave the modal stack, focus trap and viewport
+listeners but retain the resolved external opener. The source also releases
+its work-item keyboard shortcuts. While suspended, the source keeps unload
+protection and reports dirty state to the review's single navigation blocker.
+Only returning to the original history entry restores the live source without
+applying the proposal; unrelated navigation warns before dropping edits.
+Leaving the flow or consuming the result releases the source; drafts are not
+copied into URLs, browser history or storage and cannot survive a reload.
+`CaptureExitGuard` protects edited drafts from accidental close, navigation
+and unload. Discard explicitly closes Quick Add before navigation, even if
+the next project reuses the same component. It never creates a task, uploads
+a file or starts processing.
 
 ---
 
@@ -2345,10 +2480,38 @@ handoff, preview and privacy-consent semantics are unchanged.
 
 ### Keyboard-visible bottom sheets (#244)
 
-`BottomSheet` constrains its fixed backdrop to `visualViewport` height/width
-and offsets, updating on resize and scroll while registered or resumed. Its
-border-box sheet is capped at 92% of that visible area, retains safe-area
-padding and scrolls internally. Unsupported browsers keep the fixed full-viewport
+`useVisualViewport` publishes height, width and offsets on resize and scroll
+for the Share page and the `BottomSheet` backdrop, removing listeners while
+suspended. Each surface owns its own CSS layout. The sheet's
+border-box sheet is capped at 92% of that visible area. Its header stays visible
+while the content scrolls independently and retains safe-area padding. Long
+headings are visually limited to two lines without shortening the accessible
+dialog name, leaving space for header controls and content.
+Quick Add places its active Create, Process or Material action and mode
+selector in that header. The form retains submission and pending-state
+ownership. A submit button outside its form uses the HTML `form` attribute;
+shared editors can portal the active command into the header instead.
+
+Dialog inventory by action placement:
+
+- **Persistent primary action:** Quick Add, new project, task planning and
+  clarification, task detail title/notes/append, tag editing, attachment
+  search, crop, project task entry, task split, moves and conversions,
+  project activation and custom deferral, project AI prompt, work clarification,
+  cleanup, goal and intervention inputs, completion with criteria/open tasks,
+  intake work-item and calendar content, and intake change requests. Share
+  uses its own page header; intake review keeps approval above the proposals.
+- **Immediate choices:** owner, member, contexts, tags, priority, deadline,
+  structure and intake property editors commit or navigate on selection.
+  Search results and inline criterion rows keep their own contextual actions;
+  there is no additional sheet-wide Save.
+- **Context and safeguards:** menus, keyboard help, workflow errors, camera
+  shutter, child policy, project deletion choices, goal conclusion and compact
+  delete/discard confirmations keep actions beside the relevant information.
+  They do not require text entry. Planning's Save/Discard/Stay decision stays
+  in its own stacked sheet. Close does not stand in for destructive consent.
+
+Unsupported browsers keep the fixed full-viewport
 CSS fallback. Each stacked sheet owns and cleans up its listener pair; focus
 and modal isolation keep their existing shared stack behavior.
 
@@ -2362,7 +2525,8 @@ https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport.
 Manual mobile release checks (real keyboard required; DOM mocks cannot verify
 keyboard geometry):
 - Android Chrome and installed PWA: open Inbox Quick Add, focus title, type,
-  scroll to Erstellen and submit without dismissing the keyboard.
+  scroll the body and submit from the header without dismissing the keyboard.
+  See the [device checklist](loop-engineering.md#android-capture-and-share-device-checklist).
 - Expand modifiers/suggestions and use long notes; verify all controls remain
   reachable by scrolling and safe-area padding remains visible.
 - Dismiss/reopen the keyboard, rotate with it open, close/reopen Quick Add;
@@ -2409,8 +2573,8 @@ remain independent.
 The project Add tasks launcher lives beside the summary/task count, rather than
 being duplicated beneath Notes and Outcome. It still dispatches `story.planWork`
 and returns focus to its opener. The section order remains Notes, Outcome, Tasks.
-Quick Add similarly puts its existing full-width Create before secondary
-processing/media actions, without changing shared thought/Share capture layouts.
+Quick Add keeps the active action above the mode selector without changing
+guided thought capture.
 The waiting planner places its existing revisit summary/Edit before follow-up
 Save; the shared date editor and separate general-planning commit remain intact.
 Review suppresses a duplicate suggested inspection only for self-target
@@ -2475,7 +2639,7 @@ supplying the provider. The page now owns the same scope as other list pages.
 The browser suite tests the real mount tree, not the convenient test wrapper.
 
 Review hardening for creation/activation boundaries: CaptureForm, ProjectsPage
-and SharePage own an explicit CreationIntent passed to the API transport. The
+and each `useMaterialFiling` instance own an explicit CreationIntent passed to the API transport. The
 transport holds only that caller's key/fingerprint, rotates it when the draft
 or actor changes, and clears it after success or a definitive client error.
 Independent forms with identical payloads can fail together and retry in any

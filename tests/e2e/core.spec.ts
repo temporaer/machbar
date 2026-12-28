@@ -1,14 +1,19 @@
-import { test, expect, type Page } from "@playwright/test";
-import { calendarDateForInstant, type ReviewItem } from "@machbar/shared";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { ACTIVITY_ACTOR_HEADER, calendarDateForInstant, type ReviewItem } from "@machbar/shared";
 import { randomUUID } from "node:crypto";
 
 const pageErrors = new WeakMap<Page, string[]>();
+const memberIds = new WeakMap<Page, number>();
+const memberNames = new WeakMap<Page, string>();
 test.beforeEach(async ({ page, request }) => {
   const errors: string[] = []; pageErrors.set(page, errors);
   page.on("pageerror", error => errors.push(error.message));
-  const result = await request.post("/api/members", { data: { name: `Browser ${randomUUID()}` } });
+  const memberName = `Browser ${randomUUID()}`;
+  const result = await request.post("/api/members", { data: { name: memberName } });
   expect(result.ok()).toBeTruthy();
   const member = await result.json();
+  memberIds.set(page, member.id);
+  memberNames.set(page, memberName);
   await page.addInitScript(id => {
     localStorage.setItem("machbar:identity-member-id", String(id));
     localStorage.setItem("machbar:locale", "de");
@@ -19,6 +24,97 @@ async function task(page: Page, extra: object = {}) {
   const result = await page.request.post("/api/tasks", { data: { title: `Browser task ${randomUUID()}`, status: "actionable", ...extra } });
   expect(result.status()).toBe(201);
   return result.json();
+}
+
+test("guided capture refreshes Inbox when a pending save finishes after navigation", async ({ page }) => {
+  const title = `Pending thought ${randomUUID()}`;
+  let release!: () => void;
+  let started!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const submitted = new Promise<void>(resolve => { started = resolve; });
+  await page.route("**/api/tasks", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    started();
+    await held;
+    await route.continue();
+  });
+  await page.goto("/#/capture/guided");
+  await page.getByLabel("Was möchtest du festhalten?").fill(title);
+  await page.getByRole("button", { name: "Festhalten" }).click();
+  await submitted;
+  page.once("dialog", dialog => dialog.accept());
+  const inboxRead = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/inbox" && response.request().method() === "GET",
+  );
+  await page.getByRole("link", { name: "Für jetzt aufhören" }).click();
+  await inboxRead;
+  await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+  const created = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/tasks" && response.request().method() === "POST",
+  );
+  release();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  try {
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${saved.id}`)).ok()).toBe(true);
+  }
+});
+
+test.describe("foreground presence", () => {
+test.use({ serviceWorkers: "block" });
+test("authenticated browser foreground presence follows real visibility and never sends an actor selector", async ({ page }) => {
+  const memberId = memberIds.get(page)!;
+  await page.clock.install({ time: "2026-12-27T12:00:00.000Z" });
+  const presenceHeaders: Record<string, string>[] = [];
+  await page.route("**/api/auth/status", route => route.fulfill({
+    json: {
+      enabled: true,
+      authenticated: true,
+      member: { id: memberId, name: "Browser member", color: "#123456", pictureUrl: null, managedByOidc: true },
+    },
+  }));
+  await page.route("**/api/responsibility-handoffs", route => route.fulfill({ json: [] }));
+  await page.route("**/api/presence/foreground", async route => {
+    presenceHeaders.push(route.request().headers());
+    await route.fulfill({ status: 204 });
+  });
+
+  await page.goto("/#/today");
+  await expect.poll(() => presenceHeaders.length).toBe(1);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.fastForward(5 * 60 * 1_000 + 1);
+  expect(presenceHeaders).toHaveLength(1);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect.poll(() => presenceHeaders.length).toBe(2);
+  await page.clock.fastForward(5 * 60 * 1_000);
+  await expect.poll(() => presenceHeaders.length).toBe(3);
+
+  for (const headers of presenceHeaders) {
+    expect(headers[ACTIVITY_ACTOR_HEADER]).toBeUndefined();
+  }
+  const forged = await page.request.post("/api/presence/foreground", {
+    headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) },
+  });
+  expect(forged.status()).toBe(401);
+});
+});
+
+function addCalendarDays(value: string, days: number) {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
 
 test("global material results retain keyboard navigation and theme contrast", async ({ page }) => {
@@ -91,15 +187,510 @@ test("global material results retain keyboard navigation and theme contrast", as
   await expect(page.getByRole("heading", { name: firstTitle, exact: true })).toBeVisible();
 });
 
-test("material previews keep links accessible and long labels within both views", async ({ page }, testInfo) => {
+test("Today emphasizes real deadlines and surfaces important ready tasks in both themes", async ({ page, isMobile }) => {
+  await page.clock.install({ time: "2026-08-25T00:30:00.000Z" });
+  const today = await page.evaluate(() => {
+    const date = new Date();
+    return [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0"),
+    ].join("-");
+  });
+  const soon = addCalendarDays(today, 3);
+  const far = addCalendarDays(today, 5);
+  const memberId = memberIds.get(page)!;
+  const owner = { ownerMemberId: memberId, ownerInheritanceMode: "explicit" };
+  const importantUrgent = await task(page, {
+    title: `Important urgent ${randomUUID()}`,
+    dueDate: today,
+    scheduledDate: today,
+    priority: 1,
+    ...owner,
+  });
+  const unknownUrgent = await task(page, {
+    title: `Unknown urgent ${randomUUID()}`,
+    dueDate: soon,
+    ...owner,
+  });
+  const importantReady = await task(page, {
+    title: `Important ready ${randomUUID()}`,
+    dueDate: far,
+    priority: 2,
+    ...owner,
+  });
+  const routineReady = await task(page, {
+    title: `Routine ready ${randomUUID()}`,
+    ...owner,
+  });
+  await page.goto("/#/today");
+
+  const urgentRow = page.locator(`[data-workitem-id="${importantUrgent.id}"]`);
+  const unknownRow = page.locator(`[data-workitem-id="${unknownUrgent.id}"]`);
+  const readyRow = page.locator(`[data-workitem-id="${importantReady.id}"]`);
+  const routineRow = page.locator(`[data-workitem-id="${routineReady.id}"]`);
+  await expect(urgentRow).toHaveClass(/task-row-attention-important-urgent/);
+  await expect(unknownRow).toHaveClass(/task-row-attention-urgent/);
+  await expect(readyRow).toHaveClass(/task-row-attention-important/);
+  await expect(urgentRow.getByRole("button", {
+    name: `${importantUrgent.title} — Wichtig · dringend`,
+  })).toBeVisible();
+  await expect(unknownRow.getByRole("button", {
+    name: `${unknownUrgent.title} — Dringend`,
+  })).toBeVisible();
+  await expect(readyRow.getByRole("button", {
+    name: `${importantReady.title} — Wichtig`,
+  })).toBeVisible();
+  await expect(page.getByText("Weitere wichtige Aufgaben (1)")).toBeVisible();
+  await expect(readyRow).toBeVisible();
+  const available = page.locator("details.section").filter({
+    hasText: "Weitere machbare Aufgaben",
+  });
+  await expect(available).not.toHaveAttribute("open");
+  await expect(routineRow).not.toBeVisible();
+  await available.locator("summary").click();
+  await expect(routineRow).toBeVisible();
+  await expect(page.locator(`[data-workitem-id="${importantReady.id}"]`)).toHaveCount(1);
+  await expect(page.locator(`[data-workitem-id="${routineReady.id}"]`)).toHaveCount(1);
+  expect((await (await page.request.get(`/api/tasks/${importantReady.id}`)).json()).priority).toBe(2);
+  expect((await (await page.request.get(`/api/tasks/${importantReady.id}`)).json()).dueDate).toBe(far);
+
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+    await page.reload();
+    const importantLabel = page.locator(`[data-workitem-id="${importantUrgent.id}"] .task-row-emphasis-label`);
+    const urgentLabel = page.locator(`[data-workitem-id="${unknownUrgent.id}"] .task-row-emphasis-label`);
+    const readyLabel = page.locator(`[data-workitem-id="${importantReady.id}"] .task-row-emphasis-label`);
+    for (const label of [importantLabel, urgentLabel, readyLabel]) {
+      await expect(label).toBeVisible();
+      const ratio = await label.evaluate(element => {
+        const channel = (value: number) => {
+          const normalized = value / 255;
+          return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+        };
+        const luminance = (color: string) => {
+          const values = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+          const linear = color.startsWith("color(srgb ")
+            ? values.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+            : values.map(channel);
+          return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+        };
+        const style = getComputedStyle(element);
+        const foreground = luminance(style.color);
+        const background = luminance(style.backgroundColor);
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      });
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const [row, expectedText] of [
+      [urgentRow, "Fällig:"],
+      [urgentRow, "Geplant für:"],
+      [readyRow, "Fällig:"],
+    ] as const) {
+      const metadata = row.locator(".task-row-meta-item").filter({ hasText: expectedText });
+      await expect(metadata).toBeVisible();
+      const contrast = await metadata.evaluate(element => {
+        const luminance = (color: string) => {
+          const parts = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+          const rgb = color.startsWith("color(srgb ") ? parts : parts.map(value => value / 255);
+          const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+        };
+        const foreground = luminance(getComputedStyle(element).color);
+        const background = luminance(getComputedStyle(element.closest(".task-row-content")!).backgroundColor);
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      });
+      expect(contrast).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+  }
+  if (!isMobile) {
+    const button = page.locator(`[data-workitem-id="${importantReady.id}"] .task-row-main`);
+    await button.focus();
+    await expect(button).toBeFocused();
+  }
+  for (const created of [importantUrgent, unknownUrgent, importantReady, routineReady]) {
+    expect((await page.request.delete(`/api/tasks/${created.id}`)).ok()).toBe(true);
+  }
+});
+
+test("Today distinguishes mixed priorities without dimming ordinary or low tasks", async ({ page }) => {
+  await page.clock.install({ time: "2026-08-25T12:00:00.000Z" });
+  const memberId = memberIds.get(page)!;
+  const created: Array<{ id: number; title: string }> = [];
+  try {
+    for (const [label, priority, dueDate] of [
+      ["P1", 1, null], ["P2", 2, null], ["P3", 3, null],
+      ["Unknown A", null, null], ["Unknown B", null, null],
+      ["P4", 4, null], ["P5", 5, null], ["Low urgent", 5, "2026-08-28"],
+    ] as const) {
+      created.push(await task(page, {
+        title: `${label} ${randomUUID()}`,
+        priority,
+        dueDate,
+        scheduledDate: "2026-08-25",
+        ownerMemberId: memberId,
+        ownerInheritanceMode: "explicit",
+      }));
+    }
+    const row = (index: number) => page.locator(`[data-workitem-id="${created[index]!.id}"]`);
+    await page.goto("/#/today");
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+      await page.reload();
+      for (const index of [0, 1]) await expect(row(index)).toHaveClass(/task-row-attention-important\b/);
+      for (const index of [2, 3, 4]) await expect(row(index)).toHaveClass(/task-row-attention-neutral\b/);
+      for (const index of [5, 6]) await expect(row(index)).toHaveClass(/task-row-attention-low\b/);
+      await expect(row(7)).toHaveClass(/task-row-attention-urgent\b/);
+
+      const style = async (index: number) => row(index).evaluate(element => {
+        const content = element.querySelector<HTMLElement>(":scope > .task-row-content")!;
+        const title = content.querySelector<HTMLElement>(".task-row-title")!;
+        const luminance = (color: string) => {
+          const components = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+          const rgb = color.startsWith("color(srgb ") ? components : components.map(value => value / 255);
+          const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+        };
+        const foreground = luminance(getComputedStyle(title).color);
+        const background = luminance(getComputedStyle(content).backgroundColor);
+        return {
+          surface: getComputedStyle(content).backgroundColor,
+          edge: getComputedStyle(content).borderInlineStartWidth,
+          weight: Number(getComputedStyle(title).fontWeight),
+          color: getComputedStyle(title).color,
+          opacity: getComputedStyle(content).opacity,
+          contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
+        };
+      });
+      const [important, ordinary, unknown, low] = await Promise.all([style(0), style(2), style(3), style(5)]);
+      expect(important.surface).not.toBe(ordinary.surface);
+      expect(parseFloat(important.edge)).toBeGreaterThan(parseFloat(ordinary.edge));
+      expect(important.weight).toBeGreaterThan(ordinary.weight);
+      expect(low.weight).toBeLessThan(ordinary.weight);
+      expect(low.color).toBe(ordinary.color);
+      expect(low.opacity).toBe("1");
+      expect(unknown).toEqual(ordinary);
+      for (const item of [important, ordinary, unknown, low]) expect(item.contrast).toBeGreaterThanOrEqual(4.5);
+      await expect(row(0).getByRole("button", { name: `${created[0]!.title} — Wichtig` })).toBeVisible();
+      await expect(row(7).getByRole("button", { name: `${created[7]!.title} — Dringend` })).toBeVisible();
+      await row(5).locator(".task-row-main").focus();
+      await expect(row(5).locator(".task-row-main")).toBeFocused();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    }
+    await page.goto("/#/more");
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await page.goto("/#/today");
+    await expect(row(0).getByRole("button", { name: `${created[0]!.title} — Important` })).toBeVisible();
+    await expect(row(7).getByRole("button", { name: `${created[7]!.title} — Urgent` })).toBeVisible();
+  } finally {
+    for (const item of created) await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
+test("Today preserves lifecycle cues in mixed priority outlines", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.clock.install({ time: "2026-08-25T12:00:00.000Z" });
+  const owner = { ownerMemberId: memberIds.get(page)!, ownerInheritanceMode: "explicit" };
+  const created: Array<{ id: number; title: string; revision: number }> = [];
+  try {
+    const root = await task(page, { title: `Lifecycle root ${randomUUID()}`, scheduledDate: "2026-08-25", ...owner });
+    created.push(root);
+    const done = await task(page, { title: `Done child ${randomUUID()}`, parentTaskId: root.id, priority: 1, dueDate: "2026-08-24", ...owner });
+    const cancelled = await task(page, { title: `Cancelled child ${randomUUID()}`, parentTaskId: root.id, priority: 1, ...owner });
+    created.push(done, cancelled);
+    for (const [item, command] of [[done, "complete"], [cancelled, "cancel"]] as const) {
+      const response = await page.request.post(`/api/tasks/${item.id}/${command}`, { data: { expectedRevision: item.revision } });
+      expect(response.ok()).toBe(true);
+    }
+    const terminalChildren = await Promise.all([done, cancelled].map(async item =>
+      (await page.request.get(`/api/tasks/${item.id}`)).json(),
+    ));
+    const unknown = await task(page, {
+      title: `Unknown availability ${randomUUID()}`, parentTaskId: root.id, priority: 2, ...owner,
+    });
+    created.push(unknown);
+    const unknownChild = { ...(await (await page.request.get(`/api/tasks/${unknown.id}`)).json()), effectivelyDeferred: null };
+    const waiting = await task(page, {
+      title: `Waiting urgent ${randomUUID()}`, priority: 1, dueDate: "2026-08-25", ...owner,
+    });
+    created.push(waiting);
+    const waitResponse = await page.request.put(`/api/tasks/${waiting.id}/external-wait`, {
+      data: { waitingFor: "Supplier", revisitDate: "2026-08-25", expectedRevision: waiting.revision },
+    });
+    expect(waitResponse.ok()).toBe(true);
+    const waitingImportant = await task(page, {
+      title: `Waiting important ${randomUUID()}`, priority: 2, ...owner,
+    });
+    created.push(waitingImportant);
+    const importantWaitResponse = await page.request.put(`/api/tasks/${waitingImportant.id}/external-wait`, {
+      data: { waitingFor: "Reply", revisitDate: "2026-08-25", expectedRevision: waitingImportant.revision },
+    });
+    expect(importantWaitResponse.ok()).toBe(true);
+    const parked = await task(page, {
+      title: `Parked urgent ${randomUUID()}`, status: "someday", priority: 1, dueDate: "2026-08-25", ...owner,
+    });
+    created.push(parked);
+    // Today normally prunes terminal descendants; exercise a mixed outline and unknown availability.
+    await page.route("**/api/agenda/today?**", async route => {
+      const response = await route.fetch();
+      const agenda = await response.json();
+      for (const bucket of ["overdue", "dueToday", "planned", "dueSoon", "revisit", "shared", "unscheduled"]) {
+        const parent = agenda[bucket].find((item: { id: number }) => item.id === root.id);
+        if (parent) parent.children = [...parent.children.filter((child: { id: number }) => child.id !== unknown.id), unknownChild, ...terminalChildren];
+      }
+      await route.fulfill({ response, json: agenda });
+    });
+    const row = (item: { id: number }) => page.locator(`[data-workitem-id="${item.id}"]`);
+    await page.goto("/#/today");
+    for (const locale of ["de", "en"] as const) {
+      if (locale === "en") {
+        await page.goto("/#/more");
+        await page.getByRole("button", { name: "English", exact: true }).click();
+        await page.addInitScript(() => localStorage.setItem("machbar:locale", "en"));
+        await page.goto("/#/today");
+      }
+      for (const theme of ["light", "dark"] as const) {
+        await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+        await page.reload();
+        await expect(row(root)).toBeVisible();
+        await expect(row(root).getByRole("button", { name: locale === "de" ? "2 erledigt anzeigen" : "Show 2 completed" })).toBeVisible();
+        await row(root).getByRole("button", { name: locale === "de" ? "2 erledigt anzeigen" : "Show 2 completed" }).click();
+        for (const item of [done, cancelled]) {
+          const itemRow = row(item);
+          await expect(itemRow.getByRole("button", { name: item.title, exact: true })).toBeVisible();
+          await expect(itemRow).not.toHaveClass(/task-row-attention-/);
+          const content = itemRow.locator(":scope > .task-row-content");
+          expect(await content.evaluate(el => parseFloat(getComputedStyle(el).borderInlineStartWidth))).toBe(1);
+          await expect(itemRow.locator(".task-row-title")).toHaveCSS("text-decoration-line", "line-through");
+        }
+        await expect(row(unknown).getByRole("button", {
+          name: `${unknown.title} — ${locale === "de" ? "Wichtig — Verfügbarkeit unklar" : "Important — Availability unknown"}`,
+        })).toBeVisible();
+        await expect(row(waiting)).toHaveClass(/task-row-attention-important-urgent/);
+        await expect(row(waiting).getByLabel(locale === "de" ? "Blockiert durch" : "Blocked by")).toBeVisible();
+        await expect(row(waiting).locator(".task-row-waiting")).toContainText("Supplier");
+        await expect(row(waitingImportant)).toHaveClass(/task-row-attention-important\b/);
+        await expect(row(waitingImportant).locator(".task-row-waiting")).toContainText("Reply");
+        await expect(row(waitingImportant).locator(".task-row-waiting")).toHaveCSS(
+          "color", theme === "light" ? "rgb(135, 91, 0)" : "rgb(242, 199, 111)",
+        );
+        await expect(row(waitingImportant).getByLabel(locale === "de" ? "Blockiert durch" : "Blocked by")).toBeVisible();
+        await expect(row(parked)).toHaveClass(/task-row-attention-important-urgent/);
+        await expect(row(parked).locator(".task-row-state-someday")).toHaveText(locale === "de" ? "Irgendwann" : "Someday");
+        await expect(row(parked).locator(".task-row-state-someday")).toHaveCSS(
+          "color", theme === "light" ? "rgb(40, 88, 135)" : "rgb(145, 196, 245)",
+        );
+        for (const metadata of [
+          row(waiting).locator(".task-row-waiting"),
+          row(waitingImportant).locator(".task-row-waiting"),
+          row(parked).locator(".task-row-state-someday"),
+          row(parked).locator(".task-row-meta-item").filter({ hasText: locale === "de" ? "Zurückgestellt" : "Deferred" }),
+        ]) {
+          const values = await metadata.evaluate(element => {
+            const luminance = (color: string) => {
+              const parts = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+              const rgb = color.startsWith("color(srgb ") ? parts : parts.map(value => value / 255);
+              const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+              return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+            };
+            const foreground = luminance(getComputedStyle(element).color);
+            const background = luminance(getComputedStyle(element.closest(".task-row-content")!).backgroundColor);
+            return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+          });
+          expect(values).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  } finally {
+    for (const item of created.reverse()) await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
+test.describe("Today urgency uses the loaded agenda date", () => {
+  test.use({ timezoneId: "America/Los_Angeles" });
+
+  test("matches the browser-date agenda cutoff when household date differs", async ({ page }) => {
+    await page.clock.install({ time: "2026-08-25T00:30:00.000Z" });
+    const previousTimezone = (await (await page.request.get("/api/settings/household")).json()).timezone;
+    const memberId = memberIds.get(page)!;
+    const owner = { ownerMemberId: memberId, ownerInheritanceMode: "explicit" };
+    let scheduledDeadline: { id: number; title: string } | undefined;
+    let deadlineOutsideWindow: { id: number; title: string } | undefined;
+
+    try {
+      const changedTimezone = await page.request.put("/api/settings/household", {
+        data: { timezone: "Europe/Berlin" },
+      });
+      expect(changedTimezone.ok()).toBe(true);
+      const plannedDeadlineTask = await task(page, {
+        title: `Planned deadline in window ${randomUUID()}`,
+        dueDate: "2026-08-27",
+        scheduledDate: "2026-08-24",
+        ...owner,
+      });
+      scheduledDeadline = plannedDeadlineTask;
+      const outsideDeadlineTask = await task(page, {
+        title: `Deadline outside window ${randomUUID()}`,
+        dueDate: "2026-08-28",
+        ...owner,
+      });
+      deadlineOutsideWindow = outsideDeadlineTask;
+      const projection = await (await page.request.get(
+        `/api/agenda/today?memberId=${memberId}&scope=mine&date=2026-08-24`,
+      )).json();
+      expect(projection.planned.map((item: { id: number }) => item.id)).toContain(plannedDeadlineTask.id);
+      expect(projection.dueSoon.map((item: { id: number }) => item.id)).not.toContain(plannedDeadlineTask.id);
+      expect(projection.unscheduled.map((item: { id: number }) => item.id)).toContain(outsideDeadlineTask.id);
+      expect(projection.dueSoon.map((item: { id: number }) => item.id)).not.toContain(outsideDeadlineTask.id);
+
+      const agendaRequest = page.waitForRequest(request =>
+        new URL(request.url()).pathname === "/api/agenda/today",
+      );
+      await page.goto("/#/today");
+      expect(new URL((await agendaRequest).url()).searchParams.get("date")).toBe("2026-08-24");
+      const plannedRow = page.locator(`[data-workitem-id="${plannedDeadlineTask.id}"]`);
+      const outsideRow = page.locator(`[data-workitem-id="${outsideDeadlineTask.id}"]`);
+      await expect(plannedRow).toHaveClass(/task-row-attention-urgent/);
+      await expect(outsideRow).toHaveClass(/task-row-attention-neutral/);
+      await expect(plannedRow.getByRole("button", {
+        name: `${plannedDeadlineTask.title} — Dringend`,
+      })).toBeVisible();
+      await page.locator(".today-page details.section").filter({
+        hasText: "Weitere machbare Aufgaben",
+      }).locator("summary").click();
+      await expect(outsideRow.getByRole("button", {
+        name: outsideDeadlineTask.title,
+      })).toBeVisible();
+    } finally {
+      if (scheduledDeadline) await page.request.delete(`/api/tasks/${scheduledDeadline.id}`);
+      if (deadlineOutsideWindow) await page.request.delete(`/api/tasks/${deadlineOutsideWindow.id}`);
+      await page.request.put("/api/settings/household", { data: { timezone: previousTimezone } });
+    }
+  });
+});
+
+test("long priority titles leave sheet controls and content usable in a reduced viewport", async ({ page }) => {
+  const title = `Long title ${randomUUID()} ${"word ".repeat(30)}`.trim();
+  const item = await task(page, {
+    title,
+    priority: 3,
+    ownerMemberId: memberIds.get(page)!,
+    ownerInheritanceMode: "explicit",
+  });
+  try {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto("/#/today");
+    const row = page.locator(`[data-workitem-id="${item.id}"]`);
+    await row.locator(".task-row-main").click();
+    const detail = page.getByRole("dialog", { name: "Details" });
+    await page.setViewportSize({ width: 320, height: 320 });
+    const detailHeader = detail.locator(".sheet-header");
+    const detailButtons = detailHeader.getByRole("button");
+    await expect.poll(() => detailButtons.count()).toBeGreaterThan(1);
+    const detailHeading = (await detailHeader.getByRole("heading").boundingBox())!;
+    const firstDetailButton = (await detailButtons.first().boundingBox())!;
+    expect(firstDetailButton.y).toBeGreaterThanOrEqual(detailHeading.y + detailHeading.height);
+    for (const button of await detailButtons.all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(320);
+    }
+    expect(await detail.locator(".sheet-body").evaluate(element => element.clientHeight)).toBeGreaterThan(60);
+
+    const opener = detail.getByRole("button", { name: /^Priorität:/ });
+    await opener.click();
+    await page.setViewportSize({ width: 320, height: 260 });
+    const sheet = page.getByRole("dialog", { name: `Priorität: ${title}`, exact: true });
+    await expect(sheet).toBeVisible();
+    const close = sheet.getByRole("button", { name: "Schließen", exact: true });
+    const closeBox = (await close.boundingBox())!;
+    expect(closeBox.y).toBeGreaterThanOrEqual(0);
+    expect(closeBox.y + closeBox.height).toBeLessThanOrEqual(260);
+    const headingSize = await sheet.getByRole("heading").evaluate(element => ({
+      height: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(headingSize.scrollHeight).toBeGreaterThan(headingSize.height);
+    const body = sheet.locator(".sheet-body");
+    const bodySize = await body.evaluate(element => ({
+      height: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(bodySize.height).toBeGreaterThan(60);
+    expect(bodySize.scrollHeight).toBeGreaterThan(bodySize.height);
+    await body.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    expect(await body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    expect(Math.abs((await close.boundingBox())!.y - closeBox.y)).toBeLessThan(1);
+    await sheet.getByRole("button", { name: "2", exact: true }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    await expect.poll(async () =>
+      (await (await page.request.get(`/api/tasks/${item.id}`)).json()).priority,
+    ).toBe(2);
+  } finally {
+    await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
+test("canonical priority edits refresh Today’s important-work partition", async ({ page }) => {
+  const item = await task(page, {
+    title: `Promote after confirmed priority ${randomUUID()}`,
+    priority: 3,
+    ownerMemberId: memberIds.get(page)!,
+    ownerInheritanceMode: "explicit",
+  });
+  try {
+    await page.goto("/#/today");
+    const row = page.locator(`[data-workitem-id="${item.id}"]`);
+    await expect(row).toBeVisible();
+    await row.locator(".task-row-main").click();
+    const detail = page.getByRole("dialog", { name: "Details" });
+    await expect(detail).toBeVisible();
+    await detail.getByRole("button", { name: /Priorität.*Normal/ }).click();
+    const priorityChoices = page.getByRole("group", { name: "Priorität" });
+    await priorityChoices.getByRole("button", { name: "2", exact: true }).click();
+
+    await expect.poll(async () =>
+      (await (await page.request.get(`/api/tasks/${item.id}`)).json()).priority,
+    ).toBe(2);
+    const importantSection = page.locator(".today-page .section").filter({
+      hasText: "Weitere wichtige Aufgaben",
+    });
+    await expect(importantSection.locator(`[data-workitem-id="${item.id}"]`)).toHaveCount(1);
+    const availableSection = page.locator(".today-page details.section").filter({
+      hasText: "Weitere machbare Aufgaben",
+    });
+    await expect(availableSection.locator(`[data-workitem-id="${item.id}"]`)).toHaveCount(0);
+  } finally {
+    await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
+test("material cards keep mixed content and independent actions in both views", async ({ page }, testInfo) => {
   const longTitle = `Parent${"x".repeat(160)}`;
   const domain = `${"a".repeat(60)}.example.com`;
+  const unsolicitedImageRequests: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("tracking-pixel.png")) {
+      unsolicitedImageRequests.push(request.url());
+    }
+  });
   const projectResponse = await page.request.post("/api/projects", {
     data: { title: longTitle },
   });
   expect(projectResponse.status()).toBe(201);
   const project = await projectResponse.json();
   const parent = await task(page, { title: longTitle, projectId: project.id });
+  const adjacentAction = await task(page, {
+    title: `Adjacent action ${randomUUID()}`,
+    projectId: project.id,
+  });
+  await task(page, {
+    title: `Adjacent child action ${randomUUID()}`,
+    projectId: project.id,
+    parentTaskId: parent.id,
+  });
   const title = `Material ${randomUUID()}`;
   const materialResponse = await page.request.post("/api/tasks", {
     data: {
@@ -107,38 +698,104 @@ test("material previews keep links accessible and long labels within both views"
       kind: "reference",
       projectId: project.id,
       parentTaskId: parent.id,
-      notes: `[Quelle](https://${domain}/path)\n\n${"Notes ".repeat(80)} [Hidden link](https://other.example)`,
+      notes: `[Quelle](https://${domain}/path)\n\n${"Notes ".repeat(80)} [Reiseplan](https://${domain}/plan) [Further reading](https://other.example)\n\n![Extern](https://tracker.example/tracking-pixel.png)\n\n![Relativ](/tracking-pixel.png)\n\n![Beleg](paperless:41)\n\n[Ticket](paperless:42)`,
     },
   });
   expect(materialResponse.status()).toBe(201);
+  const material = await materialResponse.json();
+  const nestedAction = await task(page, {
+    title: `Material child action ${randomUUID()}`,
+    projectId: project.id,
+    parentTaskId: material.id,
+  });
+  const standaloneResponse = await page.request.post("/api/tasks", {
+    data: { title: `Standalone material ${randomUUID()}`, kind: "reference" },
+  });
+  expect(standaloneResponse.status()).toBe(201);
+  const standalone = await standaloneResponse.json();
+  const standaloneChild = await task(page, {
+    title: `Standalone child ${randomUUID()}`,
+    parentTaskId: standalone.id,
+  });
+  const standalonePeer = await task(page, { title: `Standalone peer ${randomUUID()}` });
+
+  await page.context().route("https://other.example/**", route =>
+    route.fulfill({ status: 200, contentType: "text/html", body: "Opened" }),
+  );
 
   for (const route of [`/#/projects/${project.id}`, "/#/more/all"]) {
     await page.goto(route);
     if (route.includes("/more/all")) {
       await page.getByRole("button", { name: "Filter", exact: true }).click();
-      await page.getByRole("textbox", { name: "Suchen" }).fill(title);
       const status = page.getByRole("combobox", { name: "Status" });
       await status.selectOption("captured");
       await page.getByRole("button", { name: "Material", exact: true }).click();
       await expect(status).toBeDisabled();
       await expect(status).toHaveValue("");
+      // The unfiltered card can be replaced mid-Tab when the debounced search lands.
+      const filtered = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/search" && url.searchParams.get("text") === title &&
+          url.searchParams.get("kinds") === "reference";
+      });
+      await page.getByRole("textbox", { name: "Suchen" }).fill(title);
+      expect((await filtered).ok()).toBe(true);
     }
     const card = page.locator(".material-card").filter({ hasText: title });
     await expect(card).toBeVisible();
     if (route.includes("/projects/")) {
-      expect(await page.locator(".task-row-reference-glyph").count()).toBe(1);
-      await expect(page.locator(".task-row-reference-glyph svg")).toHaveCount(1);
-      expect(await card.locator(".material-card-icon").evaluate(node => getComputedStyle(node).display)).toBe("none");
-    } else {
-      expect(await card.locator(".material-card-icon").evaluate(node => getComputedStyle(node).display)).not.toBe("none");
-      await expect(card.locator(".material-card-icon svg")).toHaveCount(1);
+      const row = page.locator(`[data-workitem-id="${material.id}"]`);
+      await expect(row).toHaveClass(/task-row-reference/);
+      expect(await page.locator(".task-row-reference-glyph").count()).toBe(0);
+      await expect(page.locator(`[data-workitem-id="${adjacentAction.id}"]`))
+        .toHaveClass(/task-row-surface-actionable/);
+      await expect(row.locator(":scope > .task-row-content .task-row-checkbox")).toHaveCount(0);
+      await expect(row.locator(":scope > .task-row-content .task-row-owner-avatar")).toHaveCount(0);
+      await expect(row.getByRole("button", { name: `Verschieben: ${title}` }))
+        .toBeVisible();
     }
+    await expect(card.locator(".material-card-icon svg")).toHaveCount(1);
+    await expect(card.locator(".material-card-kind")).toHaveText("Material");
     const open = card.getByRole("button", { name: `Material öffnen: ${title}` });
-    const source = card.getByRole("link", { name: `Link öffnen: ${domain}` });
+    const source = card.getByRole("link", { name: `Link öffnen: Quelle, ${domain}` });
     await expect(source).toBeVisible();
+    await expect(source).toHaveAttribute("href", `https://${domain}/path`);
+    await expect(source).toHaveAttribute("target", "_blank");
+    await expect(source).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(card.getByRole("link", { name: "Reiseplan" }))
+      .toHaveAttribute("href", `https://${domain}/plan`);
+    await expect(card.getByRole("link", { name: "Further reading" }))
+      .toHaveAttribute("href", "https://other.example");
+    const additionalLink = card.getByRole("link", { name: "Further reading" });
+    expect(await additionalLink.evaluate(link => {
+      const bounds = link.getBoundingClientRect();
+      const notes = link.closest(".material-card-notes")!.getBoundingClientRect();
+      return bounds.top >= notes.top && bounds.bottom <= notes.bottom;
+    })).toBe(true);
+    const popupPromise = page.waitForEvent("popup");
+    await additionalLink.click();
+    const popup = await popupPromise;
+    await popup.waitForURL("https://other.example/");
+    await popup.close();
+    if (route.includes("/projects/")) {
+      const childContent = page.locator(`[data-workitem-id="${nestedAction.id}"] > .task-row-content`);
+      const peerContent = page.locator(`[data-workitem-id="${adjacentAction.id}"] > .task-row-content`);
+      await expect(childContent).toHaveCSS("border-top-width", await peerContent.evaluate(node => getComputedStyle(node).borderTopWidth));
+      await expect(childContent).toHaveCSS("padding-left", await peerContent.evaluate(node => getComputedStyle(node).paddingLeft));
+    }
+    await expect(card.locator(".paperless-attachment-tile")).toHaveCount(2);
+    expect(await source.evaluate(node => node.closest("button"))).toBeNull();
+    expect(await open.evaluate(node => node.closest("a"))).toBeNull();
     expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    await expect(card.locator(".material-card-notes a")).toHaveCount(0);
+    await expect(card.locator(".material-card-notes a")).toHaveCount(2);
+    const materialImages = await card.locator("img").evaluateAll(images =>
+      images.map(image => image.getAttribute("src")),
+    );
+    expect(materialImages).toContain("/api/integrations/paperless/documents/41/thumbnail");
+    expect(materialImages.every(src =>
+      src?.startsWith("/api/integrations/paperless/documents/"),
+    )).toBe(true);
     // The Pixel emulation has no hardware keyboard, so its Tab focus order is
     // not representative. Keep the keyboard-accessibility assertion on desktop.
     if (!testInfo.project.use.isMobile) {
@@ -147,10 +804,82 @@ test("material previews keep links accessible and long labels within both views"
       await expect(source).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(source).not.toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(additionalLink).toBeFocused();
+      const keyboardPopupPromise = page.waitForEvent("popup");
+      await page.keyboard.press("Enter");
+      const keyboardPopup = await keyboardPopupPromise;
+      await keyboardPopup.waitForURL("https://other.example/");
+      await keyboardPopup.close();
     }
   }
+  expect(unsolicitedImageRequests).toEqual([]);
+
+  await page.goto("/#/more/all");
+  await page.getByRole("button", { name: "Filter zurücksetzen" }).click();
+  const childContent = page.locator(`[data-workitem-id="${standaloneChild.id}"] > .task-row-content`);
+  const peerContent = page.locator(`[data-workitem-id="${standalonePeer.id}"] > .task-row-content`);
+  await expect(childContent).toBeVisible();
+  await expect(peerContent).toBeVisible();
+  for (const property of ["border-top-width", "padding-left"] as const) {
+    await expect(childContent).toHaveCSS(property, await peerContent.evaluate(
+      (node, name) => getComputedStyle(node).getPropertyValue(name), property,
+    ));
+  }
+  const childControls = childContent.locator(":scope > .task-row-leading-controls");
+  const peerControls = peerContent.locator(":scope > .task-row-leading-controls");
+  await expect(childControls).toHaveCSS("flex-basis", await peerControls.evaluate(
+    node => getComputedStyle(node).flexBasis,
+  ));
+
+  await page.goto(`/#/projects/${project.id}`);
+  const projectCard = page.locator(".material-card").filter({ hasText: title });
+  const materialTitle = projectCard.getByRole("button", { name: `Material öffnen: ${title}` });
+  await materialTitle.focus();
+  await page.keyboard.press("Enter");
+  const detail = page.getByRole("dialog", { name: "Details", exact: true });
+  await expect(detail).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Als Aufgabe behandeln" }))
+    .toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(materialTitle).toBeFocused();
+
+  let referenceMoves = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" &&
+      request.url().endsWith(`/api/tasks/${material.id}/move`)) referenceMoves += 1;
+  });
+  const moveHandle = page.locator(`[data-workitem-id="${material.id}"]`)
+    .getByRole("button", { name: `Verschieben: ${title}` });
+  const projectTree = await (await page.request.get(`/api/projects/${project.id}`)).json();
+  const referenceIndex = projectTree.tasks
+    .find((item: { id: number }) => item.id === parent.id)
+    .children.findIndex((item: { id: number }) => item.id === material.id);
+  await moveHandle.focus();
+  await page.keyboard.press(referenceIndex === 0 ? "ArrowDown" : "ArrowUp");
+  await expect.poll(() => referenceMoves).toBe(1);
+
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+    await page.reload();
+    const themedCard = page.locator(".material-card").filter({ hasText: title });
+    await expect(themedCard).toBeVisible();
+    expect(await themedCard.evaluate(node => getComputedStyle(node).backgroundColor))
+      .not.toBe("rgba(0, 0, 0, 0)");
+    await expect(page.locator(`[data-workitem-id="${material.id}"]`))
+      .not.toHaveClass(/task-row-attention-/);
+  }
+
+  await page.goto("/#/more");
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.goto(`/#/projects/${project.id}`);
+  await expect(page.locator(".material-card").filter({ hasText: title })
+    .getByRole("link", { name: `Open link: Quelle, ${domain}` })).toBeVisible();
+
   const deletion = await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
   expect(deletion.ok()).toBe(true);
+  await page.request.delete(`/api/tasks/${standalone.id}`);
+  await page.request.delete(`/api/tasks/${standalonePeer.id}`);
 });
 
 async function prerequisiteDestination(page: Page) {
@@ -856,7 +1585,7 @@ test("pending detail writes retain enabled disclosure navigation and modal bound
   const patch = page.waitForRequest(request =>
     request.url().endsWith(`/api/tasks/${item.id}`) && request.method() === "PATCH",
   );
-  await titleField.getByRole("button", { name: "Speichern", exact: true }).click();
+  await page.locator(".sheet-header").getByRole("button", { name: "Speichern", exact: true }).click();
   await patch;
 
   const content = page.locator("fieldset.task-detail-content");
@@ -1460,7 +2189,369 @@ for (const kind of ["task", "project"] as const) {
   });
 }
 
-test("Quick Add puts full-width Create before the preserved capture alternatives", async ({ page }, testInfo) => {
+test("capture Create stays usable while content scrolls in a reduced viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("/#/inbox");
+  const opener = page.getByRole("button", { name: "Schnell hinzufügen", exact: true });
+  await opener.click();
+  const dialog = page.getByRole("dialog").last();
+  const title = dialog.locator("#capture-title");
+  const taskTitle = `Keyboard viewport ${randomUUID()}`;
+  await title.fill(taskTitle);
+  await page.setViewportSize({ width: 360, height: 350 });
+  const create = dialog.getByRole("button", { name: "Erstellen", exact: true });
+  const before = (await create.boundingBox())!;
+  const body = dialog.locator(".sheet-body");
+  const scrolled = await body.evaluate(element => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+  const after = (await create.boundingBox())!;
+  expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+  expect(after.y).toBeGreaterThanOrEqual(0);
+  expect(after.y + after.height).toBeLessThanOrEqual(350);
+  await expect(dialog.getByRole("button", { name: "Material ablegen" })).toBeInViewport({ ratio: 1 });
+  await create.click();
+  await expect(title).toHaveValue("");
+  const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
+  expect(inbox.filter((item: { title: string }) => item.title === taskTitle)).toHaveLength(1);
+  await dialog.getByRole("button", { name: "Schließen", exact: true }).first().click();
+  await expect(opener).toBeFocused();
+});
+
+test("capture title Enter submits once with the header action outside the form", async ({ page }) => {
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Enter capture ${randomUUID()}`;
+  const input = dialog.locator("#capture-title");
+  await input.fill(title);
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
+  expect(inbox.filter((item: { title: string }) => item.title === title)).toHaveLength(1);
+});
+
+test("Quick Add rejects material without a project before uploading", async ({ page }) => {
+  let writes = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && (
+      request.url().endsWith("/api/tasks") ||
+      request.url().includes("/api/integrations/paperless/documents")
+    )) writes += 1;
+  });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.locator("#capture-title").fill("Material without project");
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "attachment.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample"),
+  });
+  await dialog.getByRole("button", { name: "Material ablegen", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "Titel", exact: true }).fill("Separate material");
+  await dialog.getByRole("button", { name: "Als Material speichern", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Wähle ein verfügbares Projekt für Material.");
+  await expect(dialog.locator("#capture-title")).toHaveValue("Material without project");
+  expect(writes).toBe(0);
+});
+
+test("Quick Add files literal material under the exact nested target without replacing a task draft", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `Project ${randomUUID()}` },
+  })).json();
+  const folder = await task(page, { title: `Folder ${randomUUID()}`, kind: "reference", projectId: project.id, status: undefined });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.locator("#capture-title").fill("Task draft");
+  await dialog.getByRole("button", { name: "Material ablegen" }).click();
+  const title = `Literal morgen ${randomUUID()}`;
+  await dialog.getByRole("textbox", { name: "Titel", exact: true }).fill(title);
+  await dialog.getByRole("button", { name: "Ziel suchen …" }).click();
+  await page.setViewportSize({ width: 360, height: 350 });
+  await dialog.getByRole("searchbox").fill(folder.title);
+  await dialog.getByRole("button", { name: new RegExp(folder.title) }).click();
+  await expect(dialog.locator(".share-current-destination")).toContainText(`${project.title} › ${folder.title}`);
+  await dialog.getByRole("button", { name: "Ziel suchen …" }).click();
+  await dialog.getByRole("searchbox").fill(project.title);
+  await dialog.getByRole("searchbox").press("Enter");
+  await expect(dialog.getByRole("textbox", { name: "Titel", exact: true })).toHaveValue(title);
+  await expect(dialog.locator(".share-current-destination")).toContainText(folder.title);
+  const save = dialog.locator(".sheet-header").getByRole("button", { name: "Als Material speichern" });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  const created = page.waitForResponse(r => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
+  await save.click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  const persisted = await page.request.get(`/api/tasks/${saved.id}`);
+  expect(await persisted.json()).toMatchObject({ kind: "reference", title, projectId: project.id, parentTaskId: folder.id });
+  await dialog.getByRole("button", { name: "Ansehen", exact: true }).click();
+  await dialog.getByRole("button", { name: "Weiter bearbeiten" }).click();
+  await dialog.getByRole("button", { name: "Direkt" }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue("Task draft");
+});
+
+test("standalone manual capture separates Inbox from active work and resets its choice", async ({ page }) => {
+  const inboxTitle = `Inbox choice ${randomUUID()}`;
+  const activeTitle = `Active choice ${randomUUID()}`;
+  const ids: number[] = [];
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const input = dialog.locator("#capture-title");
+    const inbox = dialog.getByRole("button", { name: "Inbox", exact: true });
+    const active = dialog.getByRole("button", { name: "Aktiv", exact: true });
+    const create = dialog.getByRole("button", { name: "Erstellen", exact: true });
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await input.fill(activeTitle);
+    await active.press("Enter");
+    await dialog.getByRole("button", { name: "Text / KI", exact: true }).click();
+    await dialog.getByRole("button", { name: "Direkt", exact: true }).click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    const activeWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await create.click();
+    const activeTask = await (await activeWrite).json();
+    ids.push(activeTask.id);
+    expect(activeTask).toMatchObject({ title: activeTitle, status: "actionable", needsClarification: false });
+    await expect(input).toHaveValue("");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await input.fill(inboxTitle);
+    const inboxWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await create.click();
+    const inboxTask = await (await inboxWrite).json();
+    ids.push(inboxTask.id);
+    expect(inboxTask).toMatchObject({ title: inboxTitle, status: "captured", needsClarification: true });
+    const inboxItems = await (await page.request.get("/api/inbox?scope=all")).json();
+    expect(inboxItems.filter((item: { id: number }) => item.id === inboxTask.id)).toHaveLength(1);
+    expect(inboxItems.filter((item: { id: number }) => item.id === activeTask.id)).toHaveLength(0);
+    const agenda = await (await page.request.get("/api/agenda/today?scope=all")).json();
+    expect(agenda.unscheduled.filter((item: { id: number }) => item.id === activeTask.id)).toHaveLength(1);
+    expect(agenda.unscheduled.filter((item: { id: number }) => item.id === inboxTask.id)).toHaveLength(0);
+  } finally {
+    for (const id of ids) await page.request.delete(`/api/tasks/${id}`);
+  }
+});
+
+test("standalone capture uses deliberate planning signals and retains a same-state override across retry", async ({ page }) => {
+  const ids: number[] = [];
+  const created = async (dialog: Locator) => {
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    const result = await response.json();
+    ids.push(result.id);
+    return page.request.get(`/api/tasks/${result.id}`).then(item => item.json());
+  };
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const input = dialog.locator("#capture-title");
+    const details = dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true });
+    const inbox = dialog.getByRole("button", { name: "Inbox", exact: true });
+    const active = dialog.getByRole("button", { name: "Aktiv", exact: true });
+
+    await input.fill(`Effort ${randomUUID()} :M`);
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await details.click();
+    await dialog.getByRole("button", { name: "1 – höchste", exact: true }).click();
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    const sizes = dialog.getByRole("group", { name: "Aufwand" });
+    await sizes.getByRole("button", { name: "XL", exact: true }).click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    await sizes.getByRole("button", { name: "Aufwand entfernen", exact: true }).click();
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await sizes.getByRole("button", { name: "XL", exact: true }).click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({ status: "actionable", priority: 1, size: "XL" });
+
+    await input.fill(`Assigned ${randomUUID()}`);
+    await details.click();
+    await dialog.getByRole("button", { name: "+ Person", exact: true }).click();
+    const owner = dialog.getByRole("button", { name: memberNames.get(page)!, exact: true });
+    await owner.click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({
+      status: "actionable", ownerMemberId: memberIds.get(page),
+    });
+
+    await input.fill(`Deadline ${randomUUID()}`);
+    await details.click();
+    const deadline = dialog.getByLabel("Fällig");
+    await deadline.fill("15.09.2027");
+    await deadline.press("Tab");
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({ status: "actionable", dueDate: "2027-09-15" });
+
+    await input.fill(`Explicit Inbox ${randomUUID()}`);
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await inbox.click();
+    await details.click();
+    const retryDeadline = dialog.getByLabel("Fällig");
+    await retryDeadline.fill("16.09.2027");
+    await retryDeadline.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await retryDeadline.clear();
+    await retryDeadline.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await retryDeadline.fill("16.09.2027");
+    await retryDeadline.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+
+    let failFirst = true;
+    await page.route("**/api/tasks", async route => {
+      if (failFirst && route.request().method() === "POST") {
+        failFirst = false;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "temporary failure" }),
+        });
+      } else {
+        await route.continue();
+      }
+    });
+    const failedWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.status() === 503);
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    await failedWrite;
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({ status: "captured", dueDate: "2027-09-16" });
+  } finally {
+    await page.unroute("**/api/tasks");
+    for (const id of ids) await page.request.delete(`/api/tasks/${id}`);
+  }
+});
+
+test("standalone capture removes a cleared execution date from the persisted task", async ({ page }) => {
+  const taskIds: number[] = [];
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const input = dialog.locator("#capture-title");
+    const inbox = dialog.getByRole("button", { name: "Inbox", exact: true });
+    const active = dialog.getByRole("button", { name: "Aktiv", exact: true });
+    await input.fill(`Scheduled ${randomUUID()}`);
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    const scheduleDate = dialog.locator("#capture-scheduled-date");
+    await scheduleDate.fill("17.09.2027");
+    await scheduleDate.press("Tab");
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    const scheduledWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const scheduledResponse = await scheduledWrite;
+    expect(scheduledResponse.status()).toBe(201);
+    const scheduledId = (await scheduledResponse.json()).id;
+    taskIds.push(scheduledId);
+    expect(await (await page.request.get(`/api/tasks/${scheduledId}`)).json()).toMatchObject({
+      status: "actionable", scheduledDate: "2027-09-17",
+    });
+
+    await input.fill(`Cleared schedule ${randomUUID()} ~2027-09-18`);
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    await scheduleDate.fill("19.09.2027");
+    await scheduleDate.press("Tab");
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    await scheduleDate.clear();
+    await scheduleDate.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    const clearedId = (await response.json()).id;
+    taskIds.push(clearedId);
+    expect(await (await page.request.get(`/api/tasks/${clearedId}`)).json()).toMatchObject({
+      status: "captured", scheduledDate: null,
+    });
+  } finally {
+    for (const id of taskIds) await page.request.delete(`/api/tasks/${id}`);
+  }
+});
+
+test("standalone capture preserves confirmed project and owner after clearing an earlier schedule", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `CaptureProject${randomUUID()}` },
+  })).json();
+  const ownerName = `CaptureOwner${randomUUID()}`;
+  const owner = await (await page.request.post("/api/members", {
+    data: { name: ownerName },
+  })).json();
+  let taskId: number | undefined;
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const title = dialog.locator("#capture-title");
+    await title.fill(`Keep work ~tomorrow >${project.title}`);
+    await dialog.getByRole("button", { name: new RegExp(project.title) }).click();
+    await title.fill(`Keep work ~tomorrow >${project.title} @${ownerName}`);
+    await dialog.getByRole("button", { name: ownerName, exact: true }).click();
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    const schedule = dialog.locator("#capture-scheduled-date");
+    await expect(schedule).not.toHaveValue("");
+    await schedule.clear();
+    await schedule.press("Tab");
+    await expect(dialog.locator(".capture-destination")).toContainText(project.title);
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    taskId = (await response.json()).id;
+    expect(await (await page.request.get(`/api/tasks/${taskId}`)).json()).toMatchObject({
+      title: "Keep work",
+      projectId: project.id,
+      ownerMemberId: owner.id,
+      scheduledDate: null,
+      status: "actionable",
+    });
+  } finally {
+    if (taskId !== undefined) await page.request.delete(`/api/tasks/${taskId}`);
+    await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
+    await page.request.delete(`/api/members/${owner.id}`);
+  }
+});
+
+test("standalone capture clears parsed effort after deliberate effort removal", async ({ page }) => {
+  let taskId: number | undefined;
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    await dialog.locator("#capture-title").fill(`Clear effort ${randomUUID()} :M`);
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "1 – höchste", exact: true }).click();
+    const sizes = dialog.getByRole("group", { name: "Aufwand" });
+    await sizes.getByRole("button", { name: "XL", exact: true }).click();
+    await sizes.getByRole("button", { name: "Aufwand entfernen", exact: true }).click();
+    await expect(sizes.getByRole("button", { name: "M", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await expect(dialog.locator("#capture-title")).toHaveValue(/^Clear effort /);
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    taskId = (await response.json()).id;
+    expect(await (await page.request.get(`/api/tasks/${taskId}`)).json()).toMatchObject({
+      title: expect.stringMatching(/^Clear effort /),
+      status: "captured",
+      priority: 1,
+      size: null,
+    });
+  } finally {
+    if (taskId !== undefined) await page.request.delete(`/api/tasks/${taskId}`);
+  }
+});
+
+test("Quick Add keeps Create in its header and preserves capture alternatives", async ({ page }, testInfo) => {
   await page.goto("/#/inbox");
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
   const dialog = page.getByRole("dialog").last();
@@ -1468,25 +2559,354 @@ test("Quick Add puts full-width Create before the preserved capture alternatives
   const input = dialog.locator("#capture-title");
   await input.fill(title);
   const create = dialog.getByRole("button", { name: "Erstellen", exact: true });
-  const material = dialog.getByRole("button", { name: "Als Material speichern", exact: true });
+  const material = dialog.getByRole("button", { name: "Material ablegen", exact: true });
   const cancel = dialog.getByRole("button", { name: "Abbrechen", exact: true });
+  const direct = dialog.getByRole("button", { name: "Direkt", exact: true });
+  const text = dialog.getByRole("button", { name: "Text / KI", exact: true });
+  const media = dialog.getByRole("button", { name: "Foto / Datei", exact: true });
   const process = dialog.getByRole("button", { name: "Verarbeiten", exact: true });
   const photo = dialog.getByRole("button", { name: "Foto erfassen", exact: true });
   const file = dialog.getByRole("button", { name: "Datei erfassen", exact: true });
-  for (const control of [create, material, cancel, process, photo, file]) await expect(control).toBeVisible();
+  for (const control of [create, material, cancel, direct, text, media]) await expect(control).toBeVisible();
   const createBounds = (await create.boundingBox())!;
   const inputBounds = (await input.boundingBox())!;
-  expect(createBounds.width).toBeGreaterThanOrEqual(inputBounds.width - 2);
+  expect(createBounds.y).toBeLessThan(inputBounds.y);
   expect(createBounds.y).toBeLessThan((await material.boundingBox())!.y);
   expect(createBounds.y).toBeLessThan((await cancel.boundingBox())!.y);
-  expect(createBounds.y).toBeLessThan((await process.boundingBox())!.y);
-  expect((await process.boundingBox())!.y).toBeLessThan((await photo.boundingBox())!.y);
+  await media.click();
+  for (const control of [photo, file]) await expect(control).toBeVisible();
+  await expect(input).toBeHidden();
+  await dialog.getByRole("button", { name: "Mit KI verarbeiten", exact: true }).click();
+  await expect(process).toBeVisible();
+  const headerBounds = (await dialog.locator(".sheet-header").boundingBox())!;
+  const processBounds = (await process.boundingBox())!;
+  const photoBounds = (await photo.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(processBounds.y).toBeGreaterThanOrEqual(headerBounds.y);
+  expect(processBounds.y + processBounds.height).toBeLessThanOrEqual(headerBounds.y + headerBounds.height);
+  expect(processBounds.x).toBeGreaterThanOrEqual(0);
+  expect(processBounds.x + processBounds.width).toBeLessThanOrEqual(viewport.width);
+  expect(processBounds.y).toBeGreaterThanOrEqual(0);
+  expect(processBounds.y + processBounds.height).toBeLessThanOrEqual(viewport.height);
+  expect(headerBounds.y + headerBounds.height).toBeLessThanOrEqual(photoBounds.y);
+  await text.click();
+  const source = dialog.getByRole("textbox", { name: "Text", exact: true });
+  await source.fill("Source draft");
+  await direct.click();
+  await expect(input).toHaveValue(title);
+  await text.click();
+  await expect(source).toHaveValue("Source draft");
+  await direct.click();
   await page.screenshot({ path: testInfo.outputPath("capture-hierarchy.png") });
   await create.click();
   await expect(input).toHaveValue("");
   await expect(dialog.getByRole("button", { name: "Öffnen", exact: true })).toBeVisible();
   const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
   expect(inbox.filter((item: { title: string }) => item.title === title)).toHaveLength(1);
+});
+
+test("Quick Add searches duplicate project names by breadcrumb and files to the exact project", async ({ page }) => {
+  const firstParent = await (await page.request.post("/api/projects", {
+    data: { title: `Home ${randomUUID()}` },
+  })).json();
+  const secondParent = await (await page.request.post("/api/projects", {
+    data: { title: `Travel ${randomUUID()}` },
+  })).json();
+  const first = await (await page.request.post("/api/projects", {
+    data: { title: "Planning", parentId: firstParent.id },
+  })).json();
+  const second = await (await page.request.post("/api/projects", {
+    data: { title: "Planning", parentId: secondParent.id },
+  })).json();
+  const catalogTerm = `Catalog ${randomUUID()}`;
+  const catalog = await Promise.all(Array.from({ length: 30 }, (_, index) =>
+    page.request.post("/api/projects", {
+      data: { title: `${catalogTerm} ${index}` },
+    }),
+  ));
+  expect(catalog.every(response => response.status() === 201)).toBe(true);
+
+  await page.goto(`/#/projects/${second.id}`);
+  await page.evaluate(id => {
+    localStorage.setItem("machbar:recent-destinations:project", JSON.stringify([id]));
+  }, first.id);
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Exact project capture ${randomUUID()}`;
+  let taskWrites = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/tasks") && request.method() === "POST") taskWrites++;
+  });
+  await dialog.locator("#capture-title").fill(title);
+  await expect(dialog.locator(".capture-destination")).toContainText(`${secondParent.title} › ${second.title}`);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  const search = dialog.getByRole("searchbox", { name: "Projekte suchen" });
+  await expect(dialog.getByRole("button", { name: "Eingang", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: `${second.title} ${secondParent.title}` })).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByRole("button", { name: `${first.title} ${firstParent.title}` })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Eingang", exact: true }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText("Eingang");
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  await dialog.getByRole("button", { name: `${first.title} ${firstParent.title}` }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText(`${firstParent.title} › ${first.title}`);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+
+  await search.fill(catalogTerm);
+  await expect(dialog.locator(".destination-row").filter({ hasText: catalogTerm })).toHaveCount(30);
+  await search.press("Enter");
+  expect(taskWrites).toBe(0);
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+
+  await search.fill(secondParent.title);
+  await expect(dialog.getByRole("button", { name: `${second.title} ${secondParent.title}` })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: `${first.title} ${firstParent.title}` })).toHaveCount(0);
+  await dialog.getByRole("button", { name: `${second.title} ${secondParent.title}` }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText(`${secondParent.title} › ${second.title}`);
+
+  const created = page.waitForResponse(response =>
+    response.url().endsWith("/api/tasks") && response.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  try {
+    expect(await (await page.request.get(`/api/tasks/${saved.id}`)).json()).toMatchObject({
+      title,
+      projectId: second.id,
+    });
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${saved.id}`)).ok()).toBe(true);
+  }
+});
+
+test("Quick Add retains a project capture draft when its destination disappears during attachment upload", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `Temporary destination ${randomUUID()}` },
+  })).json();
+  let releaseUpload!: () => void;
+  let markUploadStarted!: () => void;
+  const uploadHeld = new Promise<void>(resolve => { releaseUpload = resolve; });
+  const uploadStarted = new Promise<void>(resolve => { markUploadStarted = resolve; });
+  await page.route("**/api/integrations/paperless/documents", async route => {
+    markUploadStarted();
+    await uploadHeld;
+    await route.fulfill({
+      json: { id: 501, title: "source", originalFileName: "source.pdf", mimeType: "application/pdf" },
+    });
+  });
+  let taskWrites = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/tasks") && request.method() === "POST") taskWrites++;
+  });
+
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Retained capture ${randomUUID()}`;
+  await dialog.locator("#capture-title").fill(title);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  await dialog.getByRole("searchbox", { name: "Projekte suchen" }).fill(project.title);
+  await dialog.getByRole("button", { name: project.title, exact: true }).click();
+  await page.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  ));
+  const notes = dialog.locator("#capture-notes");
+  await notes.click();
+  await page.keyboard.insertText("Keep these notes");
+  await dialog.getByRole("button", { name: "Foto / Datei", exact: true }).click();
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "source.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample source"),
+  });
+  await dialog.getByRole("button", { name: "Direkt", exact: true }).click();
+  await dialog.locator(".sheet-header").getByRole("button", { name: "Erstellen", exact: true }).click();
+  await uploadStarted;
+
+  const deletion = await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
+  expect(deletion.ok()).toBe(true);
+  releaseUpload();
+
+  await expect(dialog.locator(".capture-error").first()).toHaveText(
+    "Das ausgewählte Projekt ist nicht mehr verfügbar. Wähle ein anderes Ziel.",
+  );
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await expect(notes).toContainText("Keep these notes");
+  await expect(dialog.getByText("source.pdf")).toBeVisible();
+  await expect(dialog.locator(".capture-destination")).toContainText(
+    "Das ausgewählte Projekt ist nicht mehr verfügbar",
+  );
+  expect(taskWrites).toBe(0);
+});
+
+test("Quick Add brings manual and assisted drafts back from review and protects dirty exits", async ({ page }) => {
+  const inboxTask = await task(page, { status: "captured" });
+  const id = randomUUID();
+  const title = `Manual ${randomUUID()}`;
+  const text = "Review this\nwithout creating anything\n".repeat(40);
+  const bodies: string[] = [];
+  let taskWrites = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/tasks") taskWrites++;
+  });
+  await page.route("**/api/intake", async route => {
+    bodies.push(route.request().postDataBuffer()!.toString("utf8"));
+    await route.fulfill({ status: 201, json: { id } });
+  });
+  await page.route(`**/api/intake/${id}`, route => route.fulfill({ json: {
+    id, status: "queued", revision: 1, text, draft: null, attachments: [],
+    homeAssistant: { workerOnline: true }, paperlessAvailable: false,
+  } }));
+  await page.goto("/#/inbox");
+  await expect(page.locator(`[data-workitem-id="${inboxTask.id}"]`).first()).toBeVisible();
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.locator("#capture-title").fill(title);
+  await dialog.getByRole("button", { name: "Zusätzliche Angaben" }).click();
+  await dialog.getByRole("button", { name: "1 – höchste" }).click();
+  const notes = dialog.getByRole("textbox", { name: "Notizen" });
+  await notes.focus();
+  await page.keyboard.insertText("Manual notes");
+  await dialog.getByRole("button", { name: "Text / KI" }).click();
+  const source = dialog.getByRole("textbox", { name: "Text", exact: true });
+  await source.fill(text);
+  await dialog.locator(".intake-composer input[type=file]").setInputFiles({
+    name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.from("notes source"),
+  });
+  await dialog.getByRole("button", { name: "Verarbeiten", exact: true }).click();
+  await expect(page.getByText("Die Verarbeitung wartet auf Home Assistant.")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toContain("notes.pdf");
+  await page.getByRole("button", { name: "Zurück zur Quelle" }).focus();
+  await page.keyboard.press("j");
+  await page.keyboard.press("s");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const warnings: string[] = [];
+  page.once("dialog", async warning => {
+    warnings.push(warning.message());
+    await warning.dismiss();
+  });
+  await page.locator('a[href="#/today"]').click();
+  expect(warnings).toEqual(["Beim Verlassen gehen deine ungespeicherten Entwürfe verloren."]);
+  await expect(page).toHaveURL(new RegExp(`/intake/${id}$`));
+  expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+  await page.getByRole("button", { name: "Zurück zur Quelle" }).click();
+  await expect(source).toHaveValue(text);
+  await expect(dialog.getByText("notes.pdf")).toBeVisible();
+  await dialog.getByRole("button", { name: "Direkt" }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await expect(notes).toHaveText("Manual notes");
+  await expect(dialog.getByRole("button", { name: "1 – höchste" })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Weiter bearbeiten" }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await dialog.getByRole("button", { name: "Schließen", exact: true }).first().click();
+  await page.getByRole("button", { name: "Verwerfen", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Schnell hinzufügen", exact: true })).toBeFocused();
+  expect(taskWrites).toBe(0);
+  expect((await page.request.delete(`/api/tasks/${inboxTask.id}`)).ok()).toBe(true);
+});
+
+test("Quick Add media keeps explicit actions and drafts across failure", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `Media project ${randomUUID()}` },
+  })).json();
+  const intakeBodies: string[] = [];
+  let taskWrites = 0;
+  await page.route("**/api/intake", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    intakeBodies.push(route.request().postDataBuffer()?.toString("utf8") ?? "");
+    await route.fulfill({ status: 503, json: { error: "offline" } });
+  });
+  await page.route("**/api/integrations/paperless/documents", route => route.fulfill({
+    json: { id: 501, title: "source", originalFileName: "source.pdf", mimeType: "application/pdf" },
+  }));
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/tasks") taskWrites++;
+  });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Media task ${randomUUID()}`;
+  await dialog.locator("#capture-title").fill(title);
+  await dialog.getByRole("button", { name: "Foto / Datei", exact: true }).click();
+  const file = dialog.getByRole("button", { name: "Datei erfassen", exact: true });
+  await expect(file).toBeVisible();
+  await expect(dialog.locator("#capture-title")).toBeHidden();
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "source.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample source"),
+  });
+  await dialog.getByRole("button", { name: "Mit KI verarbeiten", exact: true }).click();
+  await dialog.getByLabel("Anweisung zur Quelle (optional)").fill("Read the source");
+  const process = dialog.locator(".sheet-header").getByRole("button", { name: "Verarbeiten", exact: true });
+  await page.setViewportSize({ width: 360, height: 350 });
+  const before = (await process.boundingBox())!;
+  await dialog.locator(".sheet-body").evaluate(element => { element.scrollTop = element.scrollHeight; });
+  const after = (await process.boundingBox())!;
+  expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+  expect(after.y + after.height).toBeLessThanOrEqual(350);
+  expect(intakeBodies).toHaveLength(0);
+  expect(taskWrites).toBe(0);
+  await process.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(intakeBodies).toHaveLength(1);
+  expect(intakeBodies[0]).toContain("source.pdf");
+  expect(intakeBodies[0]).toContain("sample source");
+  expect(intakeBodies[0]).toContain("Read the source");
+  await dialog.getByRole("button", { name: "An Aufgabe anhängen", exact: true }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  await dialog.getByRole("searchbox", { name: "Projekte suchen" }).fill(project.title);
+  await dialog.getByRole("button", { name: project.title, exact: true }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText(project.title);
+  const create = dialog.locator(".sheet-header").getByRole("button", { name: "Erstellen", exact: true });
+  expect((await file.boundingBox())!.y).toBeLessThan((await dialog.locator("#capture-title").boundingBox())!.y);
+  const created = page.waitForResponse(response =>
+    response.url().endsWith("/api/tasks") && response.request().method() === "POST",
+  );
+  await create.click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  await expect(dialog.getByRole("status")).toContainText(title);
+  expect(taskWrites).toBe(1);
+  expect(intakeBodies).toHaveLength(1);
+  const saved = await response.json();
+  expect(await (await page.request.get(`/api/tasks/${saved.id}`)).json()).toMatchObject({
+    title,
+    projectId: project.id,
+    notes: expect.stringContaining("[source.pdf](paperless:501)"),
+  });
+});
+
+test("Quick Add processes the cropped source from its header", async ({ page }) => {
+  const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lq8AAAAASUVORK5CYII=", "base64");
+  let intakeBody = "";
+  await page.route("**/api/integrations/paperless/documents/prepare-image", route =>
+    route.fulfill({ contentType: "image/png", body: image }));
+  await page.route("**/api/intake", async route => {
+    intakeBody = route.request().postDataBuffer()?.toString("latin1") ?? "";
+    await route.fulfill({ status: 503, json: { error: "offline" } });
+  });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.getByRole("button", { name: "Foto / Datei", exact: true }).click();
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "source.png", mimeType: "image/png", buffer: image,
+  });
+  await dialog.getByRole("button", { name: "Foto zuschneiden", exact: true }).click();
+  const crop = page.getByRole("dialog").last();
+  await crop.getByRole("button", { name: "Ausschnitt verwenden", exact: true }).click();
+  await expect(dialog.getByText("source-cropped.jpg")).toBeVisible();
+  await dialog.getByRole("button", { name: "Mit KI verarbeiten", exact: true }).click();
+  await dialog.getByLabel("Anweisung zur Quelle (optional)").fill("Read image");
+  await dialog.locator(".sheet-header").getByRole("button", { name: "Verarbeiten", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(intakeBody).toContain('filename="source-cropped.jpg"');
+  expect(intakeBody).toContain("Read image");
+  expect(intakeBody.match(/filename="/g)).toHaveLength(1);
 });
 
 test("project task entry precedes context and returns focus after an atomic batch", async ({ page }, testInfo) => {

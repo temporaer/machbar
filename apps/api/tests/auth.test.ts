@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
+import { hashSecret } from "../src/auth/repository.js";
 import type {
   AuthorizationRequest,
   OidcProvider,
@@ -115,6 +118,7 @@ describe("Pocket ID authentication", () => {
       method: "GET",
       url: "/api/auth/status",
     });
+
     expect(status.statusCode).toBe(200);
     expect(status.json()).toEqual({
       enabled: true,
@@ -128,6 +132,67 @@ describe("Pocket ID authentication", () => {
     });
     expect(members.statusCode).toBe(401);
     expect(members.json().error.code).toBe("authentication_required");
+  });
+
+  it("records foreground presence only for the authenticated unexpired browser session", async () => {
+    const loggedIn = await login();
+    const cookie = sessionCookie(loggedIn.headers["set-cookie"]);
+    const member = ctx.handle.db.select().from(schema.members).get()!;
+
+    const unauthenticated = await ctx.app.inject({
+      method: "POST",
+      url: "/api/presence/foreground",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+    });
+    expect(unauthenticated.statusCode).toBe(401);
+
+    const first = await ctx.app.inject({
+      method: "POST",
+      url: "/api/presence/foreground",
+      headers: { cookie, origin: oidc.publicUrl },
+    });
+    expect(first.statusCode).toBe(204);
+    const recorded = ctx.handle.db.select().from(schema.memberForegroundPresence).get();
+    expect(recorded).toMatchObject({ memberId: member.id });
+    expect(Date.now() - Date.parse(recorded!.lastForegroundAt)).toBeLessThan(5_000);
+
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    ctx.handle.db.update(schema.memberForegroundPresence)
+      .set({ lastForegroundAt: recent }).run();
+    const throttled = await ctx.app.inject({
+      method: "POST",
+      url: "/api/presence/foreground",
+      headers: { cookie, origin: oidc.publicUrl },
+    });
+    expect(throttled.statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.memberForegroundPresence).get()?.lastForegroundAt)
+      .toBe(recent);
+
+    const secondDeviceSession = await login();
+    const secondCookie = sessionCookie(secondDeviceSession.headers["set-cookie"]);
+    ctx.handle.db.update(schema.memberForegroundPresence)
+      .set({ lastForegroundAt: "2099-01-01T00:00:00.000Z" }).run();
+    const secondDevice = await ctx.app.inject({
+      method: "POST",
+      url: "/api/presence/foreground",
+      headers: { cookie: secondCookie, origin: oidc.publicUrl },
+    });
+    expect(secondDevice.statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.memberForegroundPresence).get()?.lastForegroundAt)
+      .toBe("2099-01-01T00:00:00.000Z");
+
+    const secondSessionHash = hashSecret(secondCookie.split("=")[1]!);
+    ctx.handle.db.update(schema.authSessions)
+      .set({ expiresAt: "2000-01-01T00:00:00.000Z" })
+      .where(eq(schema.authSessions.tokenHash, secondSessionHash)).run();
+    const expired = await ctx.app.inject({
+      method: "POST",
+      url: "/api/presence/foreground",
+      headers: { cookie: secondCookie },
+    });
+    expect(expired.statusCode).toBe(401);
+    expect(ctx.handle.db.select().from(schema.memberForegroundPresence).get()?.lastForegroundAt)
+      .toBe("2099-01-01T00:00:00.000Z");
   });
 
   it("protects percent-encoded API paths using the matched route", async () => {

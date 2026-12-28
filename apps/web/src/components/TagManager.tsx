@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useId, useState, type CSSProperties, type FormEvent } from "react";
 import { tagKinds, type Tag, type TagKind } from "@machbar/shared";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
@@ -39,6 +39,7 @@ function orderedPinnedTags(
 }
 
 export function TagManager() {
+  const editFormId = useId();
   const strings = useStrings();
   const { locale } = useLocale();
   const { data: tags, loading, error, reload } = useAsync(() => api.getTags(), []);
@@ -302,8 +303,13 @@ export function TagManager() {
           title={`${strings.editTag}: ${editing.name}`}
           onClose={closeEditor}
           labelledBy="edit-tag-title"
+          headerActions={
+            <button type="submit" form={editFormId} className="btn btn-primary" disabled={saving || deleting || !editName.trim()}>
+              {saving ? strings.loading : strings.save}
+            </button>
+          }
         >
-          <form className="stack" onSubmit={(event) => void save(event)}>
+          <form id={editFormId} className="stack" onSubmit={(event) => void save(event)}>
             <div className="field">
               <label htmlFor="edit-tag-name">{strings.tagName}</label>
               <input
@@ -363,13 +369,6 @@ export function TagManager() {
                 onClick={closeEditor}
               >
                 {strings.cancel}
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary btn-block"
-                disabled={saving || deleting || !editName.trim()}
-              >
-                {saving ? strings.loading : strings.save}
               </button>
             </div>
             <div className="tag-manager-danger">

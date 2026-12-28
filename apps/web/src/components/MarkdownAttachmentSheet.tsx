@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import type { PaperlessDocumentSummary } from "@machbar/shared";
 import {
   api,
@@ -23,6 +23,7 @@ export function MarkdownAttachmentSheet({
   onClose: () => void;
 }) {
   const strings = useStrings();
+  const searchId = useId();
   const cameraRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -93,8 +94,9 @@ export function MarkdownAttachmentSheet({
 
   const search = async (event: FormEvent) => {
     event.preventDefault();
+    event.stopPropagation();
     const normalized = query.trim();
-    if (!normalized || searching) return;
+    if (!normalized || busy) return;
     setSearching(true);
     setResolvedMarkdown(null);
     setError(null);
@@ -118,6 +120,11 @@ export function MarkdownAttachmentSheet({
     <>
       <BottomSheet
         title={strings.paperlessAttachmentTitle}
+        headerActions={searchOpen ? (
+          <button type="submit" form={searchId} className="btn btn-primary" disabled={busy || !query.trim()}>
+            {searching ? strings.paperlessSearching : strings.paperlessSearch}
+          </button>
+        ) : null}
         onClose={() => {
           if (!busy) onClose();
         }}
@@ -214,7 +221,7 @@ export function MarkdownAttachmentSheet({
         )}
 
         {searchOpen ? (
-          <form className="stack" onSubmit={(event) => void search(event)}>
+          <form id={searchId} className="stack" onSubmit={(event) => void search(event)}>
             <label className="field">
               <span>{strings.fromPaperless}</span>
               <input
@@ -224,13 +231,6 @@ export function MarkdownAttachmentSheet({
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={searching || !query.trim()}
-            >
-              {searching ? strings.paperlessSearching : strings.paperlessSearch}
-            </button>
           </form>
         ) : null}
 

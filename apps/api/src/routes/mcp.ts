@@ -1,15 +1,23 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance } from "fastify";
 import type { Db } from "../db/client.js";
-import { createMcpAgentSchema } from "../schemas.js";
+import {
+  createMcpAgentSchema,
+} from "../schemas.js";
 import {
   createMcpAgent,
+  createPocketIdMcpAgent,
   listMcpAgents,
+  reregisterPocketIdMcpAgent,
   revokeMcpAgent,
 } from "../integrations/mcp.js";
 import { createMachbarMcpServer } from "../mcp/tools.js";
 import { parseOrThrow } from "../validation.js";
 import { AppError } from "../errors.js";
+import {
+  MCP_BODY_LIMIT_BYTES,
+} from "../auth/mcpRequestBoundary.js";
+import type { Env } from "../env.js";
 
 const INTEGRATION_ROOT = "/api/integrations/mcp";
 
@@ -27,14 +35,39 @@ function memberId(request: {
   return id;
 }
 
-export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
+export function registerMcpRoutes(app: FastifyInstance, db: Db, env: Env): void {
   app.get(`${INTEGRATION_ROOT}/agents`, async (request) =>
-    listMcpAgents(db, memberId(request)),
+    listMcpAgents(
+      db,
+      memberId(request),
+    ),
   );
 
   app.post(`${INTEGRATION_ROOT}/agents`, async (request, reply) => {
     const body = parseOrThrow(createMcpAgentSchema, request.body);
     reply.status(201);
+    if (body.credentialType === "pocket_id") {
+      if (!env.oidc || !env.mcpOAuth) {
+        throw AppError.conflict(
+          "mcp_oauth_not_configured",
+          "Configure delegated Pocket ID OAuth before registering client credentials.",
+        );
+      }
+      return createPocketIdMcpAgent(
+        db,
+        {
+          name: body.name,
+          memberId: memberId(request),
+          scope: body.scope,
+          issuerUrl: body.issuerUrl!,
+          expectedIssuer: env.oidc.issuerUrl,
+          clientId: body.clientId!,
+          canRead: body.canRead!,
+          canWrite: body.canWrite!,
+        },
+        "/api/mcp",
+      );
+    }
     return createMcpAgent(
       db,
       body.name,
@@ -43,6 +76,26 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
       "/api/mcp",
     );
   });
+
+  app.post<{ Params: { id: string } }>(
+    `${INTEGRATION_ROOT}/agents/:id/reregister`,
+    async (request) => {
+      const id = Number.parseInt(request.params.id, 10);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        throw AppError.badRequest(
+          "identifier_invalid",
+          "The MCP agent ID must be a positive integer.",
+        );
+      }
+      return reregisterPocketIdMcpAgent(
+        db,
+        {
+          agentId: id,
+          memberId: memberId(request),
+        },
+      );
+    },
+  );
 
   app.delete<{ Params: { id: string } }>(
     `${INTEGRATION_ROOT}/agents/:id`,
@@ -63,6 +116,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
   app.route({
     method: ["GET", "POST", "DELETE"],
     url: "/api/mcp",
+    bodyLimit: MCP_BODY_LIMIT_BYTES,
     handler: async (request, reply) => {
       const authenticatedMember = request.authMember;
       if (!authenticatedMember || !request.mcpScope) {
@@ -75,6 +129,11 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
         db,
         memberId: authenticatedMember.id,
         scope: request.mcpScope,
+        agentId: request.mcpAgentId,
+        clientId: request.mcpClientId,
+        credentialType: request.mcpCredentialType!,
+        canRead: request.mcpCanRead,
+        canWrite: request.mcpCanWrite,
       });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,

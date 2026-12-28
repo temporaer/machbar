@@ -10,6 +10,17 @@ describe("OIDC environment configuration", () => {
     expect(loadEnv({ MCP_OAUTH_ENABLED: "false" }).mcpOAuth).toBeNull();
   });
 
+  it("trusts only loopback proxy peers by default and validates overrides", () => {
+    expect(loadEnv({}).mcpTrustedProxyIps).toEqual(["127.0.0.1", "::1"]);
+    expect(
+      loadEnv({ MCP_TRUSTED_PROXY_IPS: " 127.0.0.1, 10.0.0.8 " })
+        .mcpTrustedProxyIps,
+    ).toEqual(["127.0.0.1", "10.0.0.8"]);
+    expect(() =>
+      loadEnv({ MCP_TRUSTED_PROXY_IPS: "proxy.example" }),
+    ).toThrow(/comma-separated IP addresses/);
+  });
+
   describe("VAPID environment configuration", () => {
     const unauthenticated = { ALLOW_UNAUTHENTICATED: "true" };
 

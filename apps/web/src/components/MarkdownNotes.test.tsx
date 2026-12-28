@@ -95,6 +95,23 @@ www.example.com
     expect(screen.getByText("bad").closest("a")).toHaveAttribute("href", "");
   });
 
+  it("keeps Markdown links interactive while rendering external and relative images inert", () => {
+    const { container } = render(
+      <MarkdownNotes
+        value="[source](https://example.com) ![external](https://tracker.example/pixel.png) ![relative](/pixel.png) ![paperless](paperless:41)"
+        allowExternalImages={false}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: "source" }))
+      .toHaveAttribute("href", "https://example.com");
+    expect(screen.getByText("external")).toBeInTheDocument();
+    expect(screen.getByText("relative")).toBeInTheDocument();
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(screen.getByRole("img", { name: "paperless" }))
+      .toHaveAttribute("src", "/api/integrations/paperless/documents/41/thumbnail");
+  });
+
   it("makes bare phone, tel, sms, and mailto text actionable", () => {
     render(
       <MarkdownNotes value="072194390-387 tel:01604844887 sms:01604844887 mailto:foo@example.com" />,

@@ -16,6 +16,11 @@ import {
   enqueueNotification,
   hasOpenDescendants,
 } from "../src/notifications/outbox.js";
+import {
+  enqueueCriticalAttention,
+  INACTIVE_FOREGROUND_THRESHOLD_MS,
+} from "../src/notifications/criticalAttention.js";
+import { Graph } from "../src/domain/graph.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
 import {
@@ -1089,6 +1094,133 @@ describe("reminders and Push delivery", () => {
       expect.any(String),
       { ttl: 7 * 24 * 60 * 60 },
     );
+  });
+
+  it("revalidates the critical-attention projection after an awaited device send", async () => {
+    const hannes = addMember(ctx, "Hannes");
+    ctx.handle.db.insert(schema.householdSettings)
+      .values({ key: "timezone", value: "UTC" })
+      .onConflictDoUpdate({
+        target: schema.householdSettings.key,
+        set: { value: "UTC" },
+      }).run();
+    ctx.handle.db.insert(schema.memberForegroundPresence)
+      .values({
+        memberId: hannes.id,
+        lastForegroundAt: new Date(
+          new Date("2026-04-02T12:00:00.000Z").getTime() - INACTIVE_FOREGROUND_THRESHOLD_MS,
+        ).toISOString(),
+      }).run();
+    ctx.handle.db.insert(schema.pushSubscriptions).values([
+      {
+        endpoint: "https://push.example/first",
+        memberId: hannes.id,
+        p256dh: "key",
+        auth: "auth",
+        locale: "en",
+      },
+      {
+        endpoint: "https://push.example/second",
+        memberId: hannes.id,
+        p256dh: "key",
+        auth: "auth",
+        locale: "en",
+      },
+    ]).run();
+    const task = createTask(ctx.handle.db, {
+      title: "Revalidated deadline",
+      status: "actionable",
+      dueDate: "2026-04-01",
+      ownerMemberId: hannes.id,
+      ownerInheritanceMode: "explicit",
+    });
+
+    expect(enqueueCriticalAttention(
+      ctx.handle.db,
+      new Date("2026-04-02T12:00:00.000Z"),
+    )).toBe(1);
+
+    const sent: string[] = [];
+    await dispatchNotificationEvents(ctx.handle.db, {
+      send: async (subscription) => {
+        sent.push(subscription.endpoint);
+        if (subscription.endpoint.endsWith("/first")) {
+          ctx.handle.db.update(schema.workItems)
+            .set({ status: "done" })
+            .where(eq(schema.workItems.id, task.id)).run();
+        }
+      },
+    }, { error: vi.fn() }, new Date("2026-04-02T12:00:00.000Z"));
+
+    expect(sent).toEqual(["https://push.example/first"]);
+  });
+
+  it("keeps critical-attention projection work bounded for a batch of pending events", async () => {
+    const hannes = addMember(ctx, "Hannes");
+    ctx.handle.db.insert(schema.householdSettings)
+      .values({ key: "timezone", value: "UTC" })
+      .onConflictDoUpdate({
+        target: schema.householdSettings.key,
+        set: { value: "UTC" },
+      }).run();
+    ctx.handle.db.insert(schema.memberForegroundPresence)
+      .values({
+        memberId: hannes.id,
+        lastForegroundAt: new Date(
+          new Date("2026-04-02T12:00:00.000Z").getTime() - INACTIVE_FOREGROUND_THRESHOLD_MS,
+        ).toISOString(),
+      }).run();
+    ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/batch",
+      memberId: hannes.id,
+      p256dh: "key",
+      auth: "auth",
+      locale: "en",
+    }).run();
+    const tasks = Array.from({ length: 20 }, (_, index) => createTask(ctx.handle.db, {
+      title: `Batch deadline ${index}`,
+      status: "actionable",
+      dueDate: "2026-04-01",
+      ownerMemberId: hannes.id,
+      ownerInheritanceMode: "explicit",
+    }));
+
+    const events = tasks.map((task, index) =>
+      ctx.handle.db.insert(schema.notificationEvents).values({
+        kind: "critical_attention_batch",
+        recipientMemberId: hannes.id,
+        actorMemberId: null,
+        entityType: "task",
+        entityId: task.id,
+        entityTitle: JSON.stringify({
+          overdue: 1, today: 0, overdueProject: 0, todayProject: 0,
+          important: 0, incoming: 0, declined: 0,
+        }),
+        sourceKey: `critical-attention-batch-test:${index}`,
+      }).returning({ id: schema.notificationEvents.id }).get(),
+    );
+    ctx.handle.db.insert(schema.criticalAttentionCoverage).values(
+      events.map((event, index) => ({
+        memberId: hannes.id,
+        coverageKey: `task:${tasks[index]!.id}:2026-04-01:overdue`,
+        notificationEventId: event.id,
+        coveredAt: "2026-04-02T12:00:00.000Z",
+      })),
+    ).run();
+
+    const graphLoad = vi.spyOn(Graph, "load");
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+    await dispatchNotificationEvents(
+      ctx.handle.db,
+      { send },
+      { error: vi.fn() },
+      new Date("2026-04-02T12:00:00.000Z"),
+    );
+
+    expect(send).toHaveBeenCalledTimes(1);
+    // Two live-attention validation points, not 20 event-by-event projections.
+    expect(graphLoad).toHaveBeenCalledTimes(4);
+    graphLoad.mockRestore();
   });
 
   it("retries a transiently-failed subscription on a later pass without resending to one that already succeeded, while a 404/410 subscription is removed permanently", async () => {

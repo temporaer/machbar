@@ -43,9 +43,19 @@ export function InterventionTasksSheet({ intervention, onClose }: { intervention
       if (mounted.current) setError(localizedErrorMessage(e, s));
     }
   };
-  return <BottomSheet title={s.interventionTasksTitle} onClose={onClose}><div className="stack">
-    <InterventionTasksEditor tasks={tasks} onChange={setTasks} onPendingChange={setReminderPending} disabled={actions.isPending(intervention.id)} />
-    {error ? <p role="alert">{error}</p> : null}
-    <button type="button" className="btn btn-primary" disabled={reminderPending || !tasks.length || tasks.some((t) => !t.title.trim()) || actions.isPending(intervention.id)} onClick={() => void save()}>{s.interventionTaskCreate}</button>
-  </div></BottomSheet>;
+  const pending = actions.isPending(intervention.id);
+  return <BottomSheet
+    title={s.interventionTasksTitle}
+    onClose={onClose}
+    headerActions={
+      <button type="button" className="btn btn-primary" disabled={reminderPending || !tasks.length || tasks.some((t) => !t.title.trim()) || pending} onClick={() => void save()}>
+        {s.interventionTaskCreate}
+      </button>
+    }
+  >
+    <div className="stack">
+      <InterventionTasksEditor tasks={tasks} onChange={setTasks} onPendingChange={setReminderPending} disabled={pending} />
+      {error ? <p role="alert">{error}</p> : null}
+    </div>
+  </BottomSheet>;
 }

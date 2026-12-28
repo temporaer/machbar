@@ -1,27 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { Project, Task } from "@machbar/shared";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, type ProjectWithActions, type CreationIntent } from "../lib/api";
-import { useAsync } from "../lib/useAsync";
 import { useRefresh } from "../lib/refresh";
+import { useIdentity } from "../lib/identity";
 import {
   appendTextBlock,
   parseWebShareTarget,
+  shareDraftBlock,
   shareTargetToCaptureDraft,
   shareTargetToSource,
   shareTargetToTextBlock,
   type WebShareTarget,
 } from "../lib/shareTarget";
-import {
-  readRecentNoteTargets,
-  readRecentMaterialTargets,
-  rememberMaterialTarget,
-  rememberNoteTarget,
-  type RecentShareTarget,
-} from "../lib/recentShareTargets";
+import { readRecentNoteTargets, rememberNoteTarget } from "../lib/recentShareTargets";
 import { useStrings } from "../lib/strings";
 import type { Strings } from "../lib/strings";
 import { CaptureForm, type CaptureResult } from "../components/CaptureForm";
+import { CaptureExitGuard } from "../components/CaptureExitGuard";
 import { ErrorState, LoadingState } from "../components/AsyncStates";
 import { useLocale } from "../lib/locale";
 import {
@@ -29,148 +23,24 @@ import {
   localizedErrorMessage,
 } from "../lib/errorMessage";
 import { parseGoogleCalendarShare } from "../lib/googleCalendarShare";
+import { IntakeSourceSuspended } from "../lib/intakeSource";
 import { useStartIntake } from "../lib/useStartIntake";
 import { formatExactLocalDate } from "../lib/relativeDate";
 import {
   deletePendingShareTarget,
   readPendingShareTarget,
 } from "../lib/pendingShareTarget";
-import {
-  paperlessAttachmentBlock,
-  uploadPaperlessFile,
-  type UploadedPaperlessAttachment,
-} from "../lib/paperlessAttachments";
-
-interface ShareOption {
-  key: string;
-  kind: "task" | "project";
-  taskKind?: "action" | "reference";
-  id: number;
-  title: string;
-  subtitle: string;
-  notes: string;
-  path: string;
-  dueDate: string | null;
-  revision: number;
-  projectId: number | null;
-}
+import { useCaptureNotes } from "../lib/useCaptureNotes";
+import { useMaterialFiling } from "../lib/useMaterialFiling";
+import { useVisualViewport } from "../lib/useVisualViewport";
+import { MaterialDestination, TargetRows } from "../components/MaterialDestination";
+import { appendSharedNotes, searchDestinations, shareNoteAction, type ShareOption } from "../lib/shareDestination";
 
 interface CompletedShare {
   kind: "task" | "project";
   id: number;
   title: string;
   material?: boolean;
-}
-
-function optionForTask(
-  task: Task,
-  strings: Strings,
-  tasksById: Map<number, Task>,
-  projectsById: Map<number, Project | ProjectWithActions>,
-): ShareOption {
-  const isReference = task.kind === "reference";
-  const ancestors: string[] = [];
-  const seen = new Set([task.id]);
-  let parentId = task.parentTaskId;
-  while (parentId !== null && !seen.has(parentId)) {
-    seen.add(parentId);
-    const parent = tasksById.get(parentId);
-    if (!parent) break;
-    ancestors.unshift(parent.title);
-    parentId = parent.parentTaskId;
-  }
-  const project = task.projectId === null ? undefined : projectsById.get(task.projectId);
-  const projectTitle = project
-    ? projectPath(project, projectsById, tasksById)
-    : task.projectTitle ?? null;
-  const path = [projectTitle, ...ancestors, task.title]
-    .filter((part): part is string => Boolean(part))
-    .join(" › ");
-  return {
-    key: `task:${task.id}`,
-    kind: "task",
-    taskKind: task.kind,
-    id: task.id,
-    title: task.title,
-    subtitle: isReference
-      ? path
-      : projectTitle
-        ? `${strings.task} · ${projectTitle}`
-        : strings.task,
-    notes: task.notes,
-    path,
-    dueDate: task.dueDate,
-    revision: task.revision,
-    projectId: task.projectId,
-  };
-}
-
-function optionForProject(
-  project: Project | ProjectWithActions,
-  strings: Strings,
-  projectsById: Map<number, Project | ProjectWithActions>,
-  tasksById: Map<number, Task>,
-): ShareOption {
-  const path = projectPath(project, projectsById, tasksById);
-  return {
-    key: `project:${project.id}`,
-    kind: "project",
-    id: project.id,
-    title: project.title,
-    subtitle: path === project.title ? strings.project : path,
-    notes: project.notes,
-    path,
-    dueDate: project.dueDate,
-    revision: project.revision,
-    projectId: project.id,
-  };
-}
-
-function projectPath(
-  project: Project | ProjectWithActions,
-  projectsById: Map<number, Project | ProjectWithActions>,
-  tasksById: Map<number, Task>,
-): string {
-  const ancestors: string[] = [];
-  const seen = new Set([project.id]);
-  let parentId = project.parentId;
-  while (parentId !== null && !seen.has(parentId)) {
-    seen.add(parentId);
-    const parent = projectsById.get(parentId) ?? tasksById.get(parentId);
-    if (!parent) break;
-    ancestors.unshift(parent.title);
-    parentId = "parentTaskId" in parent
-      ? parent.parentTaskId ?? parent.projectId
-      : parent.parentId;
-  }
-  return [...ancestors, project.title].join(" › ");
-}
-
-function fold(value: string, locale: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLocaleLowerCase(locale);
-}
-
-function uniqueOptions(options: ShareOption[]): ShareOption[] {
-  return [...new Map(options.map((option) => [option.key, option])).values()];
-}
-
-function shareDraftBlock(title: string, source: string): string {
-  return appendTextBlock(title, shareSourceWithoutTitle(title, source));
-}
-
-function shareSourceWithoutTitle(title: string, source: string): string {
-  const cleanTitle = title.trim();
-  const cleanSource = source.trim();
-  if (!cleanTitle) return cleanSource;
-  if (cleanSource === cleanTitle) return "";
-  const lineBreak = cleanSource.indexOf("\n");
-  if (lineBreak >= 0 && cleanSource.slice(0, lineBreak).trim() === cleanTitle) {
-    return cleanSource.slice(lineBreak + 1).trim();
-  }
-  return cleanSource;
 }
 
 function shareSourcePreview(source: string, strings: Strings): string {
@@ -187,43 +57,9 @@ function shareSourcePreview(source: string, strings: Strings): string {
     strings.sharedContent;
 }
 
-function TargetRows({
-  options,
-  busyKey,
-  selectedKey,
-  compact = false,
-  onChoose,
-}: {
-  options: ShareOption[];
-  busyKey: string | null;
-  selectedKey: string | null;
-  compact?: boolean;
-  onChoose: (option: ShareOption) => void;
-}) {
-  const strings = useStrings();
-  return (
-    <div className={`share-target-list${compact ? " share-target-list-compact" : ""}`}>
-      {options.map((option) => (
-        <button
-          key={option.key}
-          type="button"
-          className="destination-row"
-          aria-pressed={selectedKey === option.key}
-          disabled={busyKey !== null}
-          onClick={() => onChoose(option)}
-        >
-          <span className="destination-row-title">{option.title}</span>
-          <span className="destination-row-subtitle">
-            {busyKey === option.key ? strings.sharing : option.subtitle}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export function SharePage() {
   const strings = useStrings();
+  const { membersLoading } = useIdentity();
   const navigate = useNavigate();
   const [pendingId] = useState(
     () => new URLSearchParams(window.location.search).get("shareId"),
@@ -239,6 +75,8 @@ export function SharePage() {
   );
 
   useEffect(() => {
+    // The identity provider remounts the route when the saved member resolves.
+    if (membersLoading) return;
     if (pendingId) {
       readPendingShareTarget(pendingId)
         .then((target) => {
@@ -252,12 +90,13 @@ export function SharePage() {
     }
     if (!window.location.search) return;
     window.history.replaceState(
-      null,
+      window.history.state,
       "",
       `${window.location.pathname}${window.location.hash}`,
     );
-  }, [pendingId, shareError, strings]);
+  }, [membersLoading, pendingId, shareError, strings]);
 
+  if (membersLoading) return <LoadingState />;
   if (pendingError) {
     return (
       <div className="share-page stack">
@@ -309,17 +148,25 @@ function SharePageContent({
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const navigate = useNavigate();
   const { bump } = useRefresh();
   const { start: startIntake, pending: intakePending, error: intakeError } = useStartIntake();
+  const suspended = useContext(IntakeSourceSuspended);
+  const processButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!suspended) processButton.current?.focus();
+  }, [suspended]);
   const captureDraft = useMemo(
     () => shareTargetToCaptureDraft(incoming, locale),
     [incoming, locale],
   );
   const [titleDraft, setTitleDraft] = useState(captureDraft.title);
   const [sourceDraft, setSourceDraft] = useState(() => shareTargetToSource(incoming));
-  const [titleEditDraft, setTitleEditDraft] = useState(captureDraft.title);
-  const [sourceEditDraft, setSourceEditDraft] = useState(() => shareTargetToSource(incoming));
   const calendarMetadata = useMemo(
     () => parseGoogleCalendarShare(incoming, { locale }),
     [incoming, locale],
@@ -328,15 +175,20 @@ function SharePageContent({
   const formattedCalendarDueDate = calendarDueDate
     ? formatExactLocalDate(calendarDueDate, locale)
     : null;
-  const [captureOpen, setCaptureOpen] = useState(false);
   const [captureVisited, setCaptureVisited] = useState(false);
-  const [noteEditing, setNoteEditing] = useState(false);
-  const [contentEditing, setContentEditing] = useState(false);
-  const [materialSearchOpen, setMaterialSearchOpen] = useState(false);
+  const [intent, setIntent] = useState<"material" | "task" | "note" | "ai" | null>(null);
+  const captureOpen = intent === "task";
+  const [captureSaving, setCaptureSaving] = useState(false);
+  const [taskDirty, setTaskDirty] = useState(false);
+  const [primaryActionContainer, setPrimaryActionContainer] = useState<HTMLDivElement | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const [editor, setEditor] = useState<
+    { kind: "note"; note: string } | { kind: "content"; title: string; source: string } | null
+  >(null);
+  const noteEditing = editor?.kind === "note";
+  const contentEditing = editor?.kind === "content";
   const [noteSearchOpen, setNoteSearchOpen] = useState(false);
-  const materialSearchInput = useRef<HTMLInputElement>(null);
   const noteSearchInput = useRef<HTMLInputElement>(null);
-  const materialSearchToggle = useRef<HTMLButtonElement>(null);
   const noteSearchToggle = useRef<HTMLButtonElement>(null);
   const contentEditButton = useRef<HTMLButtonElement>(null);
   const titleEditInput = useRef<HTMLInputElement>(null);
@@ -344,28 +196,16 @@ function SharePageContent({
   const annotationEditInput = useRef<HTMLTextAreaElement>(null);
   const wasContentEditing = useRef(false);
   const wasNoteEditing = useRef(false);
-  const [materialQuery, setMaterialQuery] = useState("");
   const [noteQuery, setNoteQuery] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [completed, setCompleted] = useState<CompletedShare | null>(null);
   const [pendingConflict, setPendingConflict] = useState<ShareOption | null>(null);
   const [note, setNote] = useState("");
-  const [noteEditDraft, setNoteEditDraft] = useState("");
-  const [selectedMaterialKey, setSelectedMaterialKey] = useState<string | null>(null);
   const [selectedNoteKey, setSelectedNoteKey] = useState<string | null>(null);
-  const attachmentUploads = useRef(
-    new Map<number, Promise<UploadedPaperlessAttachment>>(),
-  );
+  const prepareNotes = useCaptureNotes(incoming.files, note);
+  useVisualViewport(pageRef, "share", !completed && !suspended);
 
-  const projectsState = useAsync(() => api.getProjects(), []);
-  const tasksState = useAsync(
-    () => api.searchTasks({ kinds: ["action", "reference"] }),
-    [],
-  );
-  useEffect(() => {
-    if (materialSearchOpen) materialSearchInput.current?.focus();
-  }, [materialSearchOpen]);
   useEffect(() => {
     if (noteSearchOpen) noteSearchInput.current?.focus();
   }, [noteSearchOpen]);
@@ -379,53 +219,17 @@ function SharePageContent({
     else if (wasNoteEditing.current) annotationEditButton.current?.focus();
     wasNoteEditing.current = noteEditing;
   }, [noteEditing]);
-  const tasksById = useMemo(
-    () => new Map((tasksState.data ?? []).map((task) => [task.id, task])),
-    [tasksState.data],
-  );
-  const projectsById = useMemo(
-    () => new Map((projectsState.data ?? []).map((project) => [project.id, project])),
-    [projectsState.data],
-  );
-
-  const allOptions = useMemo(
-    () =>
-      uniqueOptions([
-        ...(projectsState.data ?? []).map((project) =>
-          optionForProject(project, strings, projectsById, tasksById),
-        ),
-        ...(tasksState.data ?? []).map((task) =>
-          optionForTask(task, strings, tasksById, projectsById),
-        ),
-      ]),
-    [projectsState.data, projectsById, strings, tasksById, tasksState.data],
-  );
+  const targets = useMaterialFiling({
+    source: "share",
+    onPendingChange: pending => setBusyKey(pending ? "material" : null),
+    onError: setError,
+  });
+  const { allOptions, destination, loading, loadError, reload } = targets;
+  const { selectedTarget: selectedMaterialTarget, recentOptions: recentMaterialOptions } = destination;
+  const [fromRecent, setFromRecent] = useState(false);
   const optionByKey = useMemo(
     () => new Map(allOptions.map((option) => [option.key, option])),
     [allOptions],
-  );
-  const materialOptions = useMemo(
-    () => allOptions.filter((option) => option.kind === "project" || option.taskKind === "reference"),
-    [allOptions],
-  );
-  const materialOptionByKey = useMemo(
-    () => new Map(materialOptions.map((option) => [option.key, option])),
-    [materialOptions],
-  );
-  const selectedMaterialTarget = selectedMaterialKey
-    ? materialOptionByKey.get(selectedMaterialKey) ?? null
-    : null;
-  const materialProjectId =
-    selectedMaterialTarget?.kind === "project"
-      ? selectedMaterialTarget.id
-      : selectedMaterialTarget?.projectId ?? null;
-  const recentMaterialOptions = useMemo(
-    () =>
-      readRecentMaterialTargets()
-        .map((target) => materialOptionByKey.get(`${target.kind}:${target.id}`))
-        .filter((option): option is ShareOption => option !== undefined)
-        .slice(0, 3),
-    [materialOptionByKey],
   );
   const recentNoteOptions = useMemo(
     () =>
@@ -437,27 +241,12 @@ function SharePageContent({
   const selectedNoteTarget = selectedNoteKey
     ? optionByKey.get(selectedNoteKey) ?? null
     : null;
-  const materialSearchOptions = useMemo(() => {
-    const needle = fold(materialQuery.trim(), locale);
-    if (!needle) return [];
-    return materialOptions.filter((option) =>
-      fold(`${option.title} ${option.path}`, locale).includes(needle),
-    );
-  }, [locale, materialOptions, materialQuery]);
-  const noteSearchOptions = useMemo(() => {
-    const needle = fold(noteQuery.trim(), locale);
-    if (!needle) return [];
-    return allOptions.filter((option) =>
-      fold(`${option.title} ${option.path}`, locale).includes(needle),
-    );
-  }, [allOptions, locale, noteQuery]);
+  const noteSearchOptions = useMemo(
+    () => searchDestinations(allOptions, noteQuery, locale),
+    [allOptions, locale, noteQuery],
+  );
 
   const completeShare = (option: ShareOption) => {
-    rememberNoteTarget({
-      kind: option.kind,
-      id: option.id,
-    } satisfies RecentShareTarget);
-    bump();
     setCompleted({
       kind: option.kind,
       id: option.id,
@@ -472,30 +261,13 @@ function SharePageContent({
   const clearPendingShare = () => {
     if (!pendingId) return;
     window.history.replaceState(
-      null,
+      window.history.state,
       "",
       `${window.location.pathname}${window.location.hash}`,
     );
     void deletePendingShareTarget(pendingId).catch((cause: unknown) => {
       console.error("Could not remove the completed pending share.", cause);
     });
-  };
-
-  const resolveAttachmentBlock = async () => {
-    const uploads = await Promise.all(
-      incoming.files.map((file, index) => {
-        let upload = attachmentUploads.current.get(index);
-        if (!upload) {
-          upload = uploadPaperlessFile(file).catch((cause: unknown) => {
-            attachmentUploads.current.delete(index);
-            throw cause;
-          });
-          attachmentUploads.current.set(index, upload);
-        }
-        return upload;
-      }),
-    );
-    return paperlessAttachmentBlock(uploads);
   };
 
   const shareContentText = () =>
@@ -506,60 +278,13 @@ function SharePageContent({
       sourceDraft,
     );
 
-  const resolveContentBlock = async (includeTitle: boolean) => {
-    const text = includeTitle ? shareContentText() : sourceDraft;
-    const withAttachments = appendTextBlock(
-      text,
-      await resolveAttachmentBlock(),
-    );
-    return appendTextBlock(withAttachments, note.trim());
-  };
-
-  const creationIntent = useRef<CreationIntent>({});
   const saveAsMaterial = async () => {
     if (busyKey || intakePending) return;
-    if (selectedMaterialKey !== null && !selectedMaterialTarget) {
-      setError(strings.shareDestinationUnavailable);
-      return;
-    }
-    setBusyKey("material");
-    setError(null);
-    try {
-      const task = await api.createTask(
-        {
-          kind: "reference",
-          title: titleDraft.trim(),
-          notes: await resolveContentBlock(false),
-          projectId: materialProjectId,
-          parentTaskId:
-            selectedMaterialTarget?.kind === "task" &&
-            selectedMaterialTarget.taskKind === "reference"
-              ? selectedMaterialTarget.id
-              : null,
-        },
-        creationIntent.current,
-      );
-      if (selectedMaterialTarget) {
-        rememberMaterialTarget({
-          kind: selectedMaterialTarget.kind,
-          id: selectedMaterialTarget.id,
-        });
-      }
-      bump();
-      setCompleted({
-        kind: "task",
-        id: task.id,
-        title: task.title,
-        material: true,
-      });
-      setPendingConflict(null);
-      clearPendingShare();
-    } catch (cause) {
-      if (isStaleWriteConflict(cause)) bump();
-      setError(localizedErrorMessage(cause, strings));
-    } finally {
-      setBusyKey(null);
-    }
+    const task = await targets.saveMaterial({ title: titleDraft }, () => prepareNotes(sourceDraft));
+    if (!task) return;
+    setCompleted({ kind: "task", id: task.id, title: task.title, material: true });
+    setPendingConflict(null);
+    clearPendingShare();
   };
 
   const applyTo = async (
@@ -570,47 +295,29 @@ function SharePageContent({
     setBusyKey(option.key);
     setError(null);
     try {
-      const resolvedBlock = await resolveContentBlock(true);
-      if (
-        deadlineAction === "calendar" &&
-        calendarDueDate &&
-        option.kind === "task" &&
-        option.taskKind !== "reference"
-      ) {
-        await api.updateTask(option.id, {
-          notes: appendTextBlock(option.notes, resolvedBlock),
-          dueDate: calendarDueDate,
-          expectedRevision: option.revision,
-        });
-      } else if (option.kind === "project") {
-        await api.appendProjectNotes(option.id, resolvedBlock);
-      } else {
-        await api.appendTaskNotes(option.id, resolvedBlock);
-      }
+      const resolvedBlock = await prepareNotes(shareContentText());
+      if (!active.current) return;
+      await appendSharedNotes(option, resolvedBlock, deadlineAction === "calendar" ? calendarDueDate : null);
+      void bump().catch(() => undefined);
+      if (!active.current) return;
+      rememberNoteTarget({ kind: option.kind, id: option.id });
       completeShare(option);
     } catch (cause) {
+      if (!active.current) return;
       if (isStaleWriteConflict(cause)) {
         bump();
         setPendingConflict(null);
       }
       setError(localizedErrorMessage(cause, strings));
     } finally {
-      setBusyKey(null);
+      if (active.current) setBusyKey(null);
     }
   };
 
   const appendTo = (option: ShareOption) => {
-    if (
-      option.kind === "project" ||
-      option.taskKind === "reference" ||
-      !calendarDueDate ||
-      option.dueDate === calendarDueDate
-    ) {
-      void applyTo(option, "append");
-      return;
-    }
-    if (option.dueDate === null) {
-      void applyTo(option, "calendar");
+    const action = shareNoteAction(option, calendarDueDate);
+    if (action !== "confirm") {
+      void applyTo(option, action);
       return;
     }
     setError(null);
@@ -623,25 +330,12 @@ function SharePageContent({
       shareContentText(),
       note.trim(),
     );
-    void startIntake({ text, files: incoming.files })
-      .then(() => {
-        clearPendingShare();
-      })
-      .catch(() => undefined);
+    void startIntake({ text, files: incoming.files }, clearPendingShare);
   };
 
   const completeCapture = (result: CaptureResult) => {
-    bump();
     setCompleted({ kind: "task", id: result.task.id, title: result.task.title });
-    setCaptureOpen(false);
     clearPendingShare();
-  };
-
-  const chooseMaterialTarget = (option: ShareOption) => {
-    setSelectedMaterialKey(option.key);
-    setMaterialQuery("");
-    setMaterialSearchOpen(false);
-    materialSearchToggle.current?.focus();
   };
 
   const chooseNoteTarget = (option: ShareOption) => {
@@ -682,19 +376,74 @@ function SharePageContent({
     );
   }
 
-  const loading = projectsState.loading || tasksState.loading;
-  const loadError = projectsState.error || tasksState.error;
-  const interactionsBusy = busyKey !== null || intakePending;
+  const interactionsBusy = busyKey !== null || intakePending || captureSaving;
   const captureControlsDisabled = interactionsBusy || captureOpen;
-  const editing = contentEditing || noteEditing;
-  const materialTargetUnavailable =
-    selectedMaterialKey !== null && selectedMaterialTarget === null;
+  const editing = editor !== null;
+  const dirty = taskDirty || titleDraft !== captureDraft.title || sourceDraft !== shareTargetToSource(incoming) ||
+    note !== "" || (contentEditing && (editor.title !== titleDraft || editor.source !== sourceDraft)) ||
+    (noteEditing && editor.note !== note);
   const noteTargetUnavailable = selectedNoteKey !== null && selectedNoteTarget === null;
   const sourcePreview = shareSourcePreview(sourceDraft, strings);
 
   return (
-    <div className="share-page stack">
-      <h1>{strings.shareWithMachbar}</h1>
+    <div ref={pageRef} className="share-page share-workspace">
+      {dirty || interactionsBusy ? <CaptureExitGuard pending={interactionsBusy} /> : null}
+      <header className={`share-action-header${pendingConflict ? " is-conflict" : ""}`}>
+        <h1>{strings.shareWithMachbar}</h1>
+        <div ref={setPrimaryActionContainer} className="share-primary-action">
+          {pendingConflict && formattedCalendarDueDate ? (
+            <div className="share-editor-actions">
+              <button type="button" className="btn" disabled={busyKey !== null} aria-describedby="share-conflict-description"
+                onClick={() => void applyTo(pendingConflict, "append")}>
+                {strings.keepExistingDeadline}
+              </button>
+              <button type="button" className="btn btn-primary" disabled={busyKey !== null} aria-describedby="share-conflict-description"
+                onClick={() => void applyTo(pendingConflict, "calendar")}>
+                {strings.useCalendarDeadline(formattedCalendarDueDate)}
+              </button>
+            </div>
+          ) : editing ? (
+            <div className="share-editor-actions">
+              <button type="button" className="btn btn-primary" disabled={captureControlsDisabled}
+                onClick={() => {
+                  if (contentEditing) {
+                    setTitleDraft(editor.title);
+                    setSourceDraft(editor.source);
+                  } else {
+                    setNote(editor.note);
+                  }
+                  setEditor(null);
+                }}>
+                {strings.shareSaveEdits}
+              </button>
+              <button type="button" className="btn" disabled={captureControlsDisabled}
+                onClick={() => setEditor(null)}>
+                {strings.shareCancelEdits}
+              </button>
+            </div>
+          ) : null}
+          {!pendingConflict && !editing && intent === "material" ? (
+            <button type="button" className="btn btn-primary" disabled={
+              interactionsBusy || loading || editing || !titleDraft.trim() || !selectedMaterialTarget
+            } onClick={() => void saveAsMaterial()}>
+              {busyKey === "material" ? strings.shareSavingMaterial : strings.shareSaveAsMaterial}
+            </button>
+          ) : null}
+          {!pendingConflict && !editing && intent === "note" ? (
+            <button type="button" className="btn btn-primary" disabled={
+              interactionsBusy || loading || editing || !selectedNoteTarget || noteTargetUnavailable
+            } onClick={() => { if (selectedNoteTarget) appendTo(selectedNoteTarget); }}>
+              {busyKey === selectedNoteTarget?.key ? strings.sharing : strings.shareAppendNotes}
+            </button>
+          ) : null}
+          {!pendingConflict && !editing && intent === "ai" ? (
+            <button ref={processButton} type="button" className="btn btn-primary" disabled={interactionsBusy || editing} onClick={processShared}>
+              {intakePending ? strings.intakeStarting : strings.intakeProcess}
+            </button>
+          ) : null}
+        </div>
+      </header>
+      <div className="share-body stack">
       <section className="card stack share-preview">
         <div className="share-preview-content">
           <h2 className="share-preview-title">{titleDraft || strings.sharedContent}</h2>
@@ -716,14 +465,12 @@ function SharePageContent({
           className="btn share-preview-toggle"
           aria-expanded={contentEditing}
           aria-controls="share-content-editor"
-          disabled={captureControlsDisabled}
+          disabled={captureControlsDisabled || noteEditing || pendingConflict !== null}
           onClick={() => {
             if (contentEditing) {
               titleEditInput.current?.focus();
             } else {
-              setTitleEditDraft(titleDraft);
-              setSourceEditDraft(sourceDraft);
-              setContentEditing(true);
+              setEditor({ kind: "content", title: titleDraft, source: sourceDraft });
             }
           }}
         >
@@ -736,43 +483,21 @@ function SharePageContent({
               <input
                 ref={titleEditInput}
                 type="text"
-                value={titleEditDraft}
+                value={editor.title}
                 disabled={captureControlsDisabled}
-                onChange={(event) => setTitleEditDraft(event.target.value)}
+                onChange={(event) => setEditor({ ...editor, title: event.target.value })}
               />
             </label>
             <label className="field">
               <span>{strings.shareSourceLabel}</span>
               <textarea
                 rows={4}
-                value={sourceEditDraft}
+                value={editor.source}
                 placeholder={strings.shareSourcePlaceholder}
                 disabled={captureControlsDisabled}
-                onChange={(event) => setSourceEditDraft(event.target.value)}
+                onChange={(event) => setEditor({ ...editor, source: event.target.value })}
               />
             </label>
-            <div className="share-editor-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={captureControlsDisabled}
-                onClick={() => {
-                  setTitleDraft(titleEditDraft);
-                  setSourceDraft(sourceEditDraft);
-                  setContentEditing(false);
-                }}
-              >
-                {strings.shareSaveEdits}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={captureControlsDisabled}
-                onClick={() => setContentEditing(false)}
-              >
-                {strings.shareCancelEdits}
-              </button>
-            </div>
           </div>
         ) : null}
         <button
@@ -781,13 +506,12 @@ function SharePageContent({
           className="btn share-preview-toggle"
           aria-expanded={noteEditing}
           aria-controls="share-annotation-editor"
-          disabled={captureControlsDisabled}
+          disabled={captureControlsDisabled || contentEditing || pendingConflict !== null}
           onClick={() => {
             if (noteEditing) {
               annotationEditInput.current?.focus();
             } else {
-              setNoteEditDraft(note);
-              setNoteEditing(true);
+              setEditor({ kind: "note", note });
             }
           }}
         >
@@ -800,33 +524,12 @@ function SharePageContent({
               <textarea
                 ref={annotationEditInput}
                 rows={2}
-                value={noteEditDraft}
+                value={editor.note}
                 placeholder={strings.shareNotePlaceholder}
                 disabled={captureControlsDisabled}
-                onChange={(event) => setNoteEditDraft(event.target.value)}
+                onChange={(event) => setEditor({ ...editor, note: event.target.value })}
               />
             </label>
-            <div className="share-editor-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={captureControlsDisabled}
-                onClick={() => {
-                  setNote(noteEditDraft);
-                  setNoteEditing(false);
-                }}
-              >
-                {strings.shareSaveEdits}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={captureControlsDisabled}
-                onClick={() => setNoteEditing(false)}
-              >
-                {strings.shareCancelEdits}
-              </button>
-            </div>
           </div>
         ) : (
           note.trim() ? (
@@ -836,110 +539,52 @@ function SharePageContent({
       </section>
       {!pendingConflict ? (
         <>
-          <section
-            className="section stack share-material-destination"
-            aria-labelledby="share-destinations-heading"
-          >
-            <h2 className="section-title" id="share-destinations-heading">
-              {strings.shareMaterialDestinationHeading}
-            </h2>
-            <p className="share-current-destination">
-              {strings.shareCurrentDestination}:{" "}
-              <strong>
-                {materialTargetUnavailable
-                  ? strings.shareDestinationUnavailable
-                  : selectedMaterialTarget?.path ?? strings.shareWithoutProject}
-              </strong>
-            </p>
-            {materialTargetUnavailable ? (
-              <p className="capture-error" role="alert">
-                {strings.shareDestinationUnavailable}
-              </p>
-            ) : null}
-            <button
-              type="button"
-              className="choice-chip"
-              aria-pressed={selectedMaterialKey === null}
-              disabled={captureControlsDisabled || editing || loading}
-              onClick={() => setSelectedMaterialKey(null)}
-            >
-              {strings.shareWithoutProject}
-            </button>
-            {recentMaterialOptions.length > 0 ? (
-              <section className="share-recent-section" aria-labelledby="share-recent-heading">
-                <h3 className="section-title" id="share-recent-heading">
-                  {strings.recentDestinations}
-                </h3>
-                <TargetRows
-                  options={recentMaterialOptions}
-                  compact
-                  busyKey={captureControlsDisabled || editing || loading ? "busy" : null}
-                  selectedKey={selectedMaterialKey}
-                  onChoose={(option) => setSelectedMaterialKey(option.key)}
-                />
-              </section>
-            ) : null}
-            <button
-              ref={materialSearchToggle}
-              type="button"
-              className="btn share-search-toggle"
-              aria-expanded={materialSearchOpen}
-              aria-controls="share-material-search"
-              disabled={captureControlsDisabled || editing || loading}
-              onClick={() => setMaterialSearchOpen((open) => !open)}
-            >
-              {strings.shareSearchDestination}
-            </button>
-            {materialSearchOpen ? (
-              <div id="share-material-search" className="stack share-search-panel">
-                <label className="field">
-                  <span>{strings.searchShareTargets}</span>
-                  <input
-                    ref={materialSearchInput}
-                    type="search"
-                    value={materialQuery}
-                    placeholder={strings.searchDestinationPlaceholder}
-                    disabled={captureControlsDisabled || editing}
-                    onChange={(event) => setMaterialQuery(event.target.value)}
-                  />
-                </label>
-                {materialQuery.trim() && materialSearchOptions.length === 0 ? (
-                  <p className="text-muted">{strings.destinationSearchEmpty}</p>
-                ) : null}
-                {materialSearchOptions.length > 0 ? (
-                  <TargetRows
-                    options={materialSearchOptions}
-                    busyKey={captureControlsDisabled || editing ? "busy" : null}
-                    selectedKey={selectedMaterialKey}
-                    onChoose={chooseMaterialTarget}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-            <button
-              type="button"
-              className="btn btn-primary btn-block share-save-material"
-              disabled={
-                captureControlsDisabled ||
-                loading ||
-                editing ||
-                !titleDraft.trim() ||
-                materialTargetUnavailable
-              }
-              onClick={() => void saveAsMaterial()}
-            >
-              {busyKey === "material"
-                ? strings.shareSavingMaterial
-                : strings.shareSaveAsMaterial}
-            </button>
-          </section>
-
-          <details className="share-more-actions">
-            <summary>
-              <span>{strings.shareMoreActions}</span>
-              <span className="share-more-hint">{strings.shareMoreActionsHint}</span>
-            </summary>
-            <div className="stack share-more-content">
+          <div className="share-intents" role="group" aria-label={strings.shareIntentHeading}>
+            {([
+              ["material", strings.shareIntentMaterial],
+              ["task", strings.shareIntentTask],
+              ["note", strings.shareIntentNote],
+              ["ai", strings.shareProcessWithAi],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className="btn"
+                aria-pressed={intent === value}
+                disabled={interactionsBusy || editing}
+                onClick={() => {
+                  setFromRecent(false);
+                  setIntent(value);
+                  if (value === "task") setCaptureVisited(true);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {intent === null && recentMaterialOptions.length > 0 ? (
+            <section className="share-recent-section" aria-labelledby="share-recent-shortcuts-heading">
+              <h2 className="section-title" id="share-recent-shortcuts-heading">
+                {strings.recentDestinations} · {strings.shareIntentMaterial}
+              </h2>
+              <TargetRows
+                options={recentMaterialOptions}
+                compact
+                busyKey={captureControlsDisabled || editing || loading ? "busy" : null}
+                selectedKey={null}
+                onChoose={(option) => {
+                  if (!destination.choose(option)) return;
+                  setFromRecent(true);
+                  setIntent("material");
+                }}
+              />
+            </section>
+          ) : null}
+          {intent === "material" ? (
+            <MaterialDestination targets={targets} disabled={captureControlsDisabled || editing}
+              focusOnMount={fromRecent} />
+          ) : null}
+          {intent === "note" ? (
               <section className="stack share-note-destination" aria-labelledby="share-note-heading">
                 <h2 className="section-title" id="share-note-heading">
                   {strings.shareNoteTargetsHeading}
@@ -949,6 +594,11 @@ function SharePageContent({
                     ? strings.shareAppendActionHint
                     : strings.shareAppendTargetHint}
                 </p>
+                {selectedNoteTarget ? (
+                  <p className="share-current-destination">
+                    {strings.shareCurrentDestination}: <strong>{selectedNoteTarget.path}</strong>
+                  </p>
+                ) : null}
                 {noteTargetUnavailable ? (
                   <p className="capture-error" role="alert">
                     {strings.shareDestinationUnavailable}
@@ -1001,80 +651,39 @@ function SharePageContent({
                     ) : null}
                   </div>
                 ) : null}
-                <button
-                  type="button"
-                  className="btn btn-block"
-                  disabled={
-                    captureControlsDisabled ||
-                    loading ||
-                    editing ||
-                    !selectedNoteTarget ||
-                    noteTargetUnavailable
-                  }
-                  onClick={() => {
-                    if (selectedNoteTarget) appendTo(selectedNoteTarget);
-                  }}
-                >
-                  {busyKey === selectedNoteTarget?.key
-                    ? strings.sharing
-                    : selectedNoteTarget
-                      ? strings.shareAppendToDestination(selectedNoteTarget.path)
-                      : strings.shareAppendNotes}
-                </button>
               </section>
-              <button
-                type="button"
-                className="btn btn-block"
-                disabled={captureControlsDisabled || loading || editing}
-                onClick={() => {
-                  setCaptureVisited(true);
-                  setCaptureOpen(true);
-                }}
-              >
-                {strings.shareCaptureTask}
-              </button>
-              <button
-                type="button"
-                className="btn btn-block"
-                disabled={captureControlsDisabled || editing}
-                onClick={processShared}
-              >
-                {intakePending ? strings.intakeStarting : strings.shareProcessWithAi}
-              </button>
-            </div>
-            {captureVisited ? (
-              <section
-                hidden={!captureOpen}
-                className="section share-capture"
-                aria-labelledby="share-new-heading"
-              >
-                <h2 className="section-title" id="share-new-heading">{strings.shareCaptureTask}</h2>
-                <CaptureForm
-                  initialTitle={titleDraft}
-                  initialNotes={sourceDraft}
-                  initialDueDate={calendarDueDate}
-                  showNotes
-                  showDueDate={calendarDueDate !== null}
-                  pendingFiles={incoming.files}
-                  prepareNotes={async (base) =>
-                    appendTextBlock(
-                      appendTextBlock(base, await resolveAttachmentBlock()),
-                      note.trim(),
-                    )
-                  }
-                  onCancel={() => setCaptureOpen(false)}
-                  onCaptured={completeCapture}
-                />
-              </section>
-            ) : null}
-          </details>
+          ) : null}
         </>
+      ) : null}
+      {captureVisited ? (
+        <section
+          hidden={!captureOpen || pendingConflict !== null}
+          className="section share-capture"
+          aria-labelledby="share-new-heading"
+        >
+          <h2 className="section-title" id="share-new-heading">{strings.shareCaptureTask}</h2>
+          <CaptureForm
+            autoFocus={false}
+            primaryActionContainer={captureOpen && !pendingConflict ? primaryActionContainer : null}
+            onSavingChange={setCaptureSaving}
+            onDirtyChange={setTaskDirty}
+            initialTitle={titleDraft}
+            initialNotes={sourceDraft}
+            initialDueDate={calendarDueDate}
+            showNotes
+            showDueDate={calendarDueDate !== null}
+            pendingFiles={incoming.files}
+            prepareNotes={prepareNotes}
+            onCancel={() => setIntent(null)}
+            onCaptured={completeCapture}
+          />
+        </section>
       ) : null}
       {intakeError ? <p className="capture-error" role="alert">{intakeError}</p> : null}
 
       {pendingConflict && formattedCalendarDueDate ? (
         <section className="card stack share-deadline-conflict" role="alert">
-          <p>
+          <p id="share-conflict-description">
             {strings.calendarDeadlineConflict(
               pendingConflict.title,
               formatExactLocalDate(pendingConflict.dueDate ?? "", locale) ??
@@ -1083,24 +692,6 @@ function SharePageContent({
               formattedCalendarDueDate,
             )}
           </p>
-          <div className="stack">
-            <button
-              type="button"
-              className="btn btn-block"
-              disabled={busyKey !== null}
-              onClick={() => void applyTo(pendingConflict, "append")}
-            >
-              {strings.keepExistingDeadline}
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-block"
-              disabled={busyKey !== null}
-              onClick={() => void applyTo(pendingConflict, "calendar")}
-            >
-              {strings.useCalendarDeadline(formattedCalendarDueDate)}
-            </button>
-          </div>
         </section>
       ) : null}
       {error ? <p className="capture-error" role="alert">{error}</p> : null}
@@ -1108,12 +699,10 @@ function SharePageContent({
       {!pendingConflict && loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            projectsState.reload();
-            tasksState.reload();
-          }}
+          onRetry={reload}
         />
       ) : null}
+      </div>
     </div>
   );
 }

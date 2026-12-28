@@ -1,4 +1,4 @@
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from "fastify";
 import type { Db } from "./db/client.js";
 import type { Env } from "./env.js";
 import { AppError } from "./errors.js";
@@ -49,7 +49,35 @@ export function buildApp({
   paperlessClient,
   mcpOAuthProvider: suppliedMcpOAuthProvider,
 }: BuildAppOptions): FastifyInstance {
-  const app = Fastify({ logger });
+  const app = Fastify({
+    logger: logger
+      ? {
+          serializers: {
+            req: (request: FastifyRequest) => ({
+              method: request.method,
+              url: request.url.split("?", 1)[0],
+              version: typeof request.headers["accept-version"] === "string"
+                ? request.headers["accept-version"]
+                : undefined,
+              host: request.host,
+              remoteAddress: request.ip,
+              remotePort: request.socket.remotePort,
+            }),
+          },
+          redact: {
+            paths: [
+              "req.headers.authorization",
+              "req.headers.cookie",
+              "req.headers['set-cookie']",
+              "req.headers.proxy-authorization",
+              "req.headers.x-api-key",
+              "res.headers['set-cookie']",
+            ],
+            censor: "[REDACTED]",
+          },
+        }
+      : false,
+  });
   const homeAssistantRequestSignal = new HomeAssistantRequestSignal();
   const notificationTransport =
     pushTransport ??
@@ -64,7 +92,17 @@ export function buildApp({
       : undefined);
 
   app.setErrorHandler<FastifyError | AppError>((error, request, reply) => {
+    const isMcpRequest = request.routeOptions.url === "/api/mcp";
     if (error instanceof AppError) {
+      if (isMcpRequest) {
+        reply.status(error.statusCode).send({
+          error: {
+            code: error.code,
+            message: "The MCP request could not be processed.",
+          },
+        });
+        return;
+      }
       reply.status(error.statusCode).send({
         error: {
           code: error.code,
@@ -83,18 +121,40 @@ export function buildApp({
     // instead of falling through to the 500 branch below, but without
     // echoing Fastify's own (English, internals-revealing) error message.
     if (typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 500) {
-      request.log.warn(error);
+      if (isMcpRequest) {
+        request.log.warn(
+          {
+            requestId: request.id,
+            agentId: request.mcpAgentId,
+            category: error.code ?? "malformed_request",
+          },
+          "MCP request rejected",
+        );
+      } else {
+        request.log.warn(error);
+      }
       reply.status(error.statusCode).send({
         error: {
           code: "malformed_request",
           message: "The request could not be processed.",
-          details: { fastifyCode: error.code },
+          ...(isMcpRequest ? {} : { details: { fastifyCode: error.code } }),
         },
       });
       return;
     }
 
-    request.log.error(error);
+    if (isMcpRequest) {
+      request.log.error(
+        {
+          requestId: request.id,
+          agentId: request.mcpAgentId,
+          category: "internal_error",
+        },
+        "MCP request failed",
+      );
+    } else {
+      request.log.error(error);
+    }
     reply.status(500).send({
       error: {
         code: "internal_error",

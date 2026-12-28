@@ -235,6 +235,7 @@ export const availabilityRuleSchema = z.object({
 export const createTaskSchema = z.object({
   projectId: z.number().int().nullable().optional(),
   parentTaskId: z.number().int().nullable().optional(),
+  expectedParentProjectId: z.number().int().positive().optional(),
   title: z.string().min(1, "Task title must not be empty."),
   notes: z.string().optional(),
   kind: z.enum(taskKinds).optional(),
@@ -263,6 +264,7 @@ export const createTaskSchema = z.object({
 export const createChildTaskSchema = createTaskSchema.omit({
   projectId: true,
   parentTaskId: true,
+  expectedParentProjectId: true,
 });
 
 export const taskStepBatchSchema = z.object({
@@ -655,6 +657,29 @@ export const homeAssistantMappingSchema = z.object({
 export const createMcpAgentSchema = z.object({
   name: z.string().trim().min(1).max(100),
   scope: z.enum(workItemScopes),
+  credentialType: z.enum(["bearer", "pocket_id"]).optional(),
+  issuerUrl: z.string().url().optional(),
+  clientId: z.string().trim().min(1).max(255).optional(),
+  canRead: z.boolean().optional(),
+  canWrite: z.boolean().optional(),
+}).superRefine((value, context) => {
+  if (value.credentialType !== "pocket_id") return;
+  for (const field of ["issuerUrl", "clientId", "canRead", "canWrite"] as const) {
+    if (value[field] === undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [field],
+        message: "This field is required for a Pocket ID client mapping.",
+      });
+    }
+  }
+  if (value.canRead === false && value.canWrite === false) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["canRead"],
+      message: "Select at least one operation permission.",
+    });
+  }
 });
 
 export const createMemberSchema = z.object({

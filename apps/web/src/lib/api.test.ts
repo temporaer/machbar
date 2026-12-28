@@ -28,6 +28,32 @@ describe("api request() Content-Type handling", () => {
     vi.unstubAllGlobals();
   });
 
+  it("only reports a presence authentication failure for a live request", async () => {
+    let resolveFetch!: (response: Partial<Response>) => void;
+    const fetchMock = vi.fn().mockImplementation(() => new Promise<Partial<Response>>((resolve) => {
+      resolveFetch = resolve;
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onAuthenticationRequired = vi.fn();
+    window.addEventListener("machbar:authentication-required", onAuthenticationRequired);
+    try {
+      const controller = new AbortController();
+      const stale = api.recordForegroundPresence(controller.signal);
+      expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ signal: controller.signal });
+      controller.abort();
+      resolveFetch({ ok: false, status: 401 });
+      await expect(stale).rejects.toThrow();
+      expect(onAuthenticationRequired).not.toHaveBeenCalled();
+
+      const current = api.recordForegroundPresence(new AbortController().signal);
+      resolveFetch({ ok: false, status: 401 });
+      await expect(current).rejects.toThrow();
+      expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("machbar:authentication-required", onAuthenticationRequired);
+    }
+  });
+
   it("omits Content-Type for a bodyless deleteMember request", async () => {
     const fetchMock = mockFetchOnce();
     await api.deleteMember(1);
@@ -445,6 +471,19 @@ describe("api.getAgenda memberId scoping", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe(
+      "/api/agenda/today?memberId=7&scope=mine&date=2030-01-02",
+    );
+  });
+
+  it("uses the captured selection date when requesting a Today projection", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2030-01-03T00:30:00.000Z"));
+    const fetchMock = mockFetchOnce({
+      text: async () => JSON.stringify({ planned: [], overdue: [], dueToday: [], dueSoon: [], shared: [] }),
+    });
+    await api.getAgenda(7, "mine", "2030-01-02");
+
+    expect((fetchMock.mock.calls[0] as [string])[0]).toBe(
       "/api/agenda/today?memberId=7&scope=mine&date=2030-01-02",
     );
   });
