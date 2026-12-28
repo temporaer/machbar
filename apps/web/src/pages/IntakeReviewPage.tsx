@@ -11,7 +11,7 @@ import {
   type IntakeOmission,
   type IntakeRecord,
 } from "@machbar/shared";
-import { Link, useBlocker, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useBlocker, useLocation, useNavigate, useParams, type BlockerFunction } from "react-router-dom";
 import { api, apiUrl, ApiError } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { useIdentity } from "../lib/identity";
@@ -139,7 +139,7 @@ function intakeDateKeys(
   return keys;
 }
 
-function SourceReturn({ busy, shouldBlock }: { busy: boolean; shouldBlock: () => boolean }) {
+function SourceReturn({ busy, shouldBlock }: { busy: boolean; shouldBlock: BlockerFunction }) {
   const strings = useStrings();
   const navigate = useNavigate();
   useBlocker(shouldBlock);
@@ -150,10 +150,12 @@ function SourceReturn({ busy, shouldBlock }: { busy: boolean; shouldBlock: () =>
   );
 }
 
-export function IntakeReviewPage({ hasSource = false, onConsumed }: {
-  hasSource?: boolean;
+export function IntakeReviewPage({ sourceKey = null, sourceDirty = false, onConsumed }: {
+  sourceKey?: string | null;
+  sourceDirty?: boolean;
   onConsumed?: () => void;
 }) {
+  const hasSource = sourceKey !== null;
   const { id = "" } = useParams();
   const strings = useStrings();
   const navigate = useNavigate();
@@ -294,15 +296,16 @@ export function IntakeReviewPage({ hasSource = false, onConsumed }: {
     if (hasSource && consumed) onConsumed?.();
   }, [hasSource, consumed, onConsumed]);
   const discarded = useRef(false);
-  const shouldBlockReturn = () => {
+  const shouldBlockReturn: BlockerFunction = ({ nextLocation }) => {
     if (discarded.current) return false;
-    if (busy) return true;
+    if (busy || record?.status === "applying") return true;
+    if (sourceDirty && nextLocation.key !== sourceKey) return !window.confirm(strings.captureDiscardWarning);
     const dirty = retryHintDirtyRef.current || hasInvalidInputs ||
       (latestDraftRef.current && JSON.stringify(latestDraftRef.current) !== cleanDraftSnapshotRef.current);
     return Boolean(dirty) && !window.confirm(strings.intakeLeaveUnsaved);
   };
-  const returnAction = hasSource && !consumed && record?.status !== "applying" ? (
-    <SourceReturn busy={busy} shouldBlock={shouldBlockReturn} />
+  const returnAction = hasSource && !consumed ? (
+    <SourceReturn busy={busy || record?.status === "applying"} shouldBlock={shouldBlockReturn} />
   ) : refinementReturn;
   const issues = useMemo(
     () => (draft ? intakeDraftIssues(draft, {

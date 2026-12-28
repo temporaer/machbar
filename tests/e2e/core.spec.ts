@@ -2136,6 +2136,15 @@ test("Quick Add brings manual and assisted drafts back from review and protects 
   await page.keyboard.press("j");
   await page.keyboard.press("s");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  const warnings: string[] = [];
+  page.once("dialog", async warning => {
+    warnings.push(warning.message());
+    await warning.dismiss();
+  });
+  await page.locator('a[href="#/today"]').click();
+  expect(warnings).toEqual(["Beim Verlassen gehen deine ungespeicherten Entwürfe verloren."]);
+  await expect(page).toHaveURL(new RegExp(`/intake/${id}$`));
+  expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
   await page.getByRole("button", { name: "Zurück zur Quelle" }).click();
   await expect(source).toHaveValue(text);
   await expect(dialog.getByText("notes.pdf")).toBeVisible();
@@ -2149,7 +2158,9 @@ test("Quick Add brings manual and assisted drafts back from review and protects 
   await dialog.getByRole("button", { name: "Schließen", exact: true }).first().click();
   await page.getByRole("button", { name: "Verwerfen", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Schnell hinzufügen", exact: true })).toBeFocused();
   expect(taskWrites).toBe(0);
+  expect((await page.request.delete(`/api/tasks/${inboxTask.id}`)).ok()).toBe(true);
 });
 
 test("Quick Add media keeps explicit actions and drafts across failure", async ({ page }) => {

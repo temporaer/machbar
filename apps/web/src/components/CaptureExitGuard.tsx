@@ -1,7 +1,7 @@
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useLayoutEffect } from "react";
 import { useBeforeUnload, useBlocker } from "react-router-dom";
 import { useStrings } from "../lib/strings";
-import { IntakeSourceSuspended } from "../lib/intakeSource";
+import { IntakeSourceDirty, IntakeSourceSuspended } from "../lib/intakeSource";
 import { BottomSheet } from "./BottomSheet";
 
 interface ExitRequest {
@@ -13,6 +13,13 @@ interface ExitRequest {
 
 export function CaptureExitGuard(props: ExitRequest) {
   const suspended = useContext(IntakeSourceSuspended);
+  const reportDirty = useContext(IntakeSourceDirty);
+  useBeforeUnload(event => event.preventDefault());
+  useLayoutEffect(() => {
+    if (!suspended || !reportDirty) return;
+    reportDirty(true);
+    return () => reportDirty(false);
+  }, [suspended, reportDirty]);
   return suspended ? null : <ActiveCaptureExitGuard {...props} />;
 }
 
@@ -21,7 +28,6 @@ function ActiveCaptureExitGuard({ pending, onNavigationDiscard, onDiscard, onSta
   const blocker = useBlocker(({ nextLocation, historyAction }) =>
     historyAction !== "PUSH" || nextLocation.state?.intakeReviewPath !== nextLocation.pathname,
   );
-  useBeforeUnload(event => event.preventDefault());
   useEffect(() => {
     if (pending && blocker.state === "blocked") blocker.reset();
   }, [blocker, pending]);

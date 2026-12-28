@@ -175,17 +175,17 @@ function onDocumentKeyDown(event: KeyboardEvent) {
   }
 }
 
-function registerSheet(entry: SheetEntry) {
+function registerSheet(entry: SheetEntry, resuming: boolean) {
   const activeElement =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   if (
-    (activeElement === document.body || activeElement === null) &&
+    !resuming && (activeElement === document.body || activeElement === null) &&
     lastFocusedElement?.isConnected
   ) {
     entry.opener = lastFocusedElement;
   }
   if (
-    (activeElement === document.body || activeElement === null) &&
+    !resuming && (activeElement === document.body || activeElement === null) &&
     lastInteractionElement?.isConnected
   ) {
     entry.opener = lastInteractionElement;
@@ -203,6 +203,7 @@ function registerSheet(entry: SheetEntry) {
   if (topSheet() === entry) {
     focusSheet(entry, entry.initialFocus);
   }
+  return entry.opener;
 }
 
 function unregisterSheet(id: symbol, restoreFocus = true) {
@@ -266,6 +267,7 @@ export function BottomSheet({
   const internalHeadingId = useId();
   const headingId = labelledBy ?? internalHeadingId;
   const idRef = useRef(Symbol("bottom-sheet"));
+  const registeredBefore = useRef(false);
   const orderRef = useRef<number | null>(null);
   const order = orderRef.current ?? (orderRef.current = nextSheetOrder++);
   const openerRef = useRef<HTMLElement | null>(
@@ -304,7 +306,7 @@ export function BottomSheet({
     const backdrop = backdropRef.current;
     if (!dialog || !backdrop) return;
 
-    registerSheet({
+    openerRef.current = registerSheet({
       id: idRef.current,
       order,
       dialog,
@@ -313,7 +315,8 @@ export function BottomSheet({
       opener: openerRef.current,
       close: () => onCloseRef.current(),
       initialFocus,
-    });
+    }, registeredBefore.current);
+    registeredBefore.current = true;
     return () => unregisterSheet(idRef.current, !backdrop.hidden);
   }, [suspended]);
 

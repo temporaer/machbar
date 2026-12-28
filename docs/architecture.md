@@ -1910,8 +1910,11 @@ context inheritance and Inbox classification are independent of form layout.
 intake is being reviewed. The identity gate owns this lifetime. The original
 forms stay mounted, including local files, crop results, modifiers and creation
 intents. Suspended sheets leave the modal stack, focus trap and viewport
-listeners. The source also releases its work-item keyboard shortcuts until
-returning. Returning restores the source without applying the proposal.
+listeners but retain the resolved external opener. The source also releases
+its work-item keyboard shortcuts. While suspended, the source keeps unload
+protection and reports dirty state to the review's single navigation blocker.
+Only returning to the original history entry restores the live source without
+applying the proposal; unrelated navigation warns before dropping edits.
 Leaving the flow or consuming the result releases the source; drafts are not
 copied into URLs, browser history or storage and cannot survive a reload.
 `CaptureExitGuard` protects edited drafts from accidental close, navigation
