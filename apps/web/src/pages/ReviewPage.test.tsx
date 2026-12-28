@@ -154,7 +154,7 @@ describe("ReviewPage", () => {
     renderWithProviders(<ReviewPage />);
 
     const card = (await screen.findByText(task.title)).closest("article")!;
-    const someday = await within(card).findByRole("button", { name: "Irgendwann lassen" });
+    const someday = await within(card).findByRole("button", { name: "Für Später behalten" });
     expect(someday).toBeDisabled();
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
 
