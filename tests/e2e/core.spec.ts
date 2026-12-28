@@ -46,8 +46,18 @@ test("guided capture refreshes Inbox when a pending save finishes after navigati
   await page.getByRole("link", { name: "Für jetzt aufhören" }).click();
   await inboxRead;
   await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+  const created = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/tasks" && response.request().method() === "POST",
+  );
   release();
-  await expect(page.getByText(title, { exact: true })).toBeVisible();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  try {
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${saved.id}`)).ok()).toBe(true);
+  }
 });
 
 test.describe("foreground presence", () => {
