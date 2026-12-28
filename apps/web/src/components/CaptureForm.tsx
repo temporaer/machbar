@@ -23,6 +23,7 @@ import {
 } from "../lib/captureSyntax";
 import { MemberChoiceGroup } from "./MemberChoiceGroup";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
+import { ErrorState } from "./AsyncStates";
 
 export type CaptureResult =
   | {
@@ -588,6 +589,12 @@ export function CaptureForm({
             onValidityChange={setDueDateValid}
           />
         </div>
+      ) : null}
+      {materialActionLabel && projectsState.refreshError ? (
+        <ErrorState message={projectsState.refreshError} onRetry={() => {
+          setError(null);
+          projectsState.reload();
+        }} />
       ) : null}
       {error && error.draftKey === thoughtDraft?.key ? <p className="capture-error" role="alert">{error.message}</p> : null}
       <div className={`capture-actions${primaryActionFirst ? " capture-actions-quick-add" : ""}`}>

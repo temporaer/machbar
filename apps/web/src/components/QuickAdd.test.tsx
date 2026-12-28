@@ -12,6 +12,7 @@ import { readRecentMaterialTargets } from "../lib/recentShareTargets";
 import { useState } from "react";
 import { useLocation } from "react-router-dom";
 import { useRefresh } from "../lib/refresh";
+import { markdownValue, setMarkdownValue } from "../test/markdownEditor";
 
 function renderQuickAddInStory(storyId: number, ui = <QuickAdd />) {
   return renderWithProviders(
@@ -312,7 +313,8 @@ describe("QuickAdd", () => {
   it("does not use a retained project after a failed refresh", async () => {
     mockedApi.getProjects
       .mockResolvedValueOnce([makeProject({ id: 7, title: "Projekt Reise" })])
-      .mockRejectedValue(new Error("Project refresh failed"));
+      .mockRejectedValueOnce(new Error("Project refresh failed"))
+      .mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
     function RefreshButton() {
       const { bump } = useRefresh();
       return <button onClick={() => void bump()}>Refresh</button>;
@@ -321,11 +323,28 @@ describe("QuickAdd", () => {
     await openCapture();
     expect(await screen.findByText("Ziel: Projekt Reise")).toBeInTheDocument();
     await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Material");
+    const notes = screen.getByLabelText("Notizen");
+    setMarkdownValue(notes, "Entwurf");
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf", { type: "application/pdf" }));
     fireEvent.click(screen.getByText("Refresh"));
-    await waitFor(() => expect(mockedApi.getProjects).toHaveBeenCalledTimes(2));
+    await screen.findByRole("button", { name: "Erneut versuchen" });
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
     expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Erneut versuchen" })).not.toBeInTheDocument());
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Material");
+    expect(markdownValue(notes)).toBe("Entwurf");
+    expect(screen.getByText("draft.pdf")).toBeInTheDocument();
+    mockedApi.uploadPaperlessDocument.mockResolvedValue({
+      id: 1, title: "draft", originalFileName: "draft.pdf", mimeType: "application/pdf",
+    });
+    mockedApi.createTask.mockResolvedValue(makeTask({ id: 79, kind: "reference", projectId: 7 }));
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "reference", projectId: 7, notes: expect.stringContaining("Entwurf") }),
+      expect.any(Object),
+    ));
   });
 
   it("allows a contextual capture to change its destination to the inbox", async () => {

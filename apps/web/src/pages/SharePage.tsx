@@ -357,7 +357,8 @@ function SharePageContent({
   const [pendingConflict, setPendingConflict] = useState<ShareOption | null>(null);
   const [note, setNote] = useState("");
   const [noteEditDraft, setNoteEditDraft] = useState("");
-  const [selectedMaterialKey, setSelectedMaterialKey] = useState<string | null>(null);
+  const [materialSelection, setMaterialSelection] = useState<{ key: string; projectId: number; invalid: boolean } | null>(null);
+  const selectedMaterialKey = materialSelection?.key ?? null;
   const [selectedNoteKey, setSelectedNoteKey] = useState<string | null>(null);
   const attachmentUploads = useRef(
     new Map<number, Promise<UploadedPaperlessAttachment>>(),
@@ -443,9 +444,23 @@ function SharePageContent({
     () => new Map(materialOptions.map((option) => [option.key, option])),
     [materialOptions],
   );
-  const selectedMaterialTarget = selectedMaterialKey
+  const currentMaterialTarget = selectedMaterialKey
     ? materialOptionByKey.get(selectedMaterialKey) ?? null
     : null;
+  const currentMaterialProjectId = currentMaterialTarget?.kind === "project"
+    ? currentMaterialTarget.id
+    : currentMaterialTarget?.projectId ?? null;
+  const selectedMaterialTarget = materialSelection && !materialSelection.invalid &&
+    currentMaterialProjectId === materialSelection.projectId ? currentMaterialTarget : null;
+  useEffect(() => {
+    if (materialSelection && !materialSelection.invalid &&
+        !projectsState.refreshing && !projectsState.refreshError &&
+        !tasksState.refreshing && !tasksState.refreshError &&
+        currentMaterialProjectId !== materialSelection.projectId) {
+      setMaterialSelection({ ...materialSelection, invalid: true });
+    }
+  }, [materialSelection, currentMaterialProjectId, projectsState.refreshing, projectsState.refreshError,
+    tasksState.refreshing, tasksState.refreshError]);
   const materialProjectId =
     selectedMaterialTarget?.kind === "project"
       ? selectedMaterialTarget.id
@@ -590,7 +605,7 @@ function SharePageContent({
       clearPendingShare();
     } catch (cause) {
       if (isStaleWriteConflict(cause) || isReadAccessError(cause)) {
-        setSelectedMaterialKey(null);
+        setMaterialSelection(null);
         bump();
       }
       setError(localizedErrorMessage(cause, strings));
@@ -675,7 +690,9 @@ function SharePageContent({
   };
 
   const chooseMaterialTarget = (option: ShareOption) => {
-    setSelectedMaterialKey(option.key);
+    const projectId = option.kind === "project" ? option.id : option.projectId;
+    if (projectId === null) return;
+    setMaterialSelection({ key: option.key, projectId, invalid: false });
     setMaterialQuery("");
     setMaterialSearchOpen(false);
     materialSearchToggle.current?.focus();
@@ -720,7 +737,7 @@ function SharePageContent({
   }
 
   const loading = projectsState.loading || tasksState.loading;
-  const loadError = projectsState.error || tasksState.error;
+  const loadError = projectsState.error || tasksState.error || projectsState.refreshError || tasksState.refreshError;
   const interactionsBusy = busyKey !== null || intakePending || captureSaving;
   const captureControlsDisabled = interactionsBusy || captureOpen;
   const editing = contentEditing || noteEditing;
@@ -931,7 +948,7 @@ function SharePageContent({
                 busyKey={captureControlsDisabled || editing || loading ? "busy" : null}
                 selectedKey={null}
                 onChoose={(option) => {
-                  setSelectedMaterialKey(option.key);
+                  chooseMaterialTarget(option);
                   setIntent("material");
                 }}
               />
@@ -968,7 +985,7 @@ function SharePageContent({
                   compact
                   busyKey={captureControlsDisabled || editing || loading ? "busy" : null}
                   selectedKey={selectedMaterialKey}
-                  onChoose={(option) => setSelectedMaterialKey(option.key)}
+                  onChoose={chooseMaterialTarget}
                 />
               </section>
             ) : null}

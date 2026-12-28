@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharePage } from "./SharePage";
 import { api } from "../lib/api";
-import { RefreshProvider } from "../lib/refresh";
+import { RefreshProvider, useRefresh } from "../lib/refresh";
 import { makeProject, makeTask } from "../test/fixtures";
 import {
   deletePendingShareTarget,
@@ -81,10 +81,16 @@ function renderPage() {
     <MemoryRouter>
       <RefreshProvider>
         <SharePage />
+        <RefreshButton />
         <CurrentPath />
       </RefreshProvider>
     </MemoryRouter>,
   );
+}
+
+function RefreshButton() {
+  const { bump } = useRefresh();
+  return <button onClick={() => void bump()}>Refresh test</button>;
 }
 
 async function openMaterialSearch() {
@@ -726,6 +732,79 @@ describe("SharePage", () => {
       expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled(),
     );
     expect(mockedApi.createTask).toHaveBeenCalledOnce();
+  });
+
+  it("requires reselection when a selected folder moves during a background refresh", async () => {
+    mockedApi.getProjects.mockResolvedValue([
+      makeProject({ id: 4, title: "Alt" }),
+      makeProject({ id: 5, title: "Neu" }),
+    ]);
+    const folder = makeTask({ id: 17, kind: "reference", title: "Ordner", projectId: 4 });
+    mockedApi.searchTasks.mockResolvedValueOnce([folder]).mockResolvedValue([{ ...folder, projectId: 5 }]);
+    window.localStorage.setItem("machbar:recent-share-targets", JSON.stringify([{ kind: "task", id: 17 }]));
+    window.history.replaceState(null, "", "/?title=Link&url=https%3A%2F%2Fexample.test#/share");
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: /Ordner/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh test" }));
+    await waitFor(() => expect(mockedApi.searchTasks).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled());
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: /Ordner/ }));
+    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeEnabled();
+  });
+
+  it.each(["projects", "tasks"] as const)("retries a failed %s refresh without losing the share", async (resource) => {
+    const project = makeProject({ id: 4, title: "Reise" });
+    const folder = makeTask({ id: 17, kind: "reference", title: "Ordner", projectId: 4 });
+    mockedApi.getProjects.mockResolvedValue([project]);
+    mockedApi.searchTasks.mockResolvedValue([folder]);
+    const fetch = resource === "projects" ? mockedApi.getProjects : mockedApi.searchTasks;
+    window.localStorage.setItem("machbar:recent-share-targets", JSON.stringify([{ kind: "task", id: 17 }]));
+    window.history.replaceState(null, "", "/?title=Link&url=https%3A%2F%2Fexample.test#/share");
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: /Ordner/ }));
+    await setAnnotation("Meine Notiz");
+    fetch.mockRejectedValueOnce(new Error("Offline"));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh test" }));
+    expect(await screen.findByRole("button", { name: "Erneut versuchen" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeEnabled());
+    mockedApi.createTask.mockResolvedValueOnce(makeTask());
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ parentTaskId: 17, projectId: 4, notes: expect.stringContaining("Meine Notiz") }),
+      expect.any(Object),
+    ));
+  });
+
+  it("keeps the original project assertion when the folder moves during upload", async () => {
+    const folder = makeTask({ id: 17, kind: "reference", title: "Ordner", projectId: 4 });
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4 }), makeProject({ id: 5 })]);
+    mockedApi.searchTasks.mockResolvedValueOnce([folder]).mockResolvedValue([{ ...folder, projectId: 5 }]);
+    mockedReadPendingShareTarget.mockResolvedValue({
+      title: "Beleg", text: "", url: "", files: [new File(["pdf"], "receipt.pdf", { type: "application/pdf" })],
+    });
+    let finishUpload!: (value: { id: number; title: string; originalFileName: string; mimeType: string }) => void;
+    mockedApi.uploadPaperlessDocument.mockReturnValueOnce(new Promise((resolve) => { finishUpload = resolve; }));
+    mockedApi.createTask.mockRejectedValueOnce(
+      Object.assign(new Error("stale"), { name: "ApiError", code: "stale_write_conflict" }),
+    );
+    window.localStorage.setItem("machbar:recent-share-targets", JSON.stringify([{ kind: "task", id: 17 }]));
+    window.history.replaceState(null, "", "/?shareId=pending-move#/share");
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: /Ordner/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce());
+    await userEvent.click(screen.getByRole("button", { name: "Refresh test" }));
+    await waitFor(() => expect(mockedApi.searchTasks).toHaveBeenCalledTimes(2));
+    await act(async () => finishUpload({ id: 1, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ parentTaskId: 17, projectId: 4, expectedParentProjectId: 4 }),
+      expect.any(Object),
+    ));
+    expect(mockedDeletePendingShareTarget).not.toHaveBeenCalled();
   });
 
   it("keeps action tasks eligible for note append but excludes them from material filing", async () => {
