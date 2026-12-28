@@ -310,6 +310,35 @@ describe("QuickAdd", () => {
     expect(mockedApi.createTask).not.toHaveBeenCalled();
   });
 
+  it("retries an initial project load failure without losing a material draft", async () => {
+    mockedApi.getProjects
+      .mockRejectedValueOnce(new Error("Project load failed"))
+      .mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
+    renderQuickAddInStory(7);
+    await openCapture();
+    await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Material");
+    const notes = screen.getByLabelText("Notizen");
+    setMarkdownValue(notes, "Entwurf");
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf", { type: "application/pdf" }));
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole("button", { name: "Erneut versuchen" }));
+    expect(await screen.findByText("Ziel: Projekt Reise")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Material");
+    expect(markdownValue(notes)).toBe("Entwurf");
+    expect(screen.getByText("draft.pdf")).toBeInTheDocument();
+    mockedApi.uploadPaperlessDocument.mockResolvedValue({
+      id: 1, title: "draft", originalFileName: "draft.pdf", mimeType: "application/pdf",
+    });
+    mockedApi.createTask.mockResolvedValue(makeTask({ id: 79, kind: "reference", projectId: 7 }));
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "reference", projectId: 7, notes: expect.stringContaining("Entwurf") }),
+      expect.any(Object),
+    ));
+  });
+
   it("does not use a retained project after a failed refresh", async () => {
     mockedApi.getProjects
       .mockResolvedValueOnce([makeProject({ id: 7, title: "Projekt Reise" })])

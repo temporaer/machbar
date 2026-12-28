@@ -142,6 +142,7 @@ export function CaptureForm({
   const { data: tags } = useAsync(() => isThought ? Promise.resolve([]) : api.getTags(), [isThought]);
   const projectsState = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
   const projects = projectsState.data;
+  const projectsError = projectsState.error || projectsState.refreshError;
   const { data: homeAssistant } = useAsync(() => isThought ? Promise.resolve(null) : api.getHomeAssistantStatus(), [isThought]);
   const automaticTokens = useMemo(
     () => isThought ? [] : autoResolvedCaptureTokens(title, locale),
@@ -590,8 +591,8 @@ export function CaptureForm({
           />
         </div>
       ) : null}
-      {materialActionLabel && projectsState.refreshError ? (
-        <ErrorState message={projectsState.refreshError} onRetry={() => {
+      {materialActionLabel && projectsError ? (
+        <ErrorState message={projectsError} onRetry={() => {
           setError(null);
           projectsState.reload();
         }} />
