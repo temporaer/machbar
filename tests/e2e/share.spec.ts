@@ -69,6 +69,38 @@ async function stageShare(
   await page.goto(`/?shareId=${id}#/share`);
 }
 
+test("a recent nested destination files in two actions from arrival", async ({ page, request }) => {
+  const memberResponse = await request.post("/api/members", {
+    data: { name: `Recent share ${randomUUID()}` },
+  });
+  expect(memberResponse.status()).toBe(201);
+  const member = await memberResponse.json();
+  const actorHeaders = { "x-machbar-actor-member-id": String(member.id) };
+  const projectResponse = await request.post("/api/projects", {
+    headers: actorHeaders,
+    data: { title: `Recent project ${randomUUID()}` },
+  });
+  expect(projectResponse.status()).toBe(201);
+  const project = await projectResponse.json();
+  const parent = await createReference(page, "Parent", project.id, null, actorHeaders);
+  const destination = await createReference(page, "Recent nested destination", project.id, parent.id, actorHeaders);
+  const title = `Two tap share ${randomUUID()}`;
+  await stageShare(page, member.id, { title, url: "https://example.test/two-taps", recentTargetIds: [destination.id] });
+
+  await expect(page.getByRole("button", { name: "Als Material speichern" })).toHaveCount(0);
+  await page.getByRole("button", { name: /Recent nested destination/ }).click();
+  await page.getByRole("button", { name: "Als Material speichern" }).click();
+  await page.getByRole("button", { name: "Ansehen" }).click();
+  await expect(page).toHaveURL(/#\/tasks\/\d+$/);
+  const savedId = Number(page.url().match(/#\/tasks\/(\d+)$/)?.[1]);
+  const savedResponse = await request.get(`/api/tasks/${savedId}`, { headers: actorHeaders });
+  expect(savedResponse.status()).toBe(200);
+  const saved = await savedResponse.json();
+  expect(saved.title).toBe(title);
+  expect(saved.parentTaskId).toBe(destination.id);
+  expect(saved.projectId).toBe(project.id);
+});
+
 test("a recent nested material destination fits the phone viewport and files exactly", async ({
   page,
   request,

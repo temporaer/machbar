@@ -563,10 +563,13 @@ describe("SharePage", () => {
     window.history.replaceState(null, "", "/?title=Bestätigung&url=https%3A%2F%2Fexample.test#/share");
     renderPage();
 
-    await chooseMaterial();
     const recent = await screen.findByRole("button", { name: /Unterkunft B/ });
     expect(recent).toHaveTextContent("Sommerurlaub › Unterkunft › Unterkunft B");
+    expect(screen.getByRole("heading", { name: "Zuletzt verwendet · Material ablegen" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Als Material speichern" })).not.toBeInTheDocument();
     await userEvent.click(recent);
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Material ablegen" })).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getByText(
         (_, element) => element?.classList.contains("share-current-destination") ?? false,
@@ -587,9 +590,31 @@ describe("SharePage", () => {
         expect.any(Object),
       ),
     );
+    expect(mockedApi.createTask).toHaveBeenCalledOnce();
     expect(JSON.parse(window.localStorage.getItem("machbar:recent-share-targets") ?? "[]")).toEqual([
       { kind: "task", id: 12 },
     ]);
+  });
+
+  it("only offers eligible recent material shortcuts and disables them while editing", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Sammlung" })]);
+    mockedApi.searchTasks.mockResolvedValue([
+      makeTask({ id: 12, kind: "reference", title: "Ohne Projekt", projectId: null }),
+      makeTask({ id: 13, kind: "action", title: "Aufgabe" }),
+      makeTask({ id: 14, kind: "reference", title: "Im Projekt", projectId: 4 }),
+    ]);
+    window.localStorage.setItem("machbar:recent-share-targets", JSON.stringify([
+      { kind: "task", id: 12 }, { kind: "task", id: 13 }, { kind: "task", id: 14 },
+    ]));
+    window.history.replaceState(null, "", "/?title=Material#/share");
+    renderPage();
+
+    const target = await screen.findByRole("button", { name: /Im Projekt/ });
+    expect(screen.queryByRole("button", { name: /Ohne Projekt|Aufgabe ·/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Aufgabe erfassen" })).toBeVisible();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Inhalt bearbeiten" }));
+    expect(target).toBeDisabled();
   });
 
   it("keeps the first screen compact with a long title and three recent targets", async () => {

@@ -920,6 +920,23 @@ function SharePageContent({
               </button>
             ))}
           </div>
+          {intent === null && recentMaterialOptions.length > 0 ? (
+            <section className="share-recent-section" aria-labelledby="share-recent-shortcuts-heading">
+              <h2 className="section-title" id="share-recent-shortcuts-heading">
+                {strings.recentDestinations} · {strings.shareIntentMaterial}
+              </h2>
+              <TargetRows
+                options={recentMaterialOptions}
+                compact
+                busyKey={captureControlsDisabled || editing || loading ? "busy" : null}
+                selectedKey={null}
+                onChoose={(option) => {
+                  setSelectedMaterialKey(option.key);
+                  setIntent("material");
+                }}
+              />
+            </section>
+          ) : null}
           {intent === "material" ? (
           <section
             className="section stack share-material-destination"
