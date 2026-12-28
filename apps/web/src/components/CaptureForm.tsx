@@ -24,6 +24,8 @@ import {
 import { MemberChoiceGroup } from "./MemberChoiceGroup";
 import { PriorityChoiceGroup } from "./PriorityChoiceGroup";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
+import { DestinationPicker } from "./DestinationPicker";
+import { rememberDestination } from "../lib/recentDestinations";
 
 export type CaptureResult = Awaited<ReturnType<typeof createCapturedTask>>;
 
@@ -143,7 +145,12 @@ export function CaptureForm({
   }, [saving]);
   const { currentMemberId, members } = useIdentity();
   const { data: tags } = useAsync(() => isThought ? Promise.resolve([]) : api.getTags(), [isThought]);
-  const { data: projects } = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
+  const projectsRead = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
+  const projects = projectsRead.data;
+  const availableProjects = useMemo(
+    () => (projects ?? []).filter((project) => defaultScope === undefined || project.scope === defaultScope),
+    [defaultScope, projects],
+  );
   const { data: homeAssistant } = useAsync(() => isThought ? Promise.resolve(null) : api.getHomeAssistantStatus(), [isThought]);
   const automaticTokens = useMemo(
     () => isThought ? [] : autoResolvedCaptureTokens(title, locale),
@@ -167,9 +174,11 @@ export function CaptureForm({
     (projectDestinationOverride !== undefined
       ? projectDestinationOverride
       : projectId ?? null);
-  const effectiveProject = (projects ?? []).find(
+  const effectiveProject = availableProjects.find(
     (project) => project.id === effectiveProjectId,
   );
+  const selectedProjectUnavailable =
+    effectiveProjectId !== null && projects !== null && effectiveProject === undefined;
   const suggestions = useMemo(
     () =>
       isThought ? [] : captureSyntaxSuggestions({
@@ -194,6 +203,18 @@ export function CaptureForm({
     try {
       const preparedNotes = !isThought && prepareNotes ? await prepareNotes(notes) : notes;
       if (!active.current) return;
+      if (effectiveProjectId !== null) {
+        const currentProjects = await projectsRead.reloadWithResult();
+        if (!active.current) return;
+        const currentProject = currentProjects?.find((project) =>
+          project.id === effectiveProjectId &&
+          (defaultScope === undefined || project.scope === defaultScope),
+        );
+        if (!currentProject) {
+          setError({ message: strings.captureDestinationUnavailable, draftKey: thoughtDraft?.key });
+          return;
+        }
+      }
       const result = await createCapturedTask(isThought
         ? { mode, title: capturedTitle, currentMemberId }
         : {
@@ -202,6 +223,7 @@ export function CaptureForm({
             projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
             scope: defaultScope, dueDate, priority, metadata: syntaxMetadata,
           }, intent);
+      rememberDestination("project", effectiveProjectId);
       void bump().catch(() => undefined);
       if (!active.current) return;
       creationIntents.current.delete(intentKey);
@@ -400,7 +422,14 @@ export function CaptureForm({
           </button>
         </div> : null}
         {!isThought ? <p className="capture-destination" aria-live="polite">
-          {strings.captureDestination}: {effectiveProject?.title ?? strings.inbox}
+          {strings.captureDestination}: {effectiveProject
+            ? [
+                ...(effectiveProject.ancestors ?? []).map((ancestor) => ancestor.title),
+                effectiveProject.title,
+              ].join(" › ")
+            : effectiveProjectId !== null
+              ? strings.captureDestinationUnavailable
+              : strings.inbox}
           {priority !== null ? ` · ${strings.priority}: ${priority}` : null}
           {!showDueDate && dueDate ? ` · ${strings.due}: ${formatExactLocalDate(dueDate, locale)}` : null}
         </p> : null}
@@ -495,33 +524,27 @@ export function CaptureForm({
             />
           </div>
         ) : null}
+        {selectedProjectUnavailable ? (
+          <p className="capture-error" role="alert">{strings.captureDestinationUnavailable}</p>
+        ) : null}
         {openModifier === "project" ? (
-          <div className="choice-group" role="group" aria-label={strings.project}>
-            <button
-              type="button"
-              className="choice-chip"
-              disabled={saving}
-              aria-pressed={effectiveProjectId === null}
-              onClick={() => selectProjectDestination(null)}
-            >
-              {strings.inbox}
-            </button>
-            {(projects ?? [])
-              .slice()
-              .sort((a, b) => a.title.localeCompare(b.title, locale))
-              .map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  className="choice-chip"
-                  disabled={saving}
-                  aria-pressed={effectiveProjectId === project.id}
-                  onClick={() => selectProjectDestination(project.id)}
-                >
-                  {project.title}
-                </button>
-              ))}
-          </div>
+          <DestinationPicker
+            kind="project"
+            label={strings.selectProject}
+            options={availableProjects.map((project) => ({
+              id: project.id,
+              title: project.title,
+              subtitle: (project.ancestors ?? []).map((ancestor) => ancestor.title).join(" › "),
+            }))}
+            value={effectiveProjectId}
+            onChange={selectProjectDestination}
+            noneLabel={strings.inbox}
+            disabled={saving}
+            searchToBrowse
+            keepNoneVisible
+            searchLabel={strings.searchProjects}
+            searchPlaceholder={strings.searchProjectsPlaceholder}
+          />
         ) : null}
       </div>
       {showNotes || notes ? (

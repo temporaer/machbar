@@ -69,6 +69,43 @@ async function stageShare(
   await page.goto(`/?shareId=${id}#/share`);
 }
 
+test("Share manual task can select an exact searchable project destination", async ({ page, request }) => {
+  const member = await (await request.post("/api/members", {
+    data: { name: `Share project ${randomUUID()}` },
+  })).json();
+  const parent = await (await request.post("/api/projects", {
+    data: { title: `Share root ${randomUUID()}` },
+  })).json();
+  const project = await (await request.post("/api/projects", {
+    data: { title: "Plan", parentId: parent.id },
+  })).json();
+  const title = `Shared task ${randomUUID()}`;
+  await stageShare(page, member.id, { title, url: "" });
+
+  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+  await page.getByRole("button", { name: "+ Projekt" }).click();
+  const search = page.getByRole("searchbox", { name: "Projekte suchen" });
+  await search.fill(parent.title);
+  await page.getByRole("button", { name: `${project.title} ${parent.title}` }).click();
+  await expect(page.locator(".capture-destination")).toContainText(`${parent.title} › ${project.title}`);
+
+  const created = page.waitForResponse(response =>
+    response.url().endsWith("/api/tasks") && response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Erstellen", exact: true }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  try {
+    expect(await (await page.request.get(`/api/tasks/${saved.id}`)).json()).toMatchObject({
+      title,
+      projectId: project.id,
+    });
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${saved.id}`)).ok()).toBe(true);
+  }
+});
+
 for (const mode of ["quick-task", "share-task", "share-note", "share-calendar"] as const) {
   test(`identity replacement retires a pending ${mode} upload`, async ({ page, request }) => {
     const original = await (await request.post("/api/members", {

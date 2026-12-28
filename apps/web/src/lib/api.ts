@@ -355,6 +355,7 @@ export type ProjectWorkflowAction =
 export type ProjectWithActions = Project & {
   availableActions: ProjectWorkflowAction[];
   activationReadiness: ProjectActivationReadiness;
+  ancestors?: WorkItemAncestor[];
 };
 export type StuckProjectWithActions = StuckProject & {
   availableActions: ProjectWorkflowAction[];

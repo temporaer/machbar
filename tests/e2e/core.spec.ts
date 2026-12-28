@@ -2130,6 +2130,50 @@ test("Quick Add keeps Create in its header and preserves capture alternatives", 
   expect(inbox.filter((item: { title: string }) => item.title === title)).toHaveLength(1);
 });
 
+test("Quick Add searches duplicate project names by breadcrumb and files to the exact project", async ({ page }) => {
+  const firstParent = await (await page.request.post("/api/projects", {
+    data: { title: `Home ${randomUUID()}` },
+  })).json();
+  const secondParent = await (await page.request.post("/api/projects", {
+    data: { title: `Travel ${randomUUID()}` },
+  })).json();
+  const first = await (await page.request.post("/api/projects", {
+    data: { title: "Planning", parentId: firstParent.id },
+  })).json();
+  const second = await (await page.request.post("/api/projects", {
+    data: { title: "Planning", parentId: secondParent.id },
+  })).json();
+
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Exact project capture ${randomUUID()}`;
+  await dialog.locator("#capture-title").fill(title);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  const search = dialog.getByRole("searchbox", { name: "Projekte suchen" });
+  await search.fill(secondParent.title);
+  await expect(dialog.getByRole("button", { name: `${second.title} ${secondParent.title}` })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: `${first.title} ${firstParent.title}` })).toHaveCount(0);
+  await dialog.getByRole("button", { name: `${second.title} ${secondParent.title}` }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText(`${secondParent.title} › ${second.title}`);
+
+  const created = page.waitForResponse(response =>
+    response.url().endsWith("/api/tasks") && response.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  try {
+    expect(await (await page.request.get(`/api/tasks/${saved.id}`)).json()).toMatchObject({
+      title,
+      projectId: second.id,
+    });
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${saved.id}`)).ok()).toBe(true);
+  }
+});
+
 test("Quick Add brings manual and assisted drafts back from review and protects dirty exits", async ({ page }) => {
   const inboxTask = await task(page, { status: "captured" });
   const id = randomUUID();
@@ -2201,6 +2245,9 @@ test("Quick Add brings manual and assisted drafts back from review and protects 
 });
 
 test("Quick Add media keeps explicit actions and drafts across failure", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `Media project ${randomUUID()}` },
+  })).json();
   const intakeBodies: string[] = [];
   let taskWrites = 0;
   await page.route("**/api/intake", async route => {
@@ -2245,16 +2292,27 @@ test("Quick Add media keeps explicit actions and drafts across failure", async (
   expect(intakeBodies[0]).toContain("Read the source");
   await dialog.getByRole("button", { name: "An Aufgabe anhängen", exact: true }).click();
   await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  await dialog.getByRole("searchbox", { name: "Projekte suchen" }).fill(project.title);
+  await dialog.getByRole("button", { name: project.title, exact: true }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText(project.title);
   const create = dialog.locator(".sheet-header").getByRole("button", { name: "Erstellen", exact: true });
   expect((await file.boundingBox())!.y).toBeLessThan((await dialog.locator("#capture-title").boundingBox())!.y);
+  const created = page.waitForResponse(response =>
+    response.url().endsWith("/api/tasks") && response.request().method() === "POST",
+  );
   await create.click();
+  const response = await created;
+  expect(response.status()).toBe(201);
   await expect(dialog.getByRole("status")).toContainText(title);
   expect(taskWrites).toBe(1);
   expect(intakeBodies).toHaveLength(1);
-  const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
-  const created = inbox.filter((item: { title: string }) => item.title === title);
-  expect(created).toHaveLength(1);
-  expect(created[0].notes).toContain("[source.pdf](paperless:501)");
+  const saved = await response.json();
+  expect(await (await page.request.get(`/api/tasks/${saved.id}`)).json()).toMatchObject({
+    title,
+    projectId: project.id,
+    notes: expect.stringContaining("[source.pdf](paperless:501)"),
+  });
 });
 
 test("Quick Add processes the cropped source from its header", async ({ page }) => {
