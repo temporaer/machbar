@@ -40,7 +40,8 @@ export function modifierCaptureToken(
     | { kind: "member"; member: Member }
     | { kind: "context"; context: PhysicalContext }
     | { kind: "story"; story: ProjectWithActions }
-    | { kind: "scheduledDate"; date: string },
+    | { kind: "scheduledDate"; date: string }
+    | { kind: "size"; size: TaskSize },
 ): ResolvedCaptureToken {
   return {
     ...token,

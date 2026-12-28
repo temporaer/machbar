@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { taskSizes } from "@machbar/shared";
 import { api, type CreationIntent } from "../lib/api";
 import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
@@ -172,6 +173,7 @@ export function CaptureForm({
   const syntaxMetadata = {
     ...resolvedCaptureMetadata(resolvedTokens),
     ...(deliberateMetadata.scheduledDate != null ? { scheduledDate: deliberateMetadata.scheduledDate } : {}),
+    ...(deliberateMetadata.size != null ? { size: deliberateMetadata.size } : {}),
     ...(deliberateDueDate ? { dueDate } : {}),
   };
   const readiness = readinessOverride ?? suggestedCaptureReadiness({
@@ -268,6 +270,22 @@ export function CaptureForm({
     );
     setOpenModifier(null);
     focusTitle();
+  };
+
+  const clearScheduledModifier = () => {
+    const scheduledTokens = resolvedTokens
+      .filter((token) => token.kind === "scheduledDate")
+      .sort((a, b) => b.start - a.start);
+    setTitle((currentTitle) => {
+      let nextTitle = currentTitle;
+      for (const token of scheduledTokens) {
+        if (token.raw && nextTitle.slice(token.start, token.end) === token.raw) {
+          nextTitle = `${nextTitle.slice(0, token.start)}${nextTitle.slice(token.end)}`;
+        }
+      }
+      return nextTitle.replace(/\s+/g, " ").trim();
+    });
+    setSelectedTokens((current) => current.filter((token) => token.kind !== "scheduledDate"));
   };
 
   const toggleContextModifier = (contextId: number) => {
@@ -542,6 +560,7 @@ export function CaptureForm({
               disabled={saving}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
+                else clearScheduledModifier();
               }}
             />
             <HumanDateInput
@@ -550,6 +569,7 @@ export function CaptureForm({
               value={syntaxMetadata.scheduledDate ?? null}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
+                else clearScheduledModifier();
               }}
             />
           </div>
@@ -595,6 +615,35 @@ export function CaptureForm({
         <div className="field">
           <span>{strings.priority}</span>
           <PriorityChoiceGroup value={priority} disabled={saving} onChange={setPriority} />
+        </div>
+      ) : null}
+      {expanded ? (
+        <div className="field">
+          <span>{strings.currentSize}</span>
+          <div className="choice-group" role="group" aria-label={strings.currentSize}>
+            {taskSizes.map((size) => (
+              <button
+                key={size}
+                type="button"
+                className="choice-chip"
+                aria-pressed={deliberateMetadata.size === size}
+                disabled={saving}
+                onClick={() => selectModifier(modifierCaptureToken({ kind: "size", size }))}
+              >
+                {strings.taskSizeLabels[size]}
+              </button>
+            ))}
+            {deliberateMetadata.size != null ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={saving}
+                onClick={() => setSelectedTokens((current) => current.filter((token) => token.kind !== "size"))}
+              >
+                {strings.clearSize}
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
       {showDueDate || expanded ? (

@@ -1,16 +1,19 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { ACTIVITY_ACTOR_HEADER, calendarDateForInstant, type ReviewItem } from "@machbar/shared";
 import { randomUUID } from "node:crypto";
 
 const pageErrors = new WeakMap<Page, string[]>();
 const memberIds = new WeakMap<Page, number>();
+const memberNames = new WeakMap<Page, string>();
 test.beforeEach(async ({ page, request }) => {
   const errors: string[] = []; pageErrors.set(page, errors);
   page.on("pageerror", error => errors.push(error.message));
-  const result = await request.post("/api/members", { data: { name: `Browser ${randomUUID()}` } });
+  const memberName = `Browser ${randomUUID()}`;
+  const result = await request.post("/api/members", { data: { name: memberName } });
   expect(result.ok()).toBeTruthy();
   const member = await result.json();
   memberIds.set(page, member.id);
+  memberNames.set(page, memberName);
   await page.addInitScript(id => {
     localStorage.setItem("machbar:identity-member-id", String(id));
     localStorage.setItem("machbar:locale", "de");
@@ -2115,6 +2118,148 @@ test("standalone manual capture separates Inbox from active work and resets its 
     expect(agenda.unscheduled.filter((item: { id: number }) => item.id === inboxTask.id)).toHaveLength(0);
   } finally {
     for (const id of ids) await page.request.delete(`/api/tasks/${id}`);
+  }
+});
+
+test("standalone capture uses deliberate planning signals and retains a same-state override across retry", async ({ page }) => {
+  const ids: number[] = [];
+  const created = async (dialog: Locator) => {
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    const result = await response.json();
+    ids.push(result.id);
+    return page.request.get(`/api/tasks/${result.id}`).then(item => item.json());
+  };
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const input = dialog.locator("#capture-title");
+    const details = dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true });
+    const inbox = dialog.getByRole("button", { name: "Inbox", exact: true });
+    const active = dialog.getByRole("button", { name: "Aktiv", exact: true });
+
+    await input.fill(`Effort ${randomUUID()} :M`);
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await details.click();
+    await dialog.getByRole("button", { name: "1 – höchste", exact: true }).click();
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    const sizes = dialog.getByRole("group", { name: "Aufwand" });
+    await sizes.getByRole("button", { name: "XL", exact: true }).click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    await sizes.getByRole("button", { name: "Aufwand entfernen", exact: true }).click();
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await sizes.getByRole("button", { name: "XL", exact: true }).click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({ status: "actionable", priority: 1, size: "XL" });
+
+    await input.fill(`Assigned ${randomUUID()}`);
+    await details.click();
+    await dialog.getByRole("button", { name: "+ Person", exact: true }).click();
+    const owner = dialog.getByRole("button", { name: memberNames.get(page)!, exact: true });
+    await owner.click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({
+      status: "actionable", ownerMemberId: memberIds.get(page),
+    });
+
+    await input.fill(`Deadline ${randomUUID()}`);
+    await details.click();
+    const deadline = dialog.getByLabel("Fällig");
+    await deadline.fill("15.09.2027");
+    await deadline.press("Tab");
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({ status: "actionable", dueDate: "2027-09-15" });
+
+    await input.fill(`Explicit Inbox ${randomUUID()}`);
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await inbox.click();
+    await details.click();
+    const retryDeadline = dialog.getByLabel("Fällig");
+    await retryDeadline.fill("16.09.2027");
+    await retryDeadline.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await retryDeadline.clear();
+    await retryDeadline.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await retryDeadline.fill("16.09.2027");
+    await retryDeadline.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+
+    let failFirst = true;
+    await page.route("**/api/tasks", async route => {
+      if (failFirst && route.request().method() === "POST") {
+        failFirst = false;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "temporary failure" }),
+        });
+      } else {
+        await route.continue();
+      }
+    });
+    const failedWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.status() === 503);
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    await failedWrite;
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    expect(await created(dialog)).toMatchObject({ status: "captured", dueDate: "2027-09-16" });
+  } finally {
+    await page.unroute("**/api/tasks");
+    for (const id of ids) await page.request.delete(`/api/tasks/${id}`);
+  }
+});
+
+test("standalone capture removes a cleared execution date from the persisted task", async ({ page }) => {
+  const taskIds: number[] = [];
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const input = dialog.locator("#capture-title");
+    const inbox = dialog.getByRole("button", { name: "Inbox", exact: true });
+    const active = dialog.getByRole("button", { name: "Aktiv", exact: true });
+    await input.fill(`Scheduled ${randomUUID()}`);
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    const scheduleDate = dialog.locator("#capture-scheduled-date");
+    await scheduleDate.fill("17.09.2027");
+    await scheduleDate.press("Tab");
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    const scheduledWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const scheduledResponse = await scheduledWrite;
+    expect(scheduledResponse.status()).toBe(201);
+    const scheduledId = (await scheduledResponse.json()).id;
+    taskIds.push(scheduledId);
+    expect(await (await page.request.get(`/api/tasks/${scheduledId}`)).json()).toMatchObject({
+      status: "actionable", scheduledDate: "2027-09-17",
+    });
+
+    await input.fill(`Cleared schedule ${randomUUID()} ~2027-09-18`);
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    await scheduleDate.fill("19.09.2027");
+    await scheduleDate.press("Tab");
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    await scheduleDate.clear();
+    await scheduleDate.press("Tab");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    const clearedId = (await response.json()).id;
+    taskIds.push(clearedId);
+    expect(await (await page.request.get(`/api/tasks/${clearedId}`)).json()).toMatchObject({
+      status: "captured", scheduledDate: null,
+    });
+  } finally {
+    for (const id of taskIds) await page.request.delete(`/api/tasks/${id}`);
   }
 });
 
