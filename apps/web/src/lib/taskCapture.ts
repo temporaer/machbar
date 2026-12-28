@@ -2,6 +2,23 @@ import { api, type CreateTaskInput, type CreationIntent } from "./api";
 import type { resolvedCaptureMetadata } from "./captureSyntax";
 import { ownerAssignmentPatch } from "./taskMutations";
 
+export type CaptureReadiness = "captured" | "actionable";
+
+export function suggestedCaptureReadiness({
+  dueDate, scheduledDate, owner, priority, context, size,
+}: {
+  dueDate: boolean;
+  scheduledDate: boolean;
+  owner: boolean;
+  priority: boolean;
+  context: boolean;
+  size: boolean;
+}): CaptureReadiness {
+  return dueDate || scheduledDate || owner || [priority, context, size].filter(Boolean).length >= 2
+    ? "actionable"
+    : "captured";
+}
+
 type CaptureDraft = {
   title: string;
   currentMemberId: number | null;
@@ -15,6 +32,7 @@ type CaptureDraft = {
       scope: "work" | undefined;
       dueDate: string | null;
       priority: number | null;
+      readiness: CaptureReadiness;
       metadata: ReturnType<typeof resolvedCaptureMetadata>;
     }
 );
@@ -24,14 +42,14 @@ function taskInput(draft: CaptureDraft): CreateTaskInput {
   if (draft.mode === "thought") {
     return { title, createdByMemberId: currentMemberId, status: "captured", ...ownerAssignmentPatch(null) };
   }
-  const { projectId, parentTaskId, notes, scope, priority, metadata } = draft;
+  const { projectId, parentTaskId, notes, scope, priority, metadata, readiness } = draft;
   return {
     title,
     ...(notes ? { notes } : {}),
     projectId,
     parentTaskId,
     createdByMemberId: currentMemberId,
-    status: projectId === null && parentTaskId === null ? "captured" : "actionable",
+    status: projectId === null && parentTaskId === null ? readiness : "actionable",
     ...(scope ? { scope } : {}),
     dueDate: metadata.dueDate ?? draft.dueDate,
     scheduledDate: metadata.scheduledDate ?? null,

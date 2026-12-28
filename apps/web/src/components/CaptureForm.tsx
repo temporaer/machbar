@@ -4,7 +4,7 @@ import { api, type CreationIntent } from "../lib/api";
 import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
 import { localizedErrorMessage } from "../lib/errorMessage";
-import { createCapturedTask } from "../lib/taskCapture";
+import { createCapturedTask, suggestedCaptureReadiness, type CaptureReadiness } from "../lib/taskCapture";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { HumanDateInput } from "./HumanDateInput";
 import { PendingMaterialPreview } from "./PendingMaterialPreview";
@@ -107,6 +107,8 @@ export function CaptureForm({
   const [selectedTokens, setSelectedTokens] = useState<ResolvedCaptureToken[]>([]);
   const [notes, setNotes] = useState(initialNotes);
   const [dueDate, setDueDate] = useState<string | null>(initialDueDate);
+  const [deliberateDueDate, setDeliberateDueDate] = useState(false);
+  const [readinessOverride, setReadinessOverride] = useState<CaptureReadiness | null>(null);
   const [dueDateValid, setDueDateValid] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const [priority, setPriority] = useState<number | null>(null);
@@ -121,7 +123,8 @@ export function CaptureForm({
   >(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const dirty = title !== initialTitle || notes !== initialNotes || dueDate !== initialDueDate ||
-    !dueDateValid || selectedTokens.length > 0 || priority !== null || projectDestinationOverride !== undefined;
+    !dueDateValid || selectedTokens.length > 0 || priority !== null || projectDestinationOverride !== undefined ||
+    readinessOverride !== null || deliberateDueDate;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     const previousTitle = previousInitialTitle.current;
@@ -164,10 +167,21 @@ export function CaptureForm({
       ),
     [automaticTokens, selectedTokens, title],
   );
-  const syntaxMetadata = useMemo(
-    () => resolvedCaptureMetadata(resolvedTokens),
-    [resolvedTokens],
-  );
+  const deliberateTokens = selectedTokens.filter((token) => title.slice(token.start, token.end) === token.raw);
+  const deliberateMetadata = resolvedCaptureMetadata(deliberateTokens);
+  const syntaxMetadata = {
+    ...resolvedCaptureMetadata(resolvedTokens),
+    ...(deliberateMetadata.scheduledDate != null ? { scheduledDate: deliberateMetadata.scheduledDate } : {}),
+    ...(deliberateDueDate ? { dueDate } : {}),
+  };
+  const readiness = readinessOverride ?? suggestedCaptureReadiness({
+    dueDate: deliberateDueDate && dueDateValid && dueDate !== null,
+    scheduledDate: deliberateMetadata.scheduledDate != null,
+    owner: deliberateMetadata.ownerMemberId != null,
+    priority: priority !== null,
+    context: deliberateMetadata.contextIds.length > 0,
+    size: deliberateMetadata.size != null,
+  });
   const capturedTitle = isThought ? title.trim() : stripResolvedTokens(title, resolvedTokens);
   const effectiveProjectId =
     syntaxMetadata.projectId ??
@@ -221,7 +235,7 @@ export function CaptureForm({
             mode, title: capturedTitle, currentMemberId,
             notes: preparedNotes,
             projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
-            scope: defaultScope, dueDate, priority, metadata: syntaxMetadata,
+            scope: defaultScope, dueDate, priority, readiness, metadata: syntaxMetadata,
           }, intent);
       void bump().catch(() => undefined);
       if (!active.current) return;
@@ -433,6 +447,22 @@ export function CaptureForm({
           {priority !== null ? ` · ${strings.priority}: ${priority}` : null}
           {!showDueDate && dueDate ? ` · ${strings.due}: ${formatExactLocalDate(dueDate, locale)}` : null}
         </p> : null}
+        {!isThought && effectiveProjectId === null && parentTaskId == null ? (
+          <div className="choice-group" role="group" aria-label={strings.captureReadiness}>
+            {(["captured", "actionable"] as const).map((choice) => (
+              <button
+                key={choice}
+                type="button"
+                className="choice-chip"
+                aria-pressed={readiness === choice}
+                disabled={saving}
+                onClick={() => setReadinessOverride(choice)}
+              >
+                {choice === "captured" ? strings.captureReadinessInbox : strings.captureReadinessActive}
+              </button>
+            ))}
+          </div>
+        ) : null}
         {expanded ? <div className="capture-modifiers" role="group" aria-label={strings.captureModifiers}>
           <button
             type="button"
@@ -574,7 +604,10 @@ export function CaptureForm({
             id="capture-due"
             disabled={saving}
             value={dueDate}
-            onChange={setDueDate}
+            onChange={(date) => {
+              setDueDate(date);
+              setDeliberateDueDate(true);
+            }}
             onValidityChange={setDueDateValid}
           />
         </div>

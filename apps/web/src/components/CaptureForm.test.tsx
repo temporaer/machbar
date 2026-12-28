@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureForm } from "./CaptureForm";
+import { resolveScheduleShortcut } from "./ScheduleShortcuts";
 import { api, ApiError } from "../lib/api";
 import { makeProject, makeTask } from "../test/fixtures";
 import { rememberDestination } from "../lib/recentDestinations";
@@ -78,6 +79,136 @@ describe("CaptureForm", () => {
       people: [],
       contexts: [],
     });
+  });
+
+  it("suggests active for a deliberately entered deadline but preserves an explicit inbox choice", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Prüfen" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.type(screen.getByLabelText("Fällig"), "15.09.2027");
+    await user.tab();
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(inbox);
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "captured", dueDate: "2027-09-15" }), expect.any(Object),
+    ));
+  });
+
+  it("does not treat a prefilled deadline as a deliberate planning decision", () => {
+    render(<CaptureForm initialTitle="Termin" initialDueDate="2027-09-15" showDueDate onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Inbox" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("recalculates when a deadline is cleared and keeps an early explicit choice", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    const date = screen.getByLabelText("Fällig");
+    await user.type(date, "15.09.2027");
+    await user.tab();
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.clear(date);
+    await user.tab();
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(inbox);
+    await user.type(date, "15.09.2027");
+    await user.tab();
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("uses explicit owner and schedule controls but not automatically parsed title metadata", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf ~morgen :M" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.click(screen.getByRole("button", { name: "+ Person" }));
+    await user.click(screen.getByRole("button", { name: "Sarah" }));
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Zuständig: Sarah" }));
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "+ Planen" }));
+    await user.click(screen.getByRole("button", { name: "Heute" }));
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "+ Planen" }));
+    expect(screen.getByRole("button", { name: "Heute" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "actionable", scheduledDate: resolveScheduleShortcut("today"), size: "M" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("uses a deliberately edited deadline rather than a prefilled or parsed deadline", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf !2027-01-01" initialDueDate="2027-02-01" showDueDate onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const date = screen.getByLabelText("Fällig");
+    await user.clear(date);
+    await user.type(date, "15.09.2027");
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Aktiv" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "actionable", dueDate: "2027-09-15" }), expect.any(Object),
+    ));
+  });
+
+  it.each([false, true])("preserves an explicitly cleared deadline despite parsed title syntax (edited first: %s)", async (editFirst) => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf !2027-01-01" initialDueDate="2027-02-01" showDueDate onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const date = screen.getByLabelText("Fällig");
+    if (editFirst) {
+      await user.clear(date);
+      await user.type(date, "15.09.2027");
+      await user.tab();
+    }
+    await user.clear(date);
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Inbox" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "captured", dueDate: null }), expect.any(Object),
+    ));
+  });
+
+  it("retains an explicit active choice and creation intent after a failed submission", async () => {
+    const user = userEvent.setup();
+    mockedApi.createTask.mockRejectedValueOnce(new Error("offline"));
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Aktiv" }));
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await screen.findByText("offline");
+    expect(screen.getByRole("button", { name: "Aktiv" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
+    const [first, second] = mockedApi.createTask.mock.calls;
+    expect(first?.[0]).toEqual(second?.[0]);
+    expect(first?.[1]).toBe(second?.[1]);
+    expect(second?.[0]).toMatchObject({ status: "actionable" });
+  });
+
+  it("retains an explicit standalone choice while switching project destinations", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Aktiv" }));
+    await user.click(screen.getByRole("button", { name: "+ Projekt" }));
+    await user.type(screen.getByRole("searchbox", { name: "Projekte suchen" }), "Testprojekt");
+    await user.click(screen.getByRole("button", { name: "Testprojekt" }));
+    expect(screen.queryByRole("button", { name: "Aktiv" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "+ Projekt" }));
+    await user.click(screen.getByRole("button", { name: "Eingang" }));
+    expect(screen.getByRole("button", { name: "Aktiv" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "actionable", projectId: null }), expect.any(Object),
+    ));
   });
 
   it("does not deliver a confirmed creation to a retired owner", async () => {
