@@ -186,8 +186,9 @@ stay literal title text and are not created by capture syntax.
 Installed Android PWAs can receive text, URLs, and files from the operating
 system share sheet. Review and edit the title, source, and optional annotation
 before choosing what happens: **Als Material speichern** creates a reference
-with or without a selected project, **An Notiz anhängen** updates the selected
-task or project's notes, and **Verarbeiten** sends the content to intake.
+in a selected project or nested material within a project, **An Notiz anhängen**
+updates the selected task or project's notes, and **Verarbeiten** sends the
+content to intake.
 **Als Aufgabe erfassen** keeps the ordinary capture path and any parsed
 Calendar deadline. Successful material capture offers **Ansehen**; failed
 creates keep the draft and staged files available for a safe retry.

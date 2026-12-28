@@ -1480,7 +1480,6 @@ When the person ends the reflection, provide a concise human-readable summary an
   createNew: "Create new",
   searchShareTargets: "Search tasks and projects",
   shareMaterialDestinationHeading: "File material",
-  shareWithoutProject: "Without a project",
   shareCurrentDestination: "Current destination",
   shareDestinationUnavailable: "This destination is no longer available. Choose another destination.",
   shareSearchDestination: "Search destinations …",

@@ -123,10 +123,33 @@ describe("SharePage reference destinations", () => {
       people: [],
       contexts: [],
     });
+
     mockedApi.searchTasks.mockResolvedValue([]);
     mockedApi.getAgenda.mockResolvedValue(emptyAgenda);
     mockedDeletePendingShareTarget.mockResolvedValue();
     window.history.replaceState(null, "", "/");
+  });
+
+  it("requires a project-bound material destination before uploading staged files", async () => {
+    const file = new File(["source"], "source.pdf", { type: "application/pdf" });
+    mockedReadPendingShareTarget.mockResolvedValue({ title: "Shared", text: "", url: "", files: [file] });
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Visible project" })]);
+    mockedApi.searchTasks.mockResolvedValue([
+      makeTask({ id: 12, kind: "reference", title: "Standalone target", projectId: null }),
+      makeTask({ id: 13, kind: "reference", title: "Unavailable project target", projectId: 99 }),
+    ]);
+    window.localStorage.setItem("machbar:recent-share-targets", JSON.stringify([
+        { kind: "task", id: 12 }, { kind: "task", id: 13 },
+    ]));
+    window.history.replaceState(null, "", "/?shareId=required-project#/share");
+    renderPage();
+    expect(await screen.findByRole("button", { name: "Als Material speichern" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Ohne Projekt" })).not.toBeInTheDocument();
+    await userEvent.type(await openMaterialSearch(), "target");
+    expect(screen.queryByRole("button", { name: /Standalone target|Unavailable project target/ })).not.toBeInTheDocument();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedDeletePendingShareTarget).not.toHaveBeenCalled();
   });
 
   it("creates a Reference as a direct child of a Project destination", async () => {
@@ -204,7 +227,6 @@ describe("SharePage reference destinations", () => {
     expect(screen.getByRole("button", { name: "Inhalt bearbeiten" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Anmerkung hinzufügen" })).toBeDisabled();
     expect(screen.getByLabelText("Aufgaben und Projekte durchsuchen")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Ohne Projekt" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
     expect(
       screen.getAllByRole("button", { name: /Urlaub/ }).every((button) =>
@@ -267,6 +289,7 @@ describe("SharePage reference destinations", () => {
   });
 
   it("creates a Reference as a child of an existing Reference destination", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Schweiz Urlaub" })]);
     const reference = makeTask({
       id: 12,
       kind: "reference",
@@ -286,7 +309,7 @@ describe("SharePage reference destinations", () => {
     renderPage();
 
     await userEvent.type(await openMaterialSearch(), "Unterkunft");
-    expect(screen.getByText("Schweiz Urlaub › Unterkunft")).toBeInTheDocument();
+    expect(screen.getAllByText("Schweiz Urlaub › Unterkunft").length).toBeGreaterThan(0);
     const matchingDestinations = screen.getAllByRole("button", {
       name: /Unterkunft/,
     });
@@ -364,6 +387,7 @@ describe("SharePage reference destinations", () => {
   });
 
   it("retains a staged material draft and reuses uploads and creation identity on retry", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Steuer" })]);
     const file = new File(["receipt"], "receipt.pdf", {
       type: "application/pdf",
     });
@@ -388,6 +412,8 @@ describe("SharePage reference destinations", () => {
     renderPage();
 
     await setAnnotation("Für die Steuer");
+    await userEvent.type(await openMaterialSearch(), "Steuer");
+    await userEvent.click((await screen.findAllByRole("button", { name: /Steuer/ })).at(-1)!);
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Temporary create failure",
@@ -403,7 +429,7 @@ describe("SharePage reference destinations", () => {
       kind: "reference",
       title: "Beleg",
       notes: "Rechnung prüfen\n\n[receipt.pdf](paperless:93)\n\nFür die Steuer",
-      projectId: null,
+      projectId: 4,
       parentTaskId: null,
     };
     expect(mockedApi.createTask.mock.calls[0]?.[0]).toEqual(expectedInput);
@@ -416,6 +442,7 @@ describe("SharePage reference destinations", () => {
   });
 
   it("does not apply a Calendar deadline when sharing to a Reference destination", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Schweiz Urlaub" })]);
     const reference = makeTask({
       id: 12,
       kind: "reference",

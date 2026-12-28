@@ -1425,7 +1425,6 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   createNew: "Neu anlegen",
   searchShareTargets: "Aufgaben und Projekte durchsuchen",
   shareMaterialDestinationHeading: "Material ablegen",
-  shareWithoutProject: "Ohne Projekt",
   shareCurrentDestination: "Aktuelles Ziel",
   shareDestinationUnavailable: "Dieses Ziel ist nicht mehr verfügbar. Wähle ein anderes Ziel.",
   shareSearchDestination: "Ziel suchen …",

@@ -323,7 +323,8 @@ describe("SharePage", () => {
     expect(mockedApi.createTask).not.toHaveBeenCalled();
   });
 
-  it("saves editable shared content without a project and opens the new material", async () => {
+  it("saves editable shared content in a project and opens the new material", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Sammlung" })]);
     mockedApi.createTask.mockResolvedValue(
       makeTask({ id: 92, kind: "reference", title: "Bearbeiteter Titel" }),
     );
@@ -349,10 +350,12 @@ describe("SharePage", () => {
       screen.getByText(
         (_, element) => element?.classList.contains("share-current-destination") ?? false,
       ),
-    ).toHaveTextContent("Aktuelles Ziel: Ohne Projekt");
+    ).toHaveTextContent("Projekt wählen");
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     await openMoreActions();
     expect(screen.getByRole("button", { name: "An Notizen anhängen" })).toBeDisabled();
+    await userEvent.type(await openMaterialSearch(), "Sammlung");
+    await userEvent.click(await screen.findByRole("button", { name: /Sammlung/ }));
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
 
     await waitFor(() =>
@@ -361,7 +364,7 @@ describe("SharePage", () => {
           kind: "reference",
           title: "Bearbeiteter Titel",
           notes: "https://edited.example/source\n\nFür später prüfen",
-          projectId: null,
+          projectId: 4,
           parentTaskId: null,
         },
         expect.any(Object),
@@ -558,13 +561,14 @@ describe("SharePage", () => {
     expect(await screen.findByRole("button", { name: /Ziel Eins/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Ziel Zwei/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Ziel Drei/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
     expect(screen.queryByLabelText("Titel")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Aufgaben und Projekte durchsuchen")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Notiz")).not.toBeInTheDocument();
   });
 
   it("never turns a stale selected material destination into a standalone save", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Sommerurlaub" })]);
     const destination = makeTask({
       id: 17,
       kind: "reference",
@@ -572,6 +576,7 @@ describe("SharePage", () => {
       projectId: 4,
       projectTitle: "Sommerurlaub",
     });
+
     mockedApi.searchTasks
       .mockResolvedValueOnce([destination])
       .mockResolvedValueOnce([]);
@@ -601,14 +606,38 @@ describe("SharePage", () => {
     expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
     expect(mockedApi.createTask).toHaveBeenCalledOnce();
 
-    await userEvent.click(screen.getByRole("button", { name: "Ohne Projekt" }));
+    await userEvent.type(await openMaterialSearch(), "Sommerurlaub");
+    await userEvent.click(await screen.findByRole("button", { name: /Sommerurlaub/ }));
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
     await waitFor(() =>
       expect(mockedApi.createTask).toHaveBeenCalledWith(
-        expect.objectContaining({ projectId: null, parentTaskId: null }),
+        expect.objectContaining({ projectId: 4, parentTaskId: null }),
         expect.any(Object),
       ),
     );
+  });
+
+  it("does not reuse a selected project when its refresh fails", async () => {
+    mockedApi.getProjects
+      .mockResolvedValueOnce([makeProject({ id: 4, title: "Sommerurlaub" })])
+      .mockRejectedValue(new Error("Project refresh failed"));
+    mockedApi.createTask.mockRejectedValueOnce(
+      Object.assign(new Error("stale"), { name: "ApiError", code: "stale_write_conflict" }),
+    );
+    window.localStorage.setItem(
+      "machbar:recent-share-targets",
+      JSON.stringify([{ kind: "project", id: 4 }]),
+    );
+    window.history.replaceState(null, "", "/?title=Link&url=https%3A%2F%2Fexample.test#/share");
+    renderPage();
+
+    await userEvent.click(await screen.findByRole("button", { name: /Sommerurlaub/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.getProjects).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled(),
+    );
+    expect(mockedApi.createTask).toHaveBeenCalledOnce();
   });
 
   it("keeps action tasks eligible for note append but excludes them from material filing", async () => {
@@ -632,7 +661,7 @@ describe("SharePage", () => {
     expect(screen.getByText("Kein Ziel passt zu dieser Suche.")).toBeInTheDocument();
 
     await userEvent.type(await openNoteSearch(), "Flug buchen");
-    await userEvent.click(screen.getByRole("button", { name: /Flug buchen/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Flug buchen/ }));
     await userEvent.click(screen.getByRole("button", { name: /An Notizen bei/ }));
     await waitFor(() =>
       expect(mockedApi.appendTaskNotes).toHaveBeenCalledWith(18, "Preisvergleich"),

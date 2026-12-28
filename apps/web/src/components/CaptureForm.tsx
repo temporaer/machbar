@@ -374,6 +374,7 @@ export function CaptureForm({
               <button
                 key={`${token.kind}-${token.start}-${token.end}-${token.raw}`}
                 type="button"
+                disabled={saving}
                 className="capture-token-chip"
                 onClick={() => {
                   setTitle((currentTitle) =>
@@ -415,6 +416,7 @@ export function CaptureForm({
               <button
                 key={suggestion.key}
                 type="button"
+                disabled={saving}
                 className="capture-suggestion"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() =>
@@ -433,6 +435,7 @@ export function CaptureForm({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
             onClick={() => setOpenModifier(openModifier === "member" ? null : "member")}
           >
             + {strings.member}
@@ -440,6 +443,7 @@ export function CaptureForm({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
             onClick={() => setOpenModifier(openModifier === "context" ? null : "context")}
           >
             + {strings.context}
@@ -447,6 +451,7 @@ export function CaptureForm({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
             onClick={() => setOpenModifier(openModifier === "schedule" ? null : "schedule")}
           >
             + {strings.schedule}
@@ -454,6 +459,7 @@ export function CaptureForm({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
             onClick={() => setOpenModifier(openModifier === "project" ? null : "project")}
           >
             + {strings.project}
@@ -468,6 +474,7 @@ export function CaptureForm({
             idPrefix="capture-member"
             members={members}
             value={syntaxMetadata.ownerMemberId ?? null}
+            disabled={saving}
             unassignedLabel={null}
             onChange={(memberId) => {
               const member = members.find((candidate) => candidate.id === memberId);
@@ -486,6 +493,7 @@ export function CaptureForm({
                     key={context.id}
                     type="button"
                     className="choice-chip"
+                    disabled={saving}
                     aria-pressed={selected}
                     onClick={() => toggleContextModifier(context.id)}
                   >
@@ -496,6 +504,7 @@ export function CaptureForm({
             <button
               type="button"
               className="btn btn-sm"
+              disabled={saving}
               onClick={() => {
                 setOpenModifier(null);
                 focusTitle();
@@ -509,12 +518,14 @@ export function CaptureForm({
           <div className="stack">
             <ScheduleShortcuts
               value={syntaxMetadata.scheduledDate ?? null}
+              disabled={saving}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
               }}
             />
             <HumanDateInput
               id="capture-scheduled-date"
+              disabled={saving}
               value={syntaxMetadata.scheduledDate ?? null}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
@@ -527,6 +538,7 @@ export function CaptureForm({
             <button
               type="button"
               className="choice-chip"
+              disabled={saving}
               aria-pressed={effectiveProjectId === null}
               onClick={() => selectProjectDestination(null)}
             >
@@ -540,6 +552,7 @@ export function CaptureForm({
                   key={project.id}
                   type="button"
                   className="choice-chip"
+                  disabled={saving}
                   aria-pressed={effectiveProjectId === project.id}
                   onClick={() => selectProjectDestination(project.id)}
                 >
@@ -568,6 +581,7 @@ export function CaptureForm({
           <label htmlFor="capture-due">{strings.due}</label>
           <HumanDateInput
             id="capture-due"
+            disabled={saving}
             value={dueDate}
             onChange={setDueDate}
             onValidityChange={setDueDateValid}

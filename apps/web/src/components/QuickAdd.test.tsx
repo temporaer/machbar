@@ -840,8 +840,9 @@ describe("QuickAdd", () => {
     await openCapture();
     await user.upload(screen.getByLabelText("Datei auswählen"), new File(["photo"], "draft.jpg", { type: "image/jpeg" }));
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Retained");
+    await user.click(screen.getByRole("button", { name: "+ Projekt" }));
     await user.click(screen.getByRole("button", { name: "Erstellen" }));
-    for (const name of ["Schließen", "Verarbeiten", "Foto erfassen", "Datei erfassen", "Foto zuschneiden"]) {
+    for (const name of ["Schließen", "Verarbeiten", "Foto erfassen", "Datei erfassen", "Foto zuschneiden", "+ Projekt", "Eingang"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     await user.keyboard("{Escape}");

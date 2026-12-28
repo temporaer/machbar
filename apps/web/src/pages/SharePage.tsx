@@ -405,8 +405,16 @@ function SharePageContent({
     [allOptions],
   );
   const materialOptions = useMemo(
-    () => allOptions.filter((option) => option.kind === "project" || option.taskKind === "reference"),
-    [allOptions],
+    () =>
+      allOptions.filter((option) =>
+        !projectsState.refreshing && !projectsState.refreshError &&
+        (option.kind === "project" ||
+          (!tasksState.refreshing && !tasksState.refreshError &&
+            option.taskKind === "reference" && option.projectId !== null &&
+            projectsById.has(option.projectId))),
+      ),
+    [allOptions, projectsById, projectsState.refreshing, projectsState.refreshError,
+      tasksState.refreshing, tasksState.refreshError],
   );
   const materialOptionByKey = useMemo(
     () => new Map(materialOptions.map((option) => [option.key, option])),
@@ -518,8 +526,8 @@ function SharePageContent({
   const creationIntent = useRef<CreationIntent>({});
   const saveAsMaterial = async () => {
     if (busyKey || intakePending) return;
-    if (selectedMaterialKey !== null && !selectedMaterialTarget) {
-      setError(strings.shareDestinationUnavailable);
+    if (!selectedMaterialTarget || materialProjectId === null) {
+      setError(selectedMaterialKey === null ? strings.selectProject : strings.shareDestinationUnavailable);
       return;
     }
     setBusyKey("material");
@@ -848,7 +856,7 @@ function SharePageContent({
               <strong>
                 {materialTargetUnavailable
                   ? strings.shareDestinationUnavailable
-                  : selectedMaterialTarget?.path ?? strings.shareWithoutProject}
+                  : selectedMaterialTarget?.path ?? strings.selectProject}
               </strong>
             </p>
             {materialTargetUnavailable ? (
@@ -856,15 +864,6 @@ function SharePageContent({
                 {strings.shareDestinationUnavailable}
               </p>
             ) : null}
-            <button
-              type="button"
-              className="choice-chip"
-              aria-pressed={selectedMaterialKey === null}
-              disabled={captureControlsDisabled || editing || loading}
-              onClick={() => setSelectedMaterialKey(null)}
-            >
-              {strings.shareWithoutProject}
-            </button>
             {recentMaterialOptions.length > 0 ? (
               <section className="share-recent-section" aria-labelledby="share-recent-heading">
                 <h3 className="section-title" id="share-recent-heading">
@@ -924,6 +923,7 @@ function SharePageContent({
                 loading ||
                 editing ||
                 !titleDraft.trim() ||
+                !selectedMaterialTarget ||
                 materialTargetUnavailable
               }
               onClick={() => void saveAsMaterial()}

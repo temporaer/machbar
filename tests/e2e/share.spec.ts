@@ -6,7 +6,7 @@ test.use({ viewport: { width: 360, height: 740 } });
 async function createReference(
   page: Page,
   title: string,
-  projectId: number,
+  projectId: number | null,
   parentTaskId: number | null,
   actorHeaders: Record<string, string>,
 ) {
@@ -133,6 +133,8 @@ test("a recent nested material destination fits the phone viewport and files exa
   ).toHaveLength(2);
   const saveButton = page.getByRole("button", { name: "Als Material speichern" });
   await expect(saveButton).toBeVisible();
+  await expect(saveButton).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Ohne Projekt" })).toHaveCount(0);
   const saveBounds = await saveButton.boundingBox();
   expect(saveBounds).not.toBeNull();
   expect(saveBounds!.y + saveBounds!.height).toBeLessThanOrEqual(
@@ -151,6 +153,7 @@ test("a recent nested material destination fits the phone viewport and files exa
   await page.evaluate(() => window.scrollTo(0, 0));
 
   await page.getByRole("button", { name: /Unterkunft B/ }).click();
+  await expect(saveButton).toBeEnabled();
   await expect(page.locator(".share-current-destination")).toContainText(
     `${project.title} › Unterkunft › Unterkunft B`,
   );
@@ -175,6 +178,52 @@ test("a deleted recent target never becomes a standalone material save", async (
 }) => {
   const memberResponse = await request.post("/api/members", {
     data: { name: `Stale share ${randomUUID()}` },
+  });
+
+  test("standalone material is not a filing destination but a selected project is", async ({
+    page,
+    request,
+  }) => {
+    const memberResponse = await request.post("/api/members", {
+      data: { name: `Share project ${randomUUID()}` },
+    });
+    expect(memberResponse.status()).toBe(201);
+    const member = await memberResponse.json();
+    const actorHeaders = { "x-machbar-actor-member-id": String(member.id) };
+    const projectTitle = `Filing project ${randomUUID()}`;
+    const projectResponse = await request.post("/api/projects", {
+      headers: actorHeaders,
+      data: { title: projectTitle },
+    });
+    expect(projectResponse.status()).toBe(201);
+    const project = await projectResponse.json();
+    const standaloneTitle = `Standalone target ${randomUUID()}`;
+    const standalone = await createReference(page, standaloneTitle, null, null, actorHeaders);
+    const title = `Shared material ${randomUUID()}`;
+    await stageShare(page, member.id, {
+      title,
+      url: "https://example.test/project",
+      recentTargetIds: [standalone.id],
+    });
+
+    const saveButton = page.getByRole("button", { name: "Als Material speichern" });
+    await expect(saveButton).toBeDisabled();
+    await expect(page.getByRole("button", { name: new RegExp(standaloneTitle) })).toHaveCount(0);
+    await page.getByRole("button", { name: "Ziel suchen …" }).click();
+    const search = page.getByLabel("Aufgaben und Projekte durchsuchen");
+    await search.fill(standaloneTitle);
+    await expect(page.getByRole("button", { name: new RegExp(standaloneTitle) })).toHaveCount(0);
+    await search.fill(projectTitle);
+    await page.getByRole("button", { name: new RegExp(projectTitle) }).click();
+    await saveButton.click();
+    await page.getByRole("button", { name: "Ansehen" }).click();
+    await expect(page).toHaveURL(/#\/tasks\/\d+$/);
+    const savedId = Number(page.url().match(/#\/tasks\/(\d+)$/)?.[1]);
+    const savedResponse = await request.get(`/api/tasks/${savedId}`, { headers: actorHeaders });
+    expect(savedResponse.status()).toBe(200);
+    const saved = await savedResponse.json();
+    expect(saved.projectId).toBe(project.id);
+    expect(saved.parentTaskId).toBeNull();
   });
   expect(memberResponse.status()).toBe(201);
   const member = await memberResponse.json();
