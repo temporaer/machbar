@@ -139,7 +139,8 @@ export function CaptureForm({
   }, [saving]);
   const { currentMemberId, members } = useIdentity();
   const { data: tags } = useAsync(() => isThought ? Promise.resolve([]) : api.getTags(), [isThought]);
-  const { data: projects } = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
+  const projectsState = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
+  const projects = projectsState.data;
   const { data: homeAssistant } = useAsync(() => isThought ? Promise.resolve(null) : api.getHomeAssistantStatus(), [isThought]);
   const automaticTokens = useMemo(
     () => isThought ? [] : autoResolvedCaptureTokens(title, locale),
@@ -237,7 +238,7 @@ export function CaptureForm({
       });
       return;
     }
-    if (kind === "reference" && !effectiveProject) {
+    if (kind === "reference" && (!effectiveProject || projectsState.refreshing || projectsState.refreshError)) {
       setError({
         message: strings.captureMaterialProjectRequired,
         draftKey: thoughtDraft?.key,

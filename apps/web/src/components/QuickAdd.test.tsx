@@ -11,6 +11,7 @@ import { InteractionScopeProvider } from "../lib/interactionScope";
 import { readRecentMaterialTargets } from "../lib/recentShareTargets";
 import { useState } from "react";
 import { useLocation } from "react-router-dom";
+import { useRefresh } from "../lib/refresh";
 
 function renderQuickAddInStory(storyId: number, ui = <QuickAdd />) {
   return renderWithProviders(
@@ -279,6 +280,25 @@ describe("QuickAdd", () => {
     await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+  });
+
+  it("does not use a retained project after a failed refresh", async () => {
+    mockedApi.getProjects
+      .mockResolvedValueOnce([makeProject({ id: 7, title: "Projekt Reise" })])
+      .mockRejectedValue(new Error("Project refresh failed"));
+    function RefreshButton() {
+      const { bump } = useRefresh();
+      return <button onClick={() => void bump()}>Refresh</button>;
+    }
+    renderQuickAddInStory(7, <><QuickAdd /><RefreshButton /></>);
+    await openCapture();
+    expect(await screen.findByText("Ziel: Projekt Reise")).toBeInTheDocument();
+    await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Material");
+    fireEvent.click(screen.getByText("Refresh"));
+    await waitFor(() => expect(mockedApi.getProjects).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
     expect(mockedApi.createTask).not.toHaveBeenCalled();
   });
 
@@ -856,6 +876,30 @@ describe("QuickAdd", () => {
     expect(screen.getByText("draft.jpg")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Verarbeiten" })).toBeEnabled();
     expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce();
+  });
+
+  it("does not open a previous capture while the next capture is pending", async () => {
+    let rejectCreate!: (error: Error) => void;
+    mockedApi.createTask
+      .mockResolvedValueOnce(makeTask({ id: 76, title: "First" }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectCreate = reject; }));
+    const user = userEvent.setup();
+    renderWithProviders(<><QuickAdd /><OpenTaskProbe /></>);
+    await openCapture();
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "First{enter}");
+    const previous = await screen.findByRole("button", { name: "Öffnen" });
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Second{enter}");
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
+    expect(previous).toBeDisabled();
+    await user.click(previous);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("open-task-id")).toHaveTextContent("none");
+    await act(async () => rejectCreate(new Error("Retry")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Retry");
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Second");
+    expect(previous).toBeEnabled();
+    await user.click(previous);
+    expect(screen.getByTestId("open-task-id")).toHaveTextContent("76");
   });
 
   it("locks the active intake draft until a failed launch can be retried", async () => {

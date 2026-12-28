@@ -176,7 +176,9 @@ export function QuickAdd({
               <button
                 type="button"
                 className="btn btn-sm"
+                disabled={pending}
                 onClick={() => {
+                  if (pendingRef.current) return;
                   const taskId = latestCapture.id;
                   close(true);
                   dispatch({ type: "task.open", taskId });
