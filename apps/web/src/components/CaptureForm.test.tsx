@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureForm } from "./CaptureForm";
@@ -120,6 +120,89 @@ describe("CaptureForm", () => {
     await user.type(date, "15.09.2027");
     await user.tab();
     expect(inbox).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("clears a selected execution date and removes its readiness signal", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.click(screen.getByRole("button", { name: "+ Planen" }));
+    await user.click(screen.getByRole("button", { name: "Heute" }));
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "+ Planen" }));
+    const date = container.querySelector<HTMLInputElement>("#capture-scheduled-date")!;
+    await user.clear(date);
+    await user.tab();
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "captured", scheduledDate: null }), expect.any(Object),
+    ));
+  });
+
+  it("counts effort only after an explicit size choice and recalculates when it is removed", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf :M" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.click(screen.getByRole("button", { name: "1 – höchste" }));
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    const sizeGroup = screen.getByRole("group", { name: "Aufwand" });
+    await user.click(within(sizeGroup).getByRole("button", { name: "XL" }));
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(sizeGroup).getByRole("button", { name: "Aufwand entfernen" }));
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(sizeGroup).getByRole("button", { name: "XL" }));
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "actionable", priority: 1, size: "XL" }), expect.any(Object),
+    ));
+  });
+
+  it("does not restore parsed effort after explicitly clearing size", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf :M" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.click(screen.getByRole("button", { name: "1 – höchste" }));
+    const sizeGroup = screen.getByRole("group", { name: "Aufwand" });
+    await user.click(within(sizeGroup).getByRole("button", { name: "XL" }));
+    await user.click(within(sizeGroup).getByRole("button", { name: "Aufwand entfernen" }));
+    expect(screen.getByRole("button", { name: "Inbox" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => {
+      const input = mockedApi.createTask.mock.calls.at(-1)?.[0];
+      expect(input).toMatchObject({ status: "captured", priority: 1 });
+      expect(input).not.toHaveProperty("size");
+    });
+  });
+
+  it("preserves confirmed project and owner syntax after clearing the preceding schedule", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<CaptureForm initialTitle="Entwurf ~morgen >Testprojekt" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const title = screen.getByLabelText("Nur Titel reicht");
+    await user.click(screen.getByRole("button", { name: /^Testprojekt/ }));
+    await user.type(title, " @Sarah");
+    await user.click(screen.getByRole("button", { name: /^Sarah$/ }));
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.click(screen.getByRole("button", { name: "+ Planen" }));
+    const scheduledDate = container.querySelector<HTMLInputElement>("#capture-scheduled-date")!;
+    await user.clear(scheduledDate);
+    await user.tab();
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Entwurf",
+        projectId: 42,
+        ownerMemberId: 2,
+        status: "actionable",
+        scheduledDate: null,
+      }),
+      expect.any(Object),
+    ));
   });
 
   it("uses explicit owner and schedule controls but not automatically parsed title metadata", async () => {

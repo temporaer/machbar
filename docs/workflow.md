@@ -106,7 +106,7 @@ Record an idea, request, link, or commitment without completing a form first.
 The `+` button opens **Direkt** with the title field and **Erstellen** in the
 sheet header. **Text / KI** opens assisted intake; **Foto / Datei** offers
 attachment capture and a choice between manual filing and **Verarbeiten**.
-**Zusätzliche Angaben** reveals person, context, planning, priority and
+**Zusätzliche Angaben** reveals person, context, planning, effort, priority and
 deadline. Priority stays unset unless chosen. Switching modes retains drafts
 and selected files. Remove a staged attachment to exclude it from submission.
 **Zurück zur Quelle** returns from review to the live draft without creating
@@ -114,8 +114,9 @@ suggested tasks. An unsaved draft can be kept open or explicitly discarded;
 this does not store a draft across app restarts. Every task capture uses the existing
 canonical task-creation operation. Standalone manual captures offer **Inbox**
 or **Aktiv**. Inbox starts selected; a deliberately set deadline, execution
-date or responsible person, or at least two distinct planning properties,
-suggests Aktiv until the person explicitly chooses either option. Source text,
+date or responsible person, or at least two distinct planning properties
+(context, effort or priority), suggests Aktiv until the person explicitly
+chooses either option. Source text,
 attachments, prefilled values and organizational tags alone do not change the
 suggestion. An explicit choice stays with the draft. Inbox creates an
 unclassified item; Aktiv creates an actionable task without requesting

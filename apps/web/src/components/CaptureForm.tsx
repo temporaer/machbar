@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { taskSizes } from "@machbar/shared";
 import { api, type CreationIntent } from "../lib/api";
 import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
@@ -172,6 +173,7 @@ export function CaptureForm({
   const syntaxMetadata = {
     ...resolvedCaptureMetadata(resolvedTokens),
     ...(deliberateMetadata.scheduledDate != null ? { scheduledDate: deliberateMetadata.scheduledDate } : {}),
+    ...(deliberateMetadata.size != null ? { size: deliberateMetadata.size } : {}),
     ...(deliberateDueDate ? { dueDate } : {}),
   };
   const readiness = readinessOverride ?? suggestedCaptureReadiness({
@@ -268,6 +270,55 @@ export function CaptureForm({
     );
     setOpenModifier(null);
     focusTitle();
+  };
+
+  const clearModifier = (kind: "scheduledDate" | "size") => {
+    const textTokens = resolvedTokens
+      .filter((token) => token.kind === kind && token.raw && title.slice(token.start, token.end) === token.raw)
+      .sort((a, b) => a.start - b.start);
+    const whitespace = new Set<number>();
+    for (const token of textTokens) {
+      if (/\s/.test(title[token.end] ?? "") && !whitespace.has(token.end)) {
+        whitespace.add(token.end);
+      } else if (/\s/.test(title[token.start - 1] ?? "") && !whitespace.has(token.start - 1)) {
+        whitespace.add(token.start - 1);
+      }
+    }
+    const ranges = textTokens
+      .map((token) => ({ start: token.start, end: token.end }))
+      .concat([...whitespace].map((position) => ({ start: position, end: position + 1 })))
+      .sort((a, b) => a.start - b.start)
+      .reduce<Array<{ start: number; end: number }>>((merged, range) => {
+        const previous = merged.at(-1);
+        if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+        else merged.push({ ...range });
+        return merged;
+      }, []);
+    let nextTitle = title;
+    for (const range of [...ranges].reverse()) {
+      nextTitle = `${nextTitle.slice(0, range.start)}${nextTitle.slice(range.end)}`;
+    }
+    const adjustPosition = (position: number) => {
+      let removed = 0;
+      for (const range of ranges) {
+        if (position >= range.end) removed += range.end - range.start;
+        else if (position > range.start) return range.start - removed;
+      }
+      return position - removed;
+    };
+    setTitle(nextTitle);
+    setTitleCursor(adjustPosition(titleCursor));
+    setSelectedTokens((current) =>
+      current.flatMap((token) => {
+        if (token.kind === kind) return [];
+        if (!token.raw) return [token];
+        const shift = ranges.reduce(
+          (total, range) => total + (range.end <= token.start ? range.end - range.start : 0),
+          0,
+        );
+        return [{ ...token, start: token.start - shift, end: token.end - shift }];
+      }),
+    );
   };
 
   const toggleContextModifier = (contextId: number) => {
@@ -542,6 +593,7 @@ export function CaptureForm({
               disabled={saving}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
+                else clearModifier("scheduledDate");
               }}
             />
             <HumanDateInput
@@ -550,6 +602,7 @@ export function CaptureForm({
               value={syntaxMetadata.scheduledDate ?? null}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
+                else clearModifier("scheduledDate");
               }}
             />
           </div>
@@ -595,6 +648,35 @@ export function CaptureForm({
         <div className="field">
           <span>{strings.priority}</span>
           <PriorityChoiceGroup value={priority} disabled={saving} onChange={setPriority} />
+        </div>
+      ) : null}
+      {expanded ? (
+        <div className="field">
+          <span>{strings.currentSize}</span>
+          <div className="choice-group" role="group" aria-label={strings.currentSize}>
+            {taskSizes.map((size) => (
+              <button
+                key={size}
+                type="button"
+                className="choice-chip"
+                aria-pressed={deliberateMetadata.size === size}
+                disabled={saving}
+                onClick={() => selectModifier(modifierCaptureToken({ kind: "size", size }))}
+              >
+                {strings.taskSizeLabels[size]}
+              </button>
+            ))}
+            {deliberateMetadata.size != null ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={saving}
+                onClick={() => clearModifier("size")}
+              >
+                {strings.clearSize}
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
       {showDueDate || expanded ? (
