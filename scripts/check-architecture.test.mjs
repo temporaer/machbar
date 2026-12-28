@@ -143,7 +143,7 @@ test("allows canonical action and pure mutation modules", () => {
   );
 });
 
-test("allows reads, unique operations, and explicit exceptions", () => {
+test("allows reads and unique operations but not raw Share page mutations", () => {
   assert.deepEqual(
     rules(
       "apps/web/src/pages/TodayPage.tsx",
@@ -160,7 +160,7 @@ test("allows reads, unique operations, and explicit exceptions", () => {
       "apps/web/src/pages/SharePage.tsx",
       "api.updateTask(1, {}); api.updateProject(2, {});",
     ),
-    [],
+    ["canonical-task-mutations", "canonical-project-mutations"],
   );
   for (const filePath of [
     "apps/web/src/lib/useOutlineOrganize.tsx",

@@ -47,6 +47,7 @@ export function TaskSplitSheet({
   const [draftSteps, setDraftSteps] = useState<StepDraft[]>([]);
   const [convertParent, setConvertParent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [header, setHeader] = useState<HTMLElement | null>(null);
   const [currentParentRevision, setCurrentParentRevision] = useState(parentRevision);
   const [currentParentStatus, setCurrentParentStatus] = useState(parentStatus);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
@@ -96,7 +97,7 @@ export function TaskSplitSheet({
 
 
   return (
-    <BottomSheet title={strings.splitTask} onClose={() => !busy && onClose()}>
+    <BottomSheet title={strings.splitTask} onClose={() => !busy && onClose()} headerActions={<span ref={setHeader} />}>
       <div className="stack task-split-outliner">
         {parentTitle ? <p className="text-muted">{parentTitle}</p> : null}
         {existingChildren.length > 0 ? (
@@ -116,6 +117,7 @@ export function TaskSplitSheet({
           </label>
         ) : null}
         <StepComposer
+          primaryActionContainer={header}
           key={`task-${parentId}-member-${currentMemberId ?? "shared"}`}
           inputIdPrefix={`task-step-${parentId}`}
           draftKey={`task-${parentId}-member-${currentMemberId ?? "shared"}`}

@@ -41,7 +41,15 @@ export function WorkClarificationSheet({
     } finally { setPending(false); }
   };
   const canSuggestSteps = task !== undefined && canBreakDownTask(task);
-  return <BottomSheet title={`${strings.workRefinement}: ${title}`} onClose={onClose}>
+  return <BottomSheet
+    title={`${strings.workRefinement}: ${title}`}
+    onClose={onClose}
+    headerActions={
+      <button type="button" className="btn btn-primary" disabled={pending} onClick={() => void generate()}>
+        {pending ? strings.loading : strings.workRefinementGenerate}
+      </button>
+    }
+  >
     <div className="stack">
       <p className="muted">{strings.workRefinementHelp}</p>
       <label className="stack">
@@ -59,9 +67,6 @@ export function WorkClarificationSheet({
       </label>
       {error ? <p role="alert" className="error-text">{error}</p> : null}
       <div className="actions">
-        <button type="button" className="btn btn-primary" disabled={pending} onClick={() => void generate()}>
-          {pending ? strings.loading : strings.workRefinementGenerate}
-        </button>
         <button type="button" className="btn btn-ghost" onClick={onClose}>{strings.cancel}</button>
       </div>
     </div>

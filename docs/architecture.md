@@ -229,11 +229,12 @@ system, or AI assistant. A person starts **Verarbeiten** from Quick Add or the
 share target. Machbar stores a short-lived intake job and asks the paired Home
 Assistant integration to run the configured AI Task entity:
 
-Quick Add opens the title composer immediately. Photo, file, and **Verarbeiten**
-remain secondary actions from that composer. Switching to AI intake keeps the
-task draft mounted; cancelling intake returns to the same draft. Successful
-task capture resets the composer and shows the created item with an **Öffnen**
-command routed through `useWorkItemCommands()`.
+Quick Add opens the title composer immediately. Its photo/file mode stages a
+source before the user chooses manual task capture or AI processing. The
+staged file and separate manual and assisted drafts survive mode switches;
+neither path submits automatically. Text intake retains its own draft.
+Successful task capture resets the composer and shows the created item with an
+**Öffnen** command routed through `useWorkItemCommands()`.
 
 ```text
 Quick Add / SharePage
@@ -1524,9 +1525,9 @@ consumer sheet closes. Provider retirement isolates that owner from a new
 identity; local callbacks and state still require their own lifetime guards.
 
 Presentation components call those paths instead of rebuilding revision,
-refresh, and error handling. Unique workflows such as SharePage's append/date
-conflict behavior stay local because they do not duplicate an established
-action contract.
+refresh, and error handling. SharePage presents the append/date conflict;
+`shareNoteAction` decides whether confirmation is needed and `appendSharedNotes`
+uses the existing revision-aware task mutation or append endpoint.
 
 ### Server-confirmed interactions
 
@@ -1842,10 +1843,16 @@ keeps those Machbar routes as the primary action and adds a secondary direct
 Paperless-ngx document-detail link for metadata/archive editing.
 
 Global material capture starts in `QuickAdd` but keeps the selected browser
-`File` local. `CaptureForm.prepareNotes` uploads immediately before its task
-create call, so abandoning capture before commit creates no Paperless document.
-Successful uploads are retained across create retries. Capture always creates
-a task; project promotion remains the separate `task.convertToProject`
+`File` local. The task and Material forms keep independent drafts and share
+Quick Add's deferred upload, so abandoning capture before commit creates no
+Paperless document. Successful uploads are retained across create retries.
+The Direct editor exposes project selection immediately. Its additional
+details disclosure retains owner, context, scheduling, deadline and optional
+priority while collapsed. `PriorityChoiceGroup` is shared with the task
+priority editor; no selection means no priority, not a default ranking.
+`MaterialCapture` takes literal title and notes and preselects the launching
+project only once, after a successful read. It never parses task modifiers or
+falls back to standalone material. Project promotion remains the separate `task.convertToProject`
 workflow. `CaptureForm` is also the sole frontend application point for Machbar short
 syntax and its compact metadata modifiers. `apps/web/src/lib/captureSyntax.ts`
 owns React-free lexical detection,
@@ -1875,6 +1882,45 @@ opens the existing `SharePage` with an opaque pending ID. The ID remains in the
 OIDC `returnTo` URL, and `pendingShareTarget.ts` removes the staged payload only
 after SharePage has created or updated its selected destination. The service
 worker never forwards the operating-system POST or bypasses API authentication.
+SharePage presents material filing, task capture, note append, and AI intake as
+separate intents. Its persistent action header and independently scrolling body
+follow visual viewport resize and pan, so keyboard-reduced space does not hide
+the current confirmation. Switching intents retains the shared and capture drafts.
+`useMaterialDestination` derives material targets, recents and search from the
+caller's project/task projections. It retains the chosen project identity during
+refresh, suspends unavailable reads, and requires reselection after a confirmed
+move or removal. `MaterialDestination` shares search, recents and breadcrumbs
+between Share and Quick Add. `useMaterialFiling` owns the reads, pending guard,
+retry identity and invalidation for both. Quick Add rechecks the live selection
+after upload; Share submits its original selection for the server to verify,
+never a replacement derived from a newer read. `fileMaterial` supplies the selected parent's expected project
+to the existing task-create command. Its transaction rejects a parent that is no
+longer reference material in that project, before any write or notification;
+the user must choose a destination again after a conflict. Ordinary child
+creation remains unchanged.
+
+`useCaptureNotes` prepares notes only at manual submission. It retains successful
+uploads while the same files are staged across task, material and append retries.
+Removing or cropping a file retires its upload. `useStartIntake` instead sends
+the source files to the existing intake endpoint without a Paperless upload.
+The task editor passes resolved fields to `createCapturedTask`; ownership,
+context inheritance and Inbox classification are independent of form layout.
+
+`IntakeRoutes` retains the initiating route in memory only while its own
+intake is being reviewed. The identity gate owns this lifetime. The original
+forms stay mounted, including local files, crop results, modifiers and creation
+intents. Suspended sheets leave the modal stack, focus trap and viewport
+listeners but retain the resolved external opener. The source also releases
+its work-item keyboard shortcuts. While suspended, the source keeps unload
+protection and reports dirty state to the review's single navigation blocker.
+Only returning to the original history entry restores the live source without
+applying the proposal; unrelated navigation warns before dropping edits.
+Leaving the flow or consuming the result releases the source; drafts are not
+copied into URLs, browser history or storage and cannot survive a reload.
+`CaptureExitGuard` protects edited drafts from accidental close, navigation
+and unload. Discard explicitly closes Quick Add before navigation, even if
+the next project reuses the same component. It never creates a task, uploads
+a file or starts processing.
 
 ---
 
@@ -2411,10 +2457,38 @@ handoff, preview and privacy-consent semantics are unchanged.
 
 ### Keyboard-visible bottom sheets (#244)
 
-`BottomSheet` constrains its fixed backdrop to `visualViewport` height/width
-and offsets, updating on resize and scroll while registered or resumed. Its
-border-box sheet is capped at 92% of that visible area, retains safe-area
-padding and scrolls internally. Unsupported browsers keep the fixed full-viewport
+`useVisualViewport` publishes height, width and offsets on resize and scroll
+for the Share page and the `BottomSheet` backdrop, removing listeners while
+suspended. Each surface owns its own CSS layout. The sheet's
+border-box sheet is capped at 92% of that visible area. Its header stays visible
+while the content scrolls independently and retains safe-area padding. Long
+headings are visually limited to two lines without shortening the accessible
+dialog name, leaving space for header controls and content.
+Quick Add places its active Create, Process or Material action and mode
+selector in that header. The form retains submission and pending-state
+ownership. A submit button outside its form uses the HTML `form` attribute;
+shared editors can portal the active command into the header instead.
+
+Dialog inventory by action placement:
+
+- **Persistent primary action:** Quick Add, new project, task planning and
+  clarification, task detail title/notes/append, tag editing, attachment
+  search, crop, project task entry, task split, moves and conversions,
+  project activation and custom deferral, project AI prompt, work clarification,
+  cleanup, goal and intervention inputs, completion with criteria/open tasks,
+  intake work-item and calendar content, and intake change requests. Share
+  uses its own page header; intake review keeps approval above the proposals.
+- **Immediate choices:** owner, member, contexts, tags, priority, deadline,
+  structure and intake property editors commit or navigate on selection.
+  Search results and inline criterion rows keep their own contextual actions;
+  there is no additional sheet-wide Save.
+- **Context and safeguards:** menus, keyboard help, workflow errors, camera
+  shutter, child policy, project deletion choices, goal conclusion and compact
+  delete/discard confirmations keep actions beside the relevant information.
+  They do not require text entry. Planning's Save/Discard/Stay decision stays
+  in its own stacked sheet. Close does not stand in for destructive consent.
+
+Unsupported browsers keep the fixed full-viewport
 CSS fallback. Each stacked sheet owns and cleans up its listener pair; focus
 and modal isolation keep their existing shared stack behavior.
 
@@ -2428,7 +2502,8 @@ https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport.
 Manual mobile release checks (real keyboard required; DOM mocks cannot verify
 keyboard geometry):
 - Android Chrome and installed PWA: open Inbox Quick Add, focus title, type,
-  scroll to Erstellen and submit without dismissing the keyboard.
+  scroll the body and submit from the header without dismissing the keyboard.
+  See the [device checklist](loop-engineering.md#android-capture-and-share-device-checklist).
 - Expand modifiers/suggestions and use long notes; verify all controls remain
   reachable by scrolling and safe-area padding remains visible.
 - Dismiss/reopen the keyboard, rotate with it open, close/reopen Quick Add;
@@ -2475,8 +2550,8 @@ remain independent.
 The project Add tasks launcher lives beside the summary/task count, rather than
 being duplicated beneath Notes and Outcome. It still dispatches `story.planWork`
 and returns focus to its opener. The section order remains Notes, Outcome, Tasks.
-Quick Add similarly puts its existing full-width Create before secondary
-processing/media actions, without changing shared thought/Share capture layouts.
+Quick Add keeps the active action above the mode selector without changing
+guided thought capture.
 The waiting planner places its existing revisit summary/Edit before follow-up
 Save; the shared date editor and separate general-planning commit remain intact.
 Review suppresses a duplicate suggested inspection only for self-target
@@ -2541,7 +2616,7 @@ supplying the provider. The page now owns the same scope as other list pages.
 The browser suite tests the real mount tree, not the convenient test wrapper.
 
 Review hardening for creation/activation boundaries: CaptureForm, ProjectsPage
-and SharePage own an explicit CreationIntent passed to the API transport. The
+and each `useMaterialFiling` instance own an explicit CreationIntent passed to the API transport. The
 transport holds only that caller's key/fingerprint, rotates it when the draft
 or actor changes, and clears it after success or a definitive client error.
 Independent forms with identical payloads can fail together and retry in any

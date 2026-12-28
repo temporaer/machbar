@@ -1,4 +1,4 @@
-import { setMarkdownValue } from "../test/markdownEditor";
+import { markdownValue, setMarkdownValue } from "../test/markdownEditor";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,11 @@ import { useEffect } from "react";
 import type { IntakeDraft } from "@machbar/shared";
 import { renderWithProviders } from "../test/testUtils";
 import { IntakeReviewPage } from "./IntakeReviewPage";
+import { IntakeRoutes } from "../components/IntakeRoutes";
+import { QuickAdd } from "../components/QuickAdd";
+import { SharePage } from "./SharePage";
+import { InteractionScopeProvider } from "../lib/interactionScope";
+import { makeProject } from "../test/fixtures";
 import { api } from "../lib/api";
 import { useTaskDetail } from "../lib/taskDetailContext";
 import { useNavigate } from "react-router-dom";
@@ -17,6 +22,12 @@ vi.mock("../lib/api", async (importOriginal) => ({
   ApiError: (await importOriginal<typeof import("../lib/api")>()).ApiError,
   apiUrl: (path: string) => `/api${path}`,
   api: {
+    createIntake: vi.fn(),
+    createTask: vi.fn(),
+    getTags: vi.fn().mockResolvedValue([]),
+    getProjects: vi.fn(),
+    getHomeAssistantStatus: vi.fn().mockResolvedValue({ contexts: [] }),
+    searchTasks: vi.fn().mockResolvedValue([]),
     getIntake: vi.fn(),
     updateIntakeDraft: vi.fn(),
     applyIntake: vi.fn(),
@@ -181,8 +192,9 @@ async function changeTitle(editor: ReturnType<typeof within>, title: string) {
   fireEvent.change(editor.getByRole("textbox", { name: "Titel" }), {
     target: { value: title },
   });
-  const titleSection = authoredSection(editor, "Titel");
-  fireEvent.click(within(titleSection).getByRole("button", { name: "Speichern" }));
+  const save = editor.getByRole("button", { name: "Speichern" });
+  expect(save.closest(".sheet-header")).not.toBeNull();
+  fireEvent.click(save);
 }
 
 function closeEditor(editor: ReturnType<typeof within>) {
@@ -393,6 +405,8 @@ describe("IntakeReviewPage", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Reise" })]);
+    mockedApi.createIntake.mockResolvedValue({ id: "i1" });
     mockedApi.getIntake.mockReset();
     mockedApi.updateIntakeDraft.mockReset();
     mockedApi.applyIntake.mockReset();
@@ -401,6 +415,114 @@ describe("IntakeReviewPage", () => {
     mockedApi.updateIntakeDraft.mockImplementation(async (_id, body) => ({ ...record(), revision: 3, draft: body.draft } as never));
     mockedApi.applyIntake.mockResolvedValue({ ...record("applied"), draft: null } as never);
     mockedApi.retryIntake.mockResolvedValue(record() as never);
+  });
+
+  it("returns to the exact project capture and file without applying, deleting or creating tasks", async () => {
+    const user = userEvent.setup();
+    const file = new File(["source"], "booking.pdf", { type: "application/pdf" });
+    renderWithProviders(
+      <IntakeRoutes>
+        <Route path="/projects/:id" element={
+          <InteractionScopeProvider captureTarget={{ kind: "story", storyId: 7 }}>
+            <QuickAdd />
+          </InteractionScopeProvider>
+        } />
+      </IntakeRoutes>,
+      { initialEntries: ["/projects/7"] },
+    );
+    await user.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Manual draft");
+    setMarkdownValue(screen.getByLabelText("Notizen"), "Manual notes");
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.click(screen.getByRole("button", { name: "3" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
+    await user.type(screen.getByLabelText("Text"), "  Exact source  ");
+    await user.upload(screen.getByLabelText("Datei auswählen", { selector: 'input:not(.visually-hidden)' }), file);
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await screen.findByRole("heading", { name: "Kalender" });
+    const back = screen.getByRole("button", { name: "Zurück zur Quelle" });
+    expect(back).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.body.style.overflow).not.toBe("hidden");
+    await user.keyboard("{Escape}");
+    await user.click(back);
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    expect(screen.getByLabelText("Text")).toHaveValue("  Exact source  ");
+    expect(screen.getByText("booking.pdf")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Direkt" }));
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Manual draft");
+    expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Manual notes");
+    expect(screen.getByText("Ziel: Reise · Priorität: 3")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await screen.findByRole("heading", { name: "Kalender" });
+    expect(mockedApi.createIntake.mock.calls[1]?.[0].files?.[0]).toBe(file);
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.deleteIntake).not.toHaveBeenCalled();
+    expect(mockedApi.applyIntake).not.toHaveBeenCalled();
+    await user.click(applyButton());
+    await screen.findByRole("heading", { name: "Verarbeitung übernommen" });
+    expect(mockedApi.applyIntake).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Zurück zur Quelle" })).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Manual draft")).not.toBeInTheDocument();
+  });
+
+  it("restores an edited Share after failed analysis despite the scrubbed URL", async () => {
+    window.history.replaceState(null, "", "/?title=Original&text=Source#/share");
+    mockedApi.getIntake.mockResolvedValue(record("analysis_failed") as never);
+    const user = userEvent.setup();
+    renderWithProviders(
+      <IntakeRoutes><Route path="/share" element={<SharePage />} /></IntakeRoutes>,
+      { initialEntries: ["/share"] },
+    );
+    await user.click(await screen.findByRole("button", { name: "Inhalt bearbeiten" }));
+    await user.type(screen.getByLabelText("Titel"), " edited");
+    await user.click(screen.getByRole("button", { name: "Speichern" }));
+    await user.click(screen.getByRole("button", { name: "Anmerkung hinzufügen" }));
+    await user.type(screen.getByLabelText("Notiz"), "Keep annotation");
+    await user.click(screen.getByRole("button", { name: "Speichern" }));
+    await user.click(screen.getByRole("button", { name: "Mit KI verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await screen.findByRole("heading", { name: /Die Analyse ist fehlgeschlagen/ });
+    expect(window.location.search).toBe("");
+    await user.type(screen.getByRole("textbox"), "New hint");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await user.click(screen.getByRole("button", { name: "Zurück zur Quelle" }));
+      expect(screen.getByRole("textbox")).toHaveValue("New hint");
+      await user.click(screen.getByRole("button", { name: "Zurück zur Quelle" }));
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      confirm.mockRestore();
+    }
+    expect(await screen.findByRole("heading", { name: "Original edited" })).toBeVisible();
+    expect(screen.getByText("Keep annotation")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Verarbeiten" })).toHaveFocus();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.applyIntake).not.toHaveBeenCalled();
+  });
+
+  it("retains the source after discard fails and retires it after explicit discard succeeds", async () => {
+    const user = userEvent.setup();
+    mockedApi.deleteIntake.mockRejectedValueOnce(new Error("Delete failed"));
+    renderWithProviders(
+      <IntakeRoutes>
+        <Route path="/today" element={<QuickAdd />} />
+      </IntakeRoutes>,
+      { initialEntries: ["/today"] },
+    );
+    await user.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
+    await user.type(screen.getByLabelText("Text"), "Private source");
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(await screen.findByRole("button", { name: "Verwerfen" }));
+    expect(await screen.findByText("Delete failed")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Zurück zur Quelle" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Verwerfen" }));
+    await screen.findByRole("button", { name: "Schnell hinzufügen" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Private source")).not.toBeInTheDocument();
+    expect(mockedApi.applyIntake).not.toHaveBeenCalled();
   });
 
   it("focuses ordinary Apply failures, preserves edits and selection, and retries the recovered revision", async () => {
@@ -453,8 +575,9 @@ describe("IntakeReviewPage", () => {
     expect(screen.getAllByRole("button", { name: "3 Elemente übernehmen" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Verwerfen" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Unvollständig übernehmen" })).not.toBeInTheDocument();
-    expect(document.querySelector(".intake-approval-actions")?.children).toHaveLength(3);
-    expect(document.querySelector(".intake-approval-bar")?.children).toHaveLength(1);
+    expect(applyButton().closest(".intake-approval-bar")).toBe(document.querySelector(".intake-review")?.firstElementChild);
+    expect(screen.getByRole("button", { name: "Verwerfen" }).closest(".intake-approval-bar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Zurück zur Quelle" })).not.toBeInTheDocument();
   });
 
   it("accepts inferred local timestamps through the explicit incomplete flow", async () => {
@@ -475,9 +598,8 @@ describe("IntakeReviewPage", () => {
     expect(screen.getAllByRole("button", { name: "Unvollständig übernehmen" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Verwerfen" })).toHaveLength(1);
     expect(screen.getByText(/Zeitzone .* ergänzt\./).closest(".intake-approval-summary")).not.toBeNull();
-    expect(screen.getByText(/Zeitzone .* ergänzt\./).closest(".intake-approval-summary")?.nextElementSibling)
-      .toHaveClass("intake-approval-bar");
-    expect(document.querySelector(".intake-approval-actions")?.children).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Unvollständig übernehmen" }).closest(".intake-approval-bar"))
+      .toBe(document.querySelector(".intake-review")?.firstElementChild);
     expect(document.querySelector(".intake-approval-bar")?.contains(
       screen.getByText(/Zeitzone .* ergänzt\./).closest(".intake-approval-summary"),
     )).toBe(false);
@@ -781,10 +903,10 @@ describe("IntakeReviewPage", () => {
     fireEvent.change(editor.getByRole("textbox", { name: "Titel" }), {
       target: { value: "Uncommitted title" },
     });
-    fireEvent.click(authoredField(editor, "Titel").getByRole("button", { name: "Abbrechen" }));
+    fireEvent.click(editor.getByRole("button", { name: "Abbrechen" }));
     fireEvent.click(authoredField(editor, "Notizen").getByRole("button", { name: "Bearbeiten" }));
     setMarkdownValue(editor.getByRole("textbox", { name: "Notizen" }), "Uncommitted note");
-    fireEvent.click(authoredField(editor, "Notizen").getByRole("button", { name: "Abbrechen" }));
+    fireEvent.click(editor.getByRole("button", { name: "Abbrechen" }));
     closeEditor(editor);
 
     expect(screen.getByRole("heading", { name: "Rückmeldezettel abgeben" })).toBeInTheDocument();
@@ -799,7 +921,7 @@ describe("IntakeReviewPage", () => {
     const editor = await openEditor("Elternabend");
     const title = editor.getByRole("textbox", { name: "Titel" });
     fireEvent.change(title, { target: { value: "Uncommitted event title" } });
-    fireEvent.click(authoredField(editor, "Titel").getByRole("button", { name: "Abbrechen" }));
+    fireEvent.click(editor.getByRole("button", { name: "Abbrechen" }));
     expect(title).toHaveValue("Elternabend");
     closeEditor(editor);
     expect(screen.getByRole("heading", { name: "Elternabend" })).toBeInTheDocument();
@@ -1542,7 +1664,9 @@ describe("IntakeReviewPage", () => {
     fireEvent.change(dialog.getByRole("textbox", { name: "Was soll geändert werden?" }), {
       target: { value: "Combine the first two tasks." },
     });
-    fireEvent.click(dialog.getByRole("button", { name: "Erneut verarbeiten" }));
+    const reprocess = dialog.getByRole("button", { name: "Erneut verarbeiten" });
+    expect(reprocess.closest(".sheet-header")).not.toBeNull();
+    fireEvent.click(reprocess);
 
     await waitFor(() => expect(mockedApi.retryIntake)
       .toHaveBeenCalledWith("i1", "Combine the first two tasks."));

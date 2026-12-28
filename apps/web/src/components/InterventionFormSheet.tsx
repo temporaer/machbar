@@ -91,6 +91,16 @@ export function InterventionFormSheet({
   return (
     <BottomSheet
       title={editing ? strings.editIntervention : strings.startIntervention}
+      headerActions={
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={saving || !loaded || !startValid || !revisitValid}
+          onClick={() => void submit()}
+        >
+          {strings.saveIntervention}
+        </button>
+      }
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -160,14 +170,6 @@ export function InterventionFormSheet({
           </div>
         ) : null}
         <div className="row">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={saving || !loaded || !startValid || !revisitValid}
-            onClick={() => void submit()}
-          >
-            {strings.saveIntervention}
-          </button>
           <button type="button" className="btn" disabled={saving} onClick={onClose}>
             {strings.cancel}
           </button>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
@@ -8,9 +9,11 @@ import { isReadAccessError, localizedErrorMessage } from "../lib/errorMessage";
 /** A draft-only composer; task/project actions own persistence and invalidation. */
 export function NotesAppend({
   onAppend,
+  primaryActionContainer,
   disabled = false,
 }: {
   onAppend: (content: string) => Promise<unknown>;
+  primaryActionContainer?: HTMLElement | null;
   disabled?: boolean;
 }) {
   const strings = useStrings();
@@ -48,6 +51,16 @@ export function NotesAppend({
       if (mounted.current) setPending(false);
     }
   };
+  const action = (
+    <button
+      type="button"
+      className="btn btn-sm btn-primary"
+      disabled={disabled || pending || !draft.trim()}
+      onClick={() => void submit()}
+    >
+      {strings.appendNote}
+    </button>
+  );
   return (
     <div className="notes-append">
       {!open ? (
@@ -80,14 +93,7 @@ export function NotesAppend({
             >
               {strings.cancel}
             </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={disabled || pending || !draft.trim()}
-              onClick={() => void submit()}
-            >
-              {strings.appendNote}
-            </button>
+            {primaryActionContainer ? createPortal(action, primaryActionContainer) : action}
           </div>
         </>
       )}

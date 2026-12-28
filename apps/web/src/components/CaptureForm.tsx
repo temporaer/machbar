@@ -1,16 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { TaskKind } from "@machbar/shared";
-import type { CreateTaskInput, CreationIntent } from "../lib/api";
-import { api } from "../lib/api";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { api, type CreationIntent } from "../lib/api";
 import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
 import { localizedErrorMessage } from "../lib/errorMessage";
-import { ownerAssignmentPatch } from "../lib/taskMutations";
+import { createCapturedTask } from "../lib/taskCapture";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { HumanDateInput } from "./HumanDateInput";
 import { PendingMaterialPreview } from "./PendingMaterialPreview";
 import { useLocale } from "../lib/locale";
+import { formatExactLocalDate } from "../lib/relativeDate";
 import { useAsync } from "../lib/useAsync";
+import { useRefresh } from "../lib/refresh";
 import {
   autoResolvedCaptureTokens,
   captureSyntaxSuggestions,
@@ -21,17 +22,16 @@ import {
   type ResolvedCaptureToken,
 } from "../lib/captureSyntax";
 import { MemberChoiceGroup } from "./MemberChoiceGroup";
+import { PriorityChoiceGroup } from "./PriorityChoiceGroup";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
+import { DestinationPicker } from "./DestinationPicker";
+import { rememberDestination } from "../lib/recentDestinations";
 
-export type CaptureResult =
-  | {
-      kind: "task";
-      task: Awaited<ReturnType<typeof api.createTask>>;
-      needsClarification: boolean;
-    };
+export type CaptureResult = Awaited<ReturnType<typeof createCapturedTask>>;
 
 export type CaptureFormProps = {
   onSavingChange?: (saving: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   initialTitle?: string;
   initialNotes?: string;
   initialDueDate?: string | null;
@@ -42,10 +42,9 @@ export type CaptureFormProps = {
   autoFocus?: boolean;
   prepareNotes?: (notes: string) => Promise<string>;
   pendingFiles?: readonly File[];
-  onCropPendingFile?: ((file: File, index: number) => void) | undefined;
   onCaptured: (result: CaptureResult) => void;
+  primaryActionContainer?: HTMLElement | null;
   secondaryAction?: { label: string; onClick: () => void };
-  materialActionLabel?: string;
   captureActions?: {
     photoLabel: string;
     fileLabel: string;
@@ -68,6 +67,7 @@ export type CaptureFormProps = {
 export function CaptureForm({
   mode = "standard",
   onSavingChange,
+  onDirtyChange,
   initialTitle = "",
   initialNotes = "",
   initialDueDate = null,
@@ -78,20 +78,25 @@ export function CaptureForm({
   autoFocus = true,
   prepareNotes,
   pendingFiles = [],
-  onCropPendingFile,
   onCancel,
   onCaptured,
+  primaryActionContainer,
   secondaryAction,
-  materialActionLabel,
   captureActions,
   defaultScope,
   thoughtDraft,
 }: CaptureFormProps) {
   const strings = useStrings();
+  const { bump } = useRefresh();
+  const formId = useId();
   const isThought = mode === "thought";
   const { locale } = useLocale();
   const creationIntents = useRef(new Map<number | undefined, CreationIntent>());
-  const materialCreationIntent = useRef<CreationIntent | null>(null);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [localTitle, setTitle] = useState(initialTitle);
   const title = thoughtDraft?.title ?? localTitle;
   const previousInitialTitle = useRef(initialTitle);
@@ -103,6 +108,8 @@ export function CaptureForm({
   const [notes, setNotes] = useState(initialNotes);
   const [dueDate, setDueDate] = useState<string | null>(initialDueDate);
   const [dueDateValid, setDueDateValid] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [priority, setPriority] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const focusAfterSave = useRef<number | undefined | null>(null);
   const [error, setError] = useState<{ message: string; draftKey: number | undefined } | null>(null);
@@ -113,6 +120,9 @@ export function CaptureForm({
     "member" | "context" | "schedule" | "project" | null
   >(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const dirty = title !== initialTitle || notes !== initialNotes || dueDate !== initialDueDate ||
+    !dueDateValid || selectedTokens.length > 0 || priority !== null || projectDestinationOverride !== undefined;
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     const previousTitle = previousInitialTitle.current;
     if (previousTitle === initialTitle) return;
@@ -135,7 +145,12 @@ export function CaptureForm({
   }, [saving]);
   const { currentMemberId, members } = useIdentity();
   const { data: tags } = useAsync(() => isThought ? Promise.resolve([]) : api.getTags(), [isThought]);
-  const { data: projects } = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
+  const projectsRead = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
+  const projects = projectsRead.data;
+  const availableProjects = useMemo(
+    () => (projects ?? []).filter((project) => defaultScope === undefined || project.scope === defaultScope),
+    [defaultScope, projects],
+  );
   const { data: homeAssistant } = useAsync(() => isThought ? Promise.resolve(null) : api.getHomeAssistantStatus(), [isThought]);
   const automaticTokens = useMemo(
     () => isThought ? [] : autoResolvedCaptureTokens(title, locale),
@@ -154,22 +169,16 @@ export function CaptureForm({
     [resolvedTokens],
   );
   const capturedTitle = isThought ? title.trim() : stripResolvedTokens(title, resolvedTokens);
-  const referenceHasUnsupportedModifiers =
-    syntaxMetadata.ownerMemberId !== undefined ||
-    syntaxMetadata.tagIds.length > 0 ||
-    syntaxMetadata.contextIds.length > 0 ||
-    syntaxMetadata.size !== undefined ||
-    syntaxMetadata.dueDate !== undefined ||
-    syntaxMetadata.scheduledDate !== undefined ||
-    dueDate !== null;
   const effectiveProjectId =
     syntaxMetadata.projectId ??
     (projectDestinationOverride !== undefined
       ? projectDestinationOverride
       : projectId ?? null);
-  const effectiveProject = (projects ?? []).find(
+  const effectiveProject = availableProjects.find(
     (project) => project.id === effectiveProjectId,
   );
+  const selectedProjectUnavailable =
+    effectiveProjectId !== null && projects !== null && effectiveProject === undefined;
   const suggestions = useMemo(
     () =>
       isThought ? [] : captureSyntaxSuggestions({
@@ -183,84 +192,52 @@ export function CaptureForm({
       }),
     [isThought, homeAssistant?.contexts, locale, members, projects, tags, title, titleCursor],
   );
-  const taskInput = (
-    kind: TaskKind,
-    needsClarification: boolean,
-    preparedNotes: string,
-  ): CreateTaskInput => isThought ? ({
-    title: title.trim(),
-    createdByMemberId: currentMemberId,
-    status: "captured",
-    ...ownerAssignmentPatch(null),
-  }) : kind === "reference" ? ({
-    kind,
-    title: capturedTitle,
-    ...(preparedNotes ? { notes: preparedNotes } : {}),
-    projectId: effectiveProjectId,
-    parentTaskId: parentTaskId ?? null,
-    createdByMemberId: currentMemberId,
-    ...(defaultScope ? { scope: defaultScope } : {}),
-  }) : ({
-    title: capturedTitle,
-    ...(preparedNotes ? { notes: preparedNotes } : {}),
-    projectId: effectiveProjectId,
-    parentTaskId: parentTaskId ?? null,
-    createdByMemberId: currentMemberId,
-    status: needsClarification ? "captured" : "actionable",
-    ...(defaultScope ? { scope: defaultScope } : {}),
-    dueDate: syntaxMetadata.dueDate ?? dueDate,
-    scheduledDate: syntaxMetadata.scheduledDate ?? null,
-    ...(syntaxMetadata.size !== undefined ? { size: syntaxMetadata.size } : {}),
-    ...(syntaxMetadata.tagIds.length ? { tagIds: syntaxMetadata.tagIds } : {}),
-    ...(syntaxMetadata.contextIds.length
-      ? { contextIds: syntaxMetadata.contextIds, contextInheritanceMode: "explicit" }
-      : {}),
-    ...(syntaxMetadata.ownerMemberId !== undefined
-      ? ownerAssignmentPatch(syntaxMetadata.ownerMemberId)
-      : currentMemberId === null
-        ? {}
-        : ownerAssignmentPatch(currentMemberId)),
-  });
-
-  const needsClarification =
-    isThought || (effectiveProjectId === null && (parentTaskId ?? null) === null);
-  const createTask = async (kind: TaskKind = "action") => {
-    if (!capturedTitle || saving) return;
-    if (kind === "reference" && referenceHasUnsupportedModifiers) {
-      setError({
-        message: strings.captureReferenceModifiersUnsupported,
-        draftKey: thoughtDraft?.key,
-      });
-      return;
-    }
+  const createTask = async () => {
+    if (!capturedTitle || saving || !dueDateValid) return;
     const intentKey = thoughtDraft?.key;
-    const intent =
-      kind === "reference"
-        ? (materialCreationIntent.current ??= {})
-        : (creationIntents.current.get(intentKey) ?? {});
-    if (kind !== "reference") creationIntents.current.set(intentKey, intent);
+    const intent = creationIntents.current.get(intentKey) ?? {};
+    creationIntents.current.set(intentKey, intent);
     setSaving(true);
     onSavingChange?.(true);
     setError(null);
     try {
-      const preparedNotes = prepareNotes ? await prepareNotes(notes) : notes;
-      const input = taskInput(
-          kind,
-          needsClarification,
-          preparedNotes,
+      const preparedNotes = !isThought && prepareNotes ? await prepareNotes(notes) : notes;
+      if (!active.current) return;
+      if (effectiveProjectId !== null) {
+        const currentProjects = await projectsRead.reloadWithResult();
+        if (!active.current) return;
+        const currentProject = currentProjects?.find((project) =>
+          project.id === effectiveProjectId &&
+          (defaultScope === undefined || project.scope === defaultScope),
         );
-      const task = await api.createTask(input, intent);
-      if (kind === "reference") materialCreationIntent.current = null;
-      else creationIntents.current.delete(intentKey);
-      onCaptured({ kind: "task", task, needsClarification });
+        if (!currentProject) {
+          setError({ message: strings.captureDestinationUnavailable, draftKey: thoughtDraft?.key });
+          return;
+        }
+      }
+      const result = await createCapturedTask(isThought
+        ? { mode, title: capturedTitle, currentMemberId }
+        : {
+            mode, title: capturedTitle, currentMemberId,
+            notes: preparedNotes,
+            projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
+            scope: defaultScope, dueDate, priority, metadata: syntaxMetadata,
+          }, intent);
+      void bump().catch(() => undefined);
+      if (!active.current) return;
+      rememberDestination("project", effectiveProjectId);
+      creationIntents.current.delete(intentKey);
+      onCaptured(result);
       if (isThought && activeDraftKey.current === thoughtDraft?.key) {
         focusAfterSave.current = thoughtDraft?.key;
       }
     } catch (cause) {
-      setError({ message: localizedErrorMessage(cause, strings), draftKey: thoughtDraft?.key });
+      if (active.current) setError({ message: localizedErrorMessage(cause, strings), draftKey: thoughtDraft?.key });
     } finally {
-      setSaving(false);
-      onSavingChange?.(false);
+      if (active.current) {
+        setSaving(false);
+        onSavingChange?.(false);
+      }
     }
   };
 
@@ -316,6 +293,7 @@ export function CaptureForm({
   const createAction = (
     <button
       type="submit"
+      form={formId}
       className="btn btn-primary"
       aria-label={isThought ? strings.guidedCaptureSave : strings.create}
       disabled={saving || !capturedTitle || !dueDateValid}
@@ -326,14 +304,16 @@ export function CaptureForm({
 
   return (
     <form
+      id={formId}
       className={isThought ? "capture-thought-form" : "stack"}
       aria-busy={saving}
       onSubmit={(event) => {
         event.preventDefault();
+        if (event.target !== event.currentTarget) return;
         void createTask();
       }}
     >
-      <PendingMaterialPreview files={pendingFiles} onCrop={onCropPendingFile} />
+      <PendingMaterialPreview files={pendingFiles} disabled={saving} />
       <div className="field">
         <label htmlFor="capture-title" className={isThought ? "visually-hidden" : undefined}>{isThought ? strings.guidedCaptureInput : strings.titleEnough}</label>
         <input
@@ -361,6 +341,7 @@ export function CaptureForm({
               <button
                 key={`${token.kind}-${token.start}-${token.end}-${token.raw}`}
                 type="button"
+                disabled={saving}
                 className="capture-token-chip"
                 onClick={() => {
                   setTitle((currentTitle) =>
@@ -402,6 +383,7 @@ export function CaptureForm({
               <button
                 key={suggestion.key}
                 type="button"
+                disabled={saving}
                 className="capture-suggestion"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() =>
@@ -416,10 +398,46 @@ export function CaptureForm({
             ))}
           </div>
         ) : null}
-        {!isThought ? <div className="capture-modifiers" role="group" aria-label={strings.captureModifiers}>
+        {!isThought ? <div className="capture-modifiers">
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
+            aria-expanded={openModifier === "project"}
+            onClick={() => setOpenModifier(openModifier === "project" ? null : "project")}
+          >
+            + {strings.project}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={saving || !dueDateValid}
+            aria-expanded={expanded}
+            onClick={() => {
+              setExpanded(!expanded);
+              setOpenModifier(null);
+            }}
+          >
+            {strings.captureModifiers}
+          </button>
+        </div> : null}
+        {!isThought ? <p className="capture-destination" aria-live="polite">
+          {strings.captureDestination}: {effectiveProject
+            ? [
+                ...(effectiveProject.ancestors ?? []).map((ancestor) => ancestor.title),
+                effectiveProject.title,
+              ].join(" › ")
+            : effectiveProjectId !== null
+              ? strings.captureDestinationUnavailable
+              : strings.inbox}
+          {priority !== null ? ` · ${strings.priority}: ${priority}` : null}
+          {!showDueDate && dueDate ? ` · ${strings.due}: ${formatExactLocalDate(dueDate, locale)}` : null}
+        </p> : null}
+        {expanded ? <div className="capture-modifiers" role="group" aria-label={strings.captureModifiers}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={saving}
             onClick={() => setOpenModifier(openModifier === "member" ? null : "member")}
           >
             + {strings.member}
@@ -427,6 +445,7 @@ export function CaptureForm({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
             onClick={() => setOpenModifier(openModifier === "context" ? null : "context")}
           >
             + {strings.context}
@@ -434,27 +453,19 @@ export function CaptureForm({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
             onClick={() => setOpenModifier(openModifier === "schedule" ? null : "schedule")}
           >
             + {strings.schedule}
           </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => setOpenModifier(openModifier === "project" ? null : "project")}
-          >
-            + {strings.project}
-          </button>
         </div> : null}
-        {!isThought ? <p className="capture-destination" aria-live="polite">
-          {strings.captureDestination}: {effectiveProject?.title ?? strings.inbox}
-        </p> : null}
         {openModifier === "member" ? (
           <MemberChoiceGroup
             label={strings.member}
             idPrefix="capture-member"
             members={members}
             value={syntaxMetadata.ownerMemberId ?? null}
+            disabled={saving}
             unassignedLabel={null}
             onChange={(memberId) => {
               const member = members.find((candidate) => candidate.id === memberId);
@@ -473,6 +484,7 @@ export function CaptureForm({
                     key={context.id}
                     type="button"
                     className="choice-chip"
+                    disabled={saving}
                     aria-pressed={selected}
                     onClick={() => toggleContextModifier(context.id)}
                   >
@@ -483,6 +495,7 @@ export function CaptureForm({
             <button
               type="button"
               className="btn btn-sm"
+              disabled={saving}
               onClick={() => {
                 setOpenModifier(null);
                 focusTitle();
@@ -496,12 +509,14 @@ export function CaptureForm({
           <div className="stack">
             <ScheduleShortcuts
               value={syntaxMetadata.scheduledDate ?? null}
+              disabled={saving}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
               }}
             />
             <HumanDateInput
               id="capture-scheduled-date"
+              disabled={saving}
               value={syntaxMetadata.scheduledDate ?? null}
               onChange={(date) => {
                 if (date) selectModifier(modifierCaptureToken({ kind: "scheduledDate", date }));
@@ -509,31 +524,27 @@ export function CaptureForm({
             />
           </div>
         ) : null}
+        {selectedProjectUnavailable ? (
+          <p className="capture-error" role="alert">{strings.captureDestinationUnavailable}</p>
+        ) : null}
         {openModifier === "project" ? (
-          <div className="choice-group" role="group" aria-label={strings.project}>
-            <button
-              type="button"
-              className="choice-chip"
-              aria-pressed={effectiveProjectId === null}
-              onClick={() => selectProjectDestination(null)}
-            >
-              {strings.inbox}
-            </button>
-            {(projects ?? [])
-              .slice()
-              .sort((a, b) => a.title.localeCompare(b.title, locale))
-              .map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  className="choice-chip"
-                  aria-pressed={effectiveProjectId === project.id}
-                  onClick={() => selectProjectDestination(project.id)}
-                >
-                  {project.title}
-                </button>
-              ))}
-          </div>
+          <DestinationPicker
+            kind="project"
+            label={strings.selectProject}
+            options={availableProjects.map((project) => ({
+              id: project.id,
+              title: project.title,
+              subtitle: (project.ancestors ?? []).map((ancestor) => ancestor.title).join(" › "),
+            }))}
+            value={effectiveProjectId}
+            onChange={selectProjectDestination}
+            noneLabel={strings.inbox}
+            disabled={saving}
+            searchToBrowse
+            keepNoneVisible
+            searchLabel={strings.searchProjects}
+            searchPlaceholder={strings.searchProjectsPlaceholder}
+          />
         ) : null}
       </div>
       {showNotes || notes ? (
@@ -550,11 +561,18 @@ export function CaptureForm({
           />
         </div>
       ) : null}
-      {showDueDate ? (
+      {expanded ? (
+        <div className="field">
+          <span>{strings.priority}</span>
+          <PriorityChoiceGroup value={priority} disabled={saving} onChange={setPriority} />
+        </div>
+      ) : null}
+      {showDueDate || expanded ? (
         <div className="field">
           <label htmlFor="capture-due">{strings.due}</label>
           <HumanDateInput
             id="capture-due"
+            disabled={saving}
             value={dueDate}
             onChange={setDueDate}
             onValidityChange={setDueDateValid}
@@ -563,36 +581,26 @@ export function CaptureForm({
       ) : null}
       {error && error.draftKey === thoughtDraft?.key ? <p className="capture-error" role="alert">{error.message}</p> : null}
       <div className={`capture-actions${primaryActionFirst ? " capture-actions-quick-add" : ""}`}>
-        {primaryActionFirst ? createAction : null}
-        {materialActionLabel ? (
-          <button
-            type="button"
-            className="btn capture-material-action"
-            disabled={saving || !capturedTitle}
-            onClick={() => void createTask("reference")}
-          >
-            {materialActionLabel}
-          </button>
-        ) : null}
+        {primaryActionContainer ? createPortal(createAction, primaryActionContainer) : primaryActionFirst ? createAction : null}
         {!isThought ? <button type="button" className="btn" onClick={onCancel} disabled={saving}>
           {strings.cancel}
         </button> : null}
         {secondaryAction ? (
-          <button type="button" className="btn" onClick={secondaryAction.onClick}>
+          <button type="button" className="btn" onClick={secondaryAction.onClick} disabled={saving}>
             {secondaryAction.label}
           </button>
         ) : null}
         {captureActions ? (
           <>
-            <button type="button" className="btn" onClick={captureActions.onPhoto}>
+            <button type="button" className="btn" onClick={captureActions.onPhoto} disabled={saving}>
               {captureActions.photoLabel}
             </button>
-            <button type="button" className="btn" onClick={captureActions.onFile}>
+            <button type="button" className="btn" onClick={captureActions.onFile} disabled={saving}>
               {captureActions.fileLabel}
             </button>
           </>
         ) : null}
-        {!primaryActionFirst ? createAction : null}
+        {!primaryActionContainer && !primaryActionFirst ? createAction : null}
       </div>
     </form>
   );

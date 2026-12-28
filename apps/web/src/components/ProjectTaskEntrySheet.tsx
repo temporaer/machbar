@@ -25,6 +25,7 @@ export function ProjectTaskEntrySheet({
   const [currentProject, setCurrentProject] = useState(project);
   const [steps, setSteps] = useState<Task[] | null>(null);
   const [addingStep, setAddingStep] = useState(false);
+  const [header, setHeader] = useState<HTMLElement | null>(null);
   const { data: projectDetail, error: projectLoadError } = useAsync(() => api.getProject(project.id), [project.id]);
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export function ProjectTaskEntrySheet({
   };
 
   return (
-    <BottomSheet title={strings.projectTasksTitle} onClose={() => !addingStep && onClose()}>
+    <BottomSheet title={strings.projectTasksTitle} onClose={() => !addingStep && onClose()} headerActions={<span ref={setHeader} />}>
       <p className="text-muted">{strings.oneTaskPerLine}</p>
       <div className="stack">
         <ul className="handoff-steps-list" aria-label={strings.projectSteps}>
@@ -68,6 +69,7 @@ export function ProjectTaskEntrySheet({
         </ul>
         {projectLoadError ? <p role="alert" className="task-row-error">{projectLoadError}</p> : null}
         <StepComposer
+          primaryActionContainer={header}
           key={`project-${project.id}-member-${currentMemberId ?? "shared"}`}
           inputIdPrefix={`project-step-${project.id}`}
           label={strings.projectTasksTitle}

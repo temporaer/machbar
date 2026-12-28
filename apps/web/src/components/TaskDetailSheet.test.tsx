@@ -276,7 +276,7 @@ describe("TaskDetailSheet", () => {
     const title = await openTitleEditor();
     await userEvent.clear(title);
     await userEvent.type(title, "Edited parent");
-    await userEvent.click(within(title.closest(".field")!).getByRole("button", { name: "Speichern" }));
+    await userEvent.click(screen.getByRole("button", { name: "Speichern" }));
     await waitForTaskTitle("Edited parent");
     const childRow = screen.getByRole("button", { name: child.title }).closest("li")!;
     await userEvent.click(within(childRow).getByRole("button", { name: "Erledigt" }));
@@ -520,7 +520,9 @@ describe("TaskDetailSheet", () => {
     if (mode === "append") {
       await userEvent.click(screen.getByRole("button", { name: strings.appendNote }));
       setMarkdownValue(screen.getByRole("textbox", { name: strings.appendNote }), "Our saved notes");
-      await userEvent.click(screen.getByRole("button", { name: strings.appendNote }));
+      const append = screen.getByRole("button", { name: strings.appendNote });
+      expect(append.closest(".sheet-header")).not.toBeNull();
+      await userEvent.click(append);
     } else if (mode === "attachment") {
       await openDetailActions();
       await userEvent.click(screen.getByRole("button", { name: "Anhang hinzufügen" }));
@@ -1887,10 +1889,10 @@ describe("TaskDetailSheet", () => {
     await waitForTaskTitle("Wäsche waschen");
 
     const notesField = await openNotesEditor();
-    const notesContainer = notesField.closest<HTMLElement>(".task-notes-section")!;
-    const saveButton = within(notesContainer).getByRole("button", {
+    const saveButton = screen.getByRole("button", {
       name: "Notizen speichern",
     });
+    expect(saveButton.closest(".sheet-header")).not.toBeNull();
     expect(saveButton).toBeDisabled();
     setMarkdownValue(notesField, markdownValue(notesField) + "Feinwäsche zuerst");
 
@@ -1971,10 +1973,10 @@ describe("TaskDetailSheet", () => {
 
     expect(screen.queryByLabelText("Titel")).not.toBeInTheDocument();
     const titleField = await openTitleEditor();
-    const titleContainer = titleField.closest<HTMLElement>(".field")!;
-    const saveButton = within(titleContainer).getByRole("button", {
+    const saveButton = screen.getByRole("button", {
       name: "Speichern",
     });
+    expect(saveButton.closest(".sheet-header")).not.toBeNull();
     expect(saveButton).toBeDisabled();
     await userEvent.clear(titleField);
     await userEvent.type(titleField, "Einkaufen gehen");
@@ -2024,11 +2026,10 @@ describe("TaskDetailSheet", () => {
     await userEvent.click(screen.getByText("open"));
     await waitForTaskTitle("Gemeinsame Aufgabe");
     const notesField = await openNotesEditor();
-    const notesContainer = notesField.closest<HTMLElement>(".task-notes-section")!;
     setMarkdownValue(notesField, "");
     setMarkdownValue(notesField, markdownValue(notesField) + "Mein lokaler Entwurf");
     await userEvent.click(
-      within(notesContainer).getByRole("button", {
+      screen.getByRole("button", {
         name: "Notizen speichern",
       }),
     );
@@ -2043,7 +2044,7 @@ describe("TaskDetailSheet", () => {
     expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Mein lokaler Entwurf");
 
     await userEvent.click(
-      within(notesContainer).getByRole("button", {
+      screen.getByRole("button", {
         name: "Notizen speichern",
       }),
     );
@@ -2064,9 +2065,7 @@ describe("TaskDetailSheet", () => {
     await waitForTaskTitle("Rechnung prüfen");
 
     const notesField = await openNotesEditor();
-    const saveButton = within(
-      notesField.closest<HTMLElement>(".task-notes-section")!,
-    ).getByRole("button", { name: "Notizen speichern" });
+    const saveButton = screen.getByRole("button", { name: "Notizen speichern" });
 
     setMarkdownValue(notesField, markdownValue(notesField) + "Beleg suchen");
     expect(saveButton).toBeEnabled();
@@ -2084,9 +2083,7 @@ describe("TaskDetailSheet", () => {
     await waitForTaskTitle("Termin vereinbaren");
 
     const titleField = await openTitleEditor();
-    const saveButton = within(
-      titleField.closest<HTMLElement>(".field")!,
-    ).getByRole("button", { name: "Speichern" });
+    const saveButton = screen.getByRole("button", { name: "Speichern" });
     await userEvent.clear(titleField);
     expect(saveButton).toBeDisabled();
     expect(mockedApi.updateTask).not.toHaveBeenCalled();

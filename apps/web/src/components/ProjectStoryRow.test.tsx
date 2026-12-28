@@ -1062,7 +1062,7 @@ describe("ProjectStoryRow – left-swipe/kebab command rail", () => {
       within(chips).getByRole("button", { name: "Nächsten Schritt festlegen" }),
     );
     expect(await screen.findByTestId("project-page")).toHaveTextContent("Projektseite 47");
-    expect(await screen.findByRole("dialog", { name: "Schnell hinzufügen" })).toBeVisible();
+    expect(await screen.findByRole("dialog", { name: "Aufgabe erfassen" })).toBeVisible();
   });
 
   it("does not add a generic project detail action to the rail", async () => {

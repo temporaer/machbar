@@ -160,8 +160,9 @@ including Review acknowledgement and revision handling. Successful commands
 invalidate reads; no client projection predicts legal lifecycle actions.
 Presentation code must not reproduce those raw API calls.
 
-`SharePage` is an explicit exception for its unique conflict-aware share/import
-workflow. This exception is not precedent for ordinary project or task editing.
+`SharePage` presents conflicts but has no raw mutation exception.
+`appendSharedNotes` uses the append endpoints or `taskMutations.updateTask`
+with the confirmed target revision for an atomic calendar deadline and notes.
 
 ### Task hierarchy
 
@@ -299,7 +300,7 @@ no surface outside the two hosts renders a focused workflow. Never add to it.
 | Task primary action | `task.primaryAction` in `useWorkItemCommands` clarifies captured tasks and otherwise uses the canonical guarded completion/reopen command. No swipe preferences or persistence; gesture thresholds and the separate lifecycle rail remain in `useHorizontalSwipe`/`TaskRow`. |
 | Horizontal row/card swipe | `apps/web/src/lib/useHorizontalSwipe.ts`; guided capture opts out of interactive-control starts and reuses its existing area navigation |
 | Paperless document access | `apps/api/src/integrations/paperless/` and `apps/api/src/routes/paperless.ts` |
-| Modal sheet viewport and focus | `BottomSheet` owns visual viewport resize/scroll bounds, scroll containment, modal isolation and focus; forms do not add keyboard offsets. |
+| Modal sheet viewport and focus | `useVisualViewport` publishes resize/scroll bounds to `BottomSheet` and `SharePage`. `BottomSheet` owns a persistent header and independently scrolling content, modal isolation and focus; forms do not add keyboard offsets. `IntakeRoutes` suspends the source while its matching intake review is active. Suspended sheets retain drafts but do not participate in modal focus or page isolation. |
 | Markdown note editing and input | `MarkdownEditor` (CodeMirror 6), `MarkdownEditorHandle`; existing toolbar/attachment flow and caller-owned explicit save/cancel |
 | Detail notes reading preview | `DetailNotesPreview` measures rendered Markdown in task and project details, clips only overflowing notes with a fade, and expands into document scrolling. `MarkdownNotes`, the full `MarkdownEditor` and `NotesAppend` keep their existing ownership. |
 | Quick note append / current-note tail | `NotesAppend`, `NotesTail`, `noteMarkdown.ts` / `noteEntries.ts`, and task/project `appendNotes` actions; existing atomic notes endpoints |
@@ -307,7 +308,8 @@ no surface outside the two hosts renders a focused workflow. Never add to it.
 | Memory-bounded photo cropping | `apps/web/src/components/ImageCropSheet.tsx` |
 | Memory-bounded camera capture | `apps/web/src/components/CameraCaptureSheet.tsx` |
 | Incoming file-share staging | `apps/web/public/sw.js` and `apps/web/src/lib/pendingShareTarget.ts` |
-| Single-task capture, immediate Quick Add entry, destination presentation, and short syntax parsing/resolution | `apps/web/src/components/QuickAdd.tsx`, `apps/web/src/components/CaptureForm.tsx`, and `apps/web/src/lib/captureSyntax.ts` (capture uses the existing task-create API; the follow-up Open action dispatches `task.open`; the shared editor creates tasks only; syntax is applied only there) |
+| Material destination selection | `MaterialDestination.tsx` renders the shared picker. `useMaterialFiling` owns reads, preselection, submission and retry identity; `useMaterialDestination` retains typed selection identity and its chosen project through refresh. `shareDestination.ts` owns breadcrumbs, search, reference creation and note append. `useCaptureNotes` shares deferred uploads across manual intents for the lifetime of the staged files. |
+| Single-task capture, immediate Quick Add entry, destination presentation, and short syntax parsing/resolution | `QuickAdd.tsx` owns entry and dispatches `task.open`. `CaptureForm.tsx` owns task draft interaction and retry identity across Quick Add, Share and guided thoughts. `captureSyntax.ts` resolves short syntax; `taskCapture.ts` maps the resolved draft to the existing task-create API. |
 | Guided life-area capture | `apps/web/src/lib/guidedCapture.ts` owns the localized prompt pools, balanced lazy selection, stable card history, and bounded, versioned per-member local rotation; `apps/web/src/pages/GuidedCapturePage.tsx` composes `CaptureForm` in literal, unassigned thought mode without metadata requests or syntax suggestions. Buttons, picker, and `useHorizontalSwipe` share endless navigation and directional paging; outgoing snapshots are inert presentation only, never another live form. Drafts belong to card identities and stay in memory; local storage contains only catalog IDs, coverage, and rotation, never thought text. There is no finish or visible cycle/batch limit. Areas/perspectives are prompting contexts, never task metadata; entries use ordinary captured tasks and Inbox clarification without AI. |
 | Task/story storage and hierarchy | `apps/api/src/db/schema.ts` (`workItems`) plus `apps/api/src/repo/treeRepo.ts` recursive CTEs and mixed-role `getDirectChildren` sibling query |
 | Task/story read projection (shared lifecycle vocabulary) | `apps/api/src/domain/workItem.ts` and `apps/api/src/domain/graph.ts` |

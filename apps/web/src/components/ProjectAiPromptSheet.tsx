@@ -60,7 +60,24 @@ export function ProjectAiPromptSheet({
   };
 
   return (
-    <BottomSheet title={strings.projectAiPromptTitle} onClose={requestClose}>
+    <BottomSheet
+      title={strings.projectAiPromptTitle}
+      onClose={requestClose}
+      headerActions={
+        <>
+          <button type="button" className="btn btn-primary" disabled={!canShare} onClick={() => void copy()}>
+            {strings.reflectionCopy}
+          </button>
+          <NativeShareButton
+            title={`${strings.projectAiPromptTitle}: ${projectTitle}`}
+            text={markdown}
+            disabled={!canShare}
+            showLabel
+            actionLabel={strings.projectAiPromptShare}
+          />
+        </>
+      }
+    >
       <div className="stack">
         <label className="field">
           <span>{strings.projectAiPromptInstruction}</span>
@@ -92,18 +109,6 @@ export function ProjectAiPromptSheet({
             </label>
           )) : <p className="text-muted">{strings.projectAiPromptNoMaterial}</p>}
         </fieldset>
-        <div className="row">
-          <button type="button" className="btn btn-primary" disabled={!canShare} onClick={() => void copy()}>
-            {strings.reflectionCopy}
-          </button>
-          <NativeShareButton
-            title={`${strings.projectAiPromptTitle}: ${projectTitle}`}
-            text={markdown}
-            disabled={!canShare}
-            showLabel
-            actionLabel={strings.projectAiPromptShare}
-          />
-        </div>
         {status ? <p className="text-muted" role="status">{status}</p> : null}
       </div>
       {confirmDiscard ? (

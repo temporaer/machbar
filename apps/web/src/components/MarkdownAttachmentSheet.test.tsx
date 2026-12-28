@@ -10,6 +10,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     ...original,
     api: {
       ...original.api,
+      searchPaperlessDocuments: vi.fn(),
       uploadPaperlessDocument: vi.fn(),
       preparePaperlessImageForCrop: vi.fn(),
     },
@@ -21,6 +22,22 @@ const mockedApi = vi.mocked(api, true);
 describe("MarkdownAttachmentSheet", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("searches from the header or Enter without inserting a result automatically", async () => {
+    mockedApi.searchPaperlessDocuments.mockResolvedValue([]);
+    const onInsert = vi.fn();
+    render(<MarkdownAttachmentSheet onInsert={onInsert} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Aus Paperless …" }));
+    const search = screen.getByRole("button", { name: "Suchen" });
+    expect(search.closest(".sheet-header")).not.toBeNull();
+    expect(search).toBeDisabled();
+    const field = screen.getByRole("searchbox");
+    await userEvent.type(field, "Invoice");
+    await userEvent.click(search);
+    await userEvent.type(field, " 42{Enter}");
+    expect(mockedApi.searchPaperlessDocuments.mock.calls).toEqual([["Invoice"], ["Invoice 42"]]);
+    expect(onInsert).not.toHaveBeenCalled();
   });
 
   it("retries delivery with the resolved reference without uploading again", async () => {

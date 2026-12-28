@@ -1,7 +1,7 @@
 import { localizedErrorMessage } from "../lib/errorMessage";
 import type { Tag } from "@machbar/shared";
 import type { ProjectWithActions, CreationIntent } from "../lib/api";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
@@ -59,6 +59,7 @@ function ProjectsPageContent() {
   const { currentMemberId } = useIdentity();
   const actions = useProjectActions();
   const [creating, setCreating] = useState(false);
+  const createFormId = useId();
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [creationError, setCreationError] = useState<string | null>(null);
@@ -349,8 +350,18 @@ function ProjectsPageContent() {
         +
       </button>
       {creating ? (
-        <BottomSheet title={strings.newProject} onClose={() => setCreating(false)} labelledBy="new-project-title">
+        <BottomSheet
+          title={strings.newProject}
+          onClose={() => setCreating(false)}
+          labelledBy="new-project-title"
+          headerActions={
+            <button type="submit" form={createFormId} className="btn btn-primary" disabled={saving || !title.trim()}>
+              {strings.createProjectAction}
+            </button>
+          }
+        >
           <form
+            id={createFormId}
             className="stack"
             onSubmit={(e) => {
               e.preventDefault();
@@ -366,9 +377,6 @@ function ProjectsPageContent() {
             <div className="row">
               <button type="button" className="btn" onClick={() => setCreating(false)}>
                 {strings.cancel}
-              </button>
-              <button type="submit" className="btn btn-primary btn-block" disabled={saving || !title.trim()}>
-                {strings.createProjectAction}
               </button>
             </div>
           </form>

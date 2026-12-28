@@ -1,7 +1,9 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useContext, useId, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useVisualViewport } from "../lib/useVisualViewport";
 import { useStrings } from "../lib/strings";
+import { IntakeSourceSuspended } from "../lib/intakeSource";
 import { IconActionButton } from "./IconActionButton";
 
 type SheetEntry = {
@@ -173,17 +175,17 @@ function onDocumentKeyDown(event: KeyboardEvent) {
   }
 }
 
-function registerSheet(entry: SheetEntry) {
+function registerSheet(entry: SheetEntry, resuming: boolean) {
   const activeElement =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   if (
-    (activeElement === document.body || activeElement === null) &&
+    !resuming && (activeElement === document.body || activeElement === null) &&
     lastFocusedElement?.isConnected
   ) {
     entry.opener = lastFocusedElement;
   }
   if (
-    (activeElement === document.body || activeElement === null) &&
+    !resuming && (activeElement === document.body || activeElement === null) &&
     lastInteractionElement?.isConnected
   ) {
     entry.opener = lastInteractionElement;
@@ -201,9 +203,10 @@ function registerSheet(entry: SheetEntry) {
   if (topSheet() === entry) {
     focusSheet(entry, entry.initialFocus);
   }
+  return entry.opener;
 }
 
-function unregisterSheet(id: symbol) {
+function unregisterSheet(id: symbol, restoreFocus = true) {
   const index = sheetStack.findIndex((entry) => entry.id === id);
   if (index < 0) return;
 
@@ -225,7 +228,7 @@ function unregisterSheet(id: symbol) {
   }
 
   if (
-    wasTop &&
+    restoreFocus && wasTop &&
     entry.opener?.isConnected &&
     entry.opener !== document.body
   ) {
@@ -245,6 +248,7 @@ export function BottomSheet({
   labelledBy,
   headerActions,
   headerStatus,
+  closeDisabled = false,
   initialFocus = "first-control",
   stackPriority = 0,
 }: {
@@ -254,13 +258,16 @@ export function BottomSheet({
   labelledBy?: string;
   headerActions?: ReactNode;
   headerStatus?: ReactNode;
+  closeDisabled?: boolean;
   initialFocus?: BottomSheetInitialFocus;
   stackPriority?: number;
 }) {
   const strings = useStrings();
+  const suspended = useContext(IntakeSourceSuspended);
   const internalHeadingId = useId();
   const headingId = labelledBy ?? internalHeadingId;
   const idRef = useRef(Symbol("bottom-sheet"));
+  const registeredBefore = useRef(false);
   const orderRef = useRef<number | null>(null);
   const order = orderRef.current ?? (orderRef.current = nextSheetOrder++);
   const openerRef = useRef<HTMLElement | null>(
@@ -274,6 +281,7 @@ export function BottomSheet({
   onCloseRef.current = onClose;
 
   useLayoutEffect(() => {
+    if (suspended) return;
     const rememberFocus = (event: FocusEvent) => {
       if (event.target instanceof HTMLElement) lastFocusedElement = event.target;
     };
@@ -288,39 +296,17 @@ export function BottomSheet({
       document.removeEventListener("pointerdown", rememberInteraction, true);
       document.removeEventListener("keydown", rememberInteraction, true);
     };
-  }, []);
+  }, [suspended]);
 
-  // Keep the scroll container inside the visible viewport, including browsers
-  // whose soft keyboard resizes only the visual (not layout) viewport.
-  useLayoutEffect(() => {
-    const backdrop = backdropRef.current;
-    const viewport = window.visualViewport;
-    if (!backdrop || !viewport) return;
-
-    const updateViewport = () => {
-      backdrop.style.setProperty("--sheet-viewport-top", `${viewport.offsetTop}px`);
-      backdrop.style.setProperty("--sheet-viewport-left", `${viewport.offsetLeft}px`);
-      backdrop.style.setProperty("--sheet-viewport-height", `${viewport.height}px`);
-      backdrop.style.setProperty("--sheet-viewport-width", `${viewport.width}px`);
-    };
-    updateViewport();
-    viewport.addEventListener("resize", updateViewport);
-    viewport.addEventListener("scroll", updateViewport);
-    return () => {
-      viewport.removeEventListener("resize", updateViewport);
-      viewport.removeEventListener("scroll", updateViewport);
-      for (const dimension of ["top", "left", "height", "width"]) {
-        backdrop.style.removeProperty(`--sheet-viewport-${dimension}`);
-      }
-    };
-  }, []);
+  useVisualViewport(backdropRef, "sheet", !suspended);
 
   useLayoutEffect(() => {
+    if (suspended) return;
     const dialog = dialogRef.current;
     const backdrop = backdropRef.current;
     if (!dialog || !backdrop) return;
 
-    registerSheet({
+    openerRef.current = registerSheet({
       id: idRef.current,
       order,
       dialog,
@@ -329,9 +315,10 @@ export function BottomSheet({
       opener: openerRef.current,
       close: () => onCloseRef.current(),
       initialFocus,
-    });
-    return () => unregisterSheet(idRef.current);
-  }, []);
+    }, registeredBefore.current);
+    registeredBefore.current = true;
+    return () => unregisterSheet(idRef.current, !backdrop.hidden);
+  }, [suspended]);
 
   useLayoutEffect(() => {
     updateSheetPriority(idRef.current, stackPriority);
@@ -340,6 +327,7 @@ export function BottomSheet({
   return createPortal(
     <div
       ref={backdropRef}
+      hidden={suspended}
       className="sheet-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget && topSheet()?.id === idRef.current) onClose();
@@ -360,13 +348,13 @@ export function BottomSheet({
               <h2 id={headingId}>{title}</h2>
               <div className="sheet-header-actions">
                 {headerActions}
-                <IconActionButton kind="close" label={strings.close} onClick={onClose} />
+                <IconActionButton kind="close" label={strings.close} onClick={onClose} disabled={closeDisabled} />
               </div>
             </div>
             {headerStatus ? <div className="sheet-header-status">{headerStatus}</div> : null}
           </>
         ) : null}
-        {children}
+        <div className="sheet-body">{children}</div>
       </div>
     </div>,
     document.body,

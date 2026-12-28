@@ -1,9 +1,15 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureForm } from "./CaptureForm";
 import { api, ApiError } from "../lib/api";
-import { makeTask } from "../test/fixtures";
+import { makeProject, makeTask } from "../test/fixtures";
+import { rememberDestination } from "../lib/recentDestinations";
+
+const projectRead = vi.hoisted(() => ({
+  data: [] as unknown[],
+  reloadWithResult: vi.fn(async () => [] as unknown[]),
+}));
 
 vi.mock("../lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/api")>();
@@ -29,14 +35,30 @@ vi.mock("../lib/identity", () => ({
 }));
 
 vi.mock("../lib/useAsync", () => ({
-  useAsync: () => ({ data: [] }),
+  useAsync: (fetcher: () => Promise<unknown>) => String(fetcher).includes("getProjects")
+    ? {
+        data: projectRead.data,
+        loading: false,
+        refreshing: false,
+        error: null,
+        refreshError: null,
+        reload: vi.fn(),
+        reloadWithResult: projectRead.reloadWithResult,
+      }
+    : { data: [] },
 }));
+
+const bump = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../lib/refresh", () => ({ useRefresh: () => ({ bump }) }));
 
 const mockedApi = vi.mocked(api, true);
 
 describe("CaptureForm", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    projectRead.data = [makeProject({ id: 42, title: "Testprojekt" })];
+    projectRead.reloadWithResult.mockImplementation(async () => projectRead.data);
     mockedApi.createTask.mockResolvedValue(makeTask());
     mockedApi.getTags.mockResolvedValue([]);
     mockedApi.getProjects.mockResolvedValue([]);
@@ -58,6 +80,38 @@ describe("CaptureForm", () => {
     });
   });
 
+  it("does not deliver a confirmed creation to a retired owner", async () => {
+    let finish!: (task: ReturnType<typeof makeTask>) => void;
+    mockedApi.createTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    rememberDestination("project", 21);
+    const onCaptured = vi.fn();
+    const onSavingChange = vi.fn();
+    const { unmount } = render(
+      <CaptureForm initialTitle="Entwurf" projectId={42} onCancel={vi.fn()} onCaptured={onCaptured} onSavingChange={onSavingChange} />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
+    unmount();
+    await act(async () => { finish(makeTask()); });
+    expect(bump).toHaveBeenCalledOnce();
+    expect(window.localStorage.getItem("machbar:recent-destinations:project")).toBe("[21]");
+    expect(onCaptured).not.toHaveBeenCalled();
+    expect(onSavingChange).toHaveBeenCalledTimes(1);
+    expect(onSavingChange).toHaveBeenCalledWith(true);
+  });
+
+  it("invalidates once on success and not on a rejected write", async () => {
+    const onCaptured = vi.fn();
+    mockedApi.createTask.mockRejectedValueOnce(new Error("offline"));
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await screen.findByText("offline");
+    expect(bump).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledOnce());
+    expect(bump).toHaveBeenCalledOnce();
+  });
+
   it("keeps the ordinary Capture deadline hidden and null", async () => {
     render(
       <CaptureForm
@@ -74,6 +128,109 @@ describe("CaptureForm", () => {
       expect(mockedApi.createTask).toHaveBeenCalledWith(
         expect.objectContaining({ dueDate: null }), expect.any(Object),
       ),
+    );
+  });
+
+  it("searches exact project destinations with breadcrumbs and records a successful destination", async () => {
+    const home = makeProject({ id: 21, title: "Planung", parentId: 11 });
+    const trip = makeProject({ id: 22, title: "Planung", parentId: 12 });
+    projectRead.data = [
+      { ...home, ancestors: [{ id: 11, role: "story", title: "Zuhause" }] },
+      { ...trip, ancestors: [{ id: 12, role: "story", title: "Reise" }] },
+    ];
+    rememberDestination("project", 21);
+    const onCaptured = vi.fn();
+    render(<CaptureForm initialTitle="Koffer packen" onCancel={vi.fn()} onCaptured={onCaptured} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "+ Projekt" }));
+    expect(screen.getByRole("button", { name: "Planung Zuhause" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Planung Reise" })).not.toBeInTheDocument();
+    const search = screen.getByRole("searchbox", { name: "Projekte suchen" });
+    await userEvent.type(search, "Reise");
+    const tripDestination = screen.getByRole("button", { name: "Planung Reise" });
+    await userEvent.click(tripDestination);
+    expect(screen.getByText("Ziel: Reise › Planung")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledOnce());
+    expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 22 }),
+      expect.any(Object),
+    );
+    expect(window.localStorage.getItem("machbar:recent-destinations:project")).toBe("[22,21]");
+  });
+
+  it("keeps Inbox immediately selectable and Enter in project search does not create the draft", async () => {
+    projectRead.data = [makeProject({ id: 21, title: "Planung" })];
+    const onCaptured = vi.fn();
+    render(
+      <CaptureForm
+        initialTitle="Koffer packen"
+        projectId={21}
+        onCancel={vi.fn()}
+        onCaptured={onCaptured}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "+ Projekt" }));
+    expect(screen.getByRole("button", { name: "Eingang" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Planung" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Projekte suchen" }), "unbekannt{Enter}");
+
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(screen.getByText("Ziel: Planung")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Eingang" }));
+    expect(screen.getByText("Ziel: Eingang")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledOnce());
+    expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: null }),
+      expect.any(Object),
+    );
+    expect(window.localStorage.getItem("machbar:recent-destinations:project")).toBeNull();
+  });
+
+  it("rejects a project that became unavailable during note preparation without refiling to Inbox", async () => {
+    const project = makeProject({ id: 21, title: "Planung" });
+    projectRead.data = [project];
+    let finishPreparation!: (notes: string) => void;
+    const prepareNotes = vi.fn(() => new Promise<string>((resolve) => { finishPreparation = resolve; }));
+    projectRead.reloadWithResult.mockResolvedValueOnce([]);
+    render(
+      <CaptureForm
+        initialTitle="Koffer packen"
+        initialNotes="Notiz"
+        projectId={21}
+        prepareNotes={prepareNotes}
+        onCancel={vi.fn()}
+        onCaptured={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(prepareNotes).toHaveBeenCalledOnce());
+    await act(async () => { finishPreparation("Notiz"); });
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Nur Titel reicht")).toHaveValue("Koffer packen");
+    expect(screen.getByText("Ziel: Planung")).toBeInTheDocument();
+  });
+
+  it("retains explicit priority and deadline while additional details are collapsed", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Prüfen" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const details = screen.getByRole("button", { name: "Zusätzliche Angaben" });
+    expect(screen.queryByRole("group", { name: "Priorität" })).not.toBeInTheDocument();
+    await user.click(details);
+    expect(screen.getByRole("button", { name: "Keine" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "1 – höchste" }));
+    await user.type(screen.getByLabelText("Fällig"), "15.09.2027");
+    await user.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ priority: 1, dueDate: "2027-09-15" }), expect.any(Object),
     );
   });
 
@@ -98,23 +255,19 @@ describe("CaptureForm", () => {
     );
   });
 
-  it("rejects material capture when a selected task modifier cannot be preserved", async () => {
+  it("does not offer to reinterpret a modified task draft as material", async () => {
     render(
       <CaptureForm
         initialTitle="Artikel @Mira"
         initialDueDate="2026-09-15"
         showDueDate
-        materialActionLabel="Als Material speichern"
         onCancel={vi.fn()}
         onCaptured={vi.fn()}
       />,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Material unterstützt keine Zuständigkeit, Tags, Kontexte oder Termine.",
-    );
+    expect(screen.queryByRole("button", { name: "Als Material speichern" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Fällig")).toHaveValue("15.09.2026");
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Nur Titel reicht")).toHaveValue("Artikel @Mira");
   });
@@ -137,11 +290,13 @@ describe("CaptureForm", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
     expect(await screen.findByRole("alert")).toBeVisible();
+    expect(window.localStorage.getItem("machbar:recent-destinations:project")).toBeNull();
     expect(mockedApi.createTask).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Nur Titel reicht")).toHaveValue("Maße aufnehmen");
     await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
 
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
+    expect(window.localStorage.getItem("machbar:recent-destinations:project")).toBe("[42]");
     expect(mockedApi.createTask).toHaveBeenLastCalledWith(expect.objectContaining({
       title: "Maße aufnehmen",
       projectId: 42,
@@ -233,6 +388,7 @@ describe("CaptureForm", () => {
       />,
     );
 
+    await userEvent.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
     await userEvent.click(screen.getByRole("button", { name: "+ Person" }));
     await userEvent.click(screen.getByRole("button", { name: "Sarah" }));
     await waitFor(() =>
@@ -259,6 +415,7 @@ describe("CaptureForm", () => {
       />,
     );
 
+    await userEvent.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
     await userEvent.click(screen.getByRole("button", { name: "+ Planen" }));
     await userEvent.click(screen.getByRole("button", { name: "Heute" }));
     await waitFor(() =>

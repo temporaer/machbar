@@ -103,7 +103,7 @@ function AddMaterialButton() {
       kind="add"
       label={strings.addMaterial}
       disabled={!captureOpen}
-      onClick={() => captureOpen?.()}
+      onClick={() => captureOpen?.("material")}
     />
   );
 }

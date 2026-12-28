@@ -42,6 +42,25 @@ export function IntakeCalendarEditSheet({
     <BottomSheet
       title={`${strings.edit}: ${event.title}`}
       onClose={close}
+      headerActions={
+        <>
+          <button type="button" className="btn btn-primary" onClick={() => onChange({
+            ...event,
+            title: titleDraft,
+            location: locationDraft || null,
+            description: descriptionDraft || null,
+          })}>
+            {strings.save}
+          </button>
+          <button type="button" className="btn" onClick={() => {
+            setTitleDraft(event.title);
+            setLocationDraft(event.location ?? "");
+            setDescriptionDraft(event.description ?? "");
+          }}>
+            {strings.cancel}
+          </button>
+        </>
+      }
     >
       <div className="stack intake-edit-sheet">
         <section className="intake-authored-field">
@@ -69,33 +88,6 @@ export function IntakeCalendarEditSheet({
               value={descriptionDraft}
               onChange={(input) => setDescriptionDraft(input.target.value)}
             />
-          </div>
-          <div className="row">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() =>
-                onChange({
-                  ...event,
-                  title: titleDraft,
-                  location: locationDraft || null,
-                  description: descriptionDraft || null,
-                })
-              }
-            >
-              {strings.save}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                setTitleDraft(event.title);
-                setLocationDraft(event.location ?? "");
-                setDescriptionDraft(event.description ?? "");
-              }}
-            >
-              {strings.cancel}
-            </button>
           </div>
         </section>
         <label>

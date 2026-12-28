@@ -235,6 +235,7 @@ export interface CreateTaskInput {
   needsClarification?: boolean;
   projectId?: number | null;
   parentTaskId?: number | null;
+  expectedParentProjectId?: number;
   status?: TaskStatus;
   ownerMemberId?: number | null;
   ownerInheritanceMode?: InheritanceMode;
@@ -261,7 +262,7 @@ export interface CreateTaskInput {
 }
 
 /** Body for `POST /api/tasks/:id/children` (no `projectId`/`parentTaskId`, both implied). */
-export type CreateChildTaskInput = Omit<CreateTaskInput, "projectId" | "parentTaskId">;
+export type CreateChildTaskInput = Omit<CreateTaskInput, "projectId" | "parentTaskId" | "expectedParentProjectId">;
 
 export interface CreateTaskStepBatchInput {
   steps: Array<{ title: string; dueDate?: string | null; scheduledDate?: string | null }>;
@@ -283,7 +284,7 @@ export interface CreateTaskStepBatchResult {
   convertedProject?: ProjectWithActions | null;
 }
 
-export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "parentTaskId" | "projectId">> & {
+export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "parentTaskId" | "projectId" | "expectedParentProjectId">> & {
   discussionRequested?: boolean;
   externalWait?: { waitingFor: string | null; revisitDate?: string | null } | null;
   additionalNextAction?: boolean;
@@ -354,6 +355,7 @@ export type ProjectWorkflowAction =
 export type ProjectWithActions = Project & {
   availableActions: ProjectWorkflowAction[];
   activationReadiness: ProjectActivationReadiness;
+  ancestors?: WorkItemAncestor[];
 };
 export type StuckProjectWithActions = StuckProject & {
   availableActions: ProjectWorkflowAction[];

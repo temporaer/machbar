@@ -235,6 +235,7 @@ export const availabilityRuleSchema = z.object({
 export const createTaskSchema = z.object({
   projectId: z.number().int().nullable().optional(),
   parentTaskId: z.number().int().nullable().optional(),
+  expectedParentProjectId: z.number().int().positive().optional(),
   title: z.string().min(1, "Task title must not be empty."),
   notes: z.string().optional(),
   kind: z.enum(taskKinds).optional(),
@@ -263,6 +264,7 @@ export const createTaskSchema = z.object({
 export const createChildTaskSchema = createTaskSchema.omit({
   projectId: true,
   parentTaskId: true,
+  expectedParentProjectId: true,
 });
 
 export const taskStepBatchSchema = z.object({

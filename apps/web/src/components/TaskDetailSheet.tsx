@@ -114,6 +114,7 @@ export function TaskDetailSheet() {
   const [criteriaError, setCriteriaError] = useState<string | null>(null);
   const [titleEditing, setTitleEditing] = useState(false);
   const [notesEditing, setNotesEditing] = useState(false);
+  const [appendHeader, setAppendHeader] = useState<HTMLElement | null>(null);
   const [attachmentOpen, setAttachmentOpen] = useState(false);
   const [lifecycleOpen, setLifecycleOpen] = useState(false);
   const statusActionsId = useId();
@@ -561,6 +562,34 @@ export function TaskDetailSheet() {
             />
 
             </DetailActionMenu>
+            {titleEditing ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!titleIsValid || !titleDirty || savingTextFields || taskMutationPending}
+                onClick={() =>
+                  void saveContentField("title").then((saved) => {
+                    if (saved) setTitleEditing(false);
+                  })
+                }
+              >
+                {strings.save}
+              </button>
+            ) : null}
+            {notesEditing ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!notesDirty || savingTextFields || taskMutationPending}
+                onClick={() =>
+                  void saveContentField("notes").then((saved) => {
+                    if (saved) setNotesEditing(false);
+                  })
+                }
+              >
+                {strings.saveNotes}
+              </button>
+            ) : <span ref={setAppendHeader} />}
           </>
         ) : null
       }
@@ -598,18 +627,6 @@ export function TaskDetailSheet() {
                     onClick={cancelTitleEdit}
                   >
                     {strings.cancel}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={!titleIsValid || !titleDirty || savingTextFields}
-                    onClick={() =>
-                      void saveContentField("title").then((saved) => {
-                        if (saved) setTitleEditing(false);
-                      })
-                    }
-                  >
-                    {strings.save}
                   </button>
                 </div>
               </>
@@ -884,7 +901,7 @@ export function TaskDetailSheet() {
                 />
               ) : null}
             </div>
-            <NotesAppend key={task.id} disabled={readOnlyInspection || notesEditing || savingTextFields || taskMutationPending} onAppend={async content => {
+            <NotesAppend key={task.id} primaryActionContainer={appendHeader} disabled={readOnlyInspection || notesEditing || savingTextFields || taskMutationPending} onAppend={async content => {
               const opening = contentOpeningRef.current;
               const updated = await taskActions.appendNotes(task, content);
               if (opening !== contentOpeningRef.current) return false;
@@ -916,18 +933,6 @@ export function TaskDetailSheet() {
                     onClick={cancelNotesEdit}
                   >
                     {strings.cancel}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={!notesDirty || savingTextFields}
-                    onClick={() =>
-                      void saveContentField("notes").then((saved) => {
-                        if (saved) setNotesEditing(false);
-                      })
-                    }
-                  >
-                    {strings.saveNotes}
                   </button>
                 </div>
               </>

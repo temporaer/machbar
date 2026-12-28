@@ -51,6 +51,10 @@ export function DestinationPicker({
   noneLabel,
   autoFocus = false,
   disabled = false,
+  searchToBrowse = false,
+  keepNoneVisible = false,
+  searchLabel,
+  searchPlaceholder,
 }: {
   kind: DestinationKind;
   /** Visible + accessible name of the picker, e.g. "Projekt wählen". */
@@ -63,6 +67,12 @@ export function DestinationPicker({
   /** Focus the search field when a picker is the immediate next capture step. */
   autoFocus?: boolean;
   disabled?: boolean;
+  /** Show the complete list only after a search is entered. */
+  searchToBrowse?: boolean;
+  /** Keep the no-destination choice visible while filtering. */
+  keepNoneVisible?: boolean;
+  searchLabel?: string;
+  searchPlaceholder?: string;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -79,16 +89,21 @@ export function DestinationPicker({
   );
 
   const rest = useMemo(() => {
+    if (searchToBrowse && !needle) {
+      return options.filter((option) =>
+        option.id === value && !recents.some((recent) => recent.id === option.id),
+      );
+    }
     const recentIds = new Set(recents.map((option) => option.id));
     return options.filter(
       (option) =>
         !recentIds.has(option.id) && matches(option, needle, locale),
     );
-  }, [locale, options, recents, needle]);
+  }, [locale, options, recents, needle, searchToBrowse, value]);
 
-  const noneVisible =
-    !needle || noneLabel.toLocaleLowerCase(locale).includes(needle);
-  const nothingToShow = !noneVisible && recents.length === 0 && rest.length === 0;
+  const noneMatches = !needle || noneLabel.toLocaleLowerCase(locale).includes(needle);
+  const noneVisible = keepNoneVisible || noneMatches;
+  const nothingToShow = Boolean(needle) && !noneMatches && recents.length === 0 && rest.length === 0;
 
   const row = (id: number | null, title: string, subtitle?: string | null) => (
     <button
@@ -113,8 +128,13 @@ export function DestinationPicker({
         disabled={disabled}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder={strings.searchDestinationPlaceholder}
-        aria-label={strings.searchDestination}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+          }
+        }}
+        placeholder={searchPlaceholder ?? strings.searchDestinationPlaceholder}
+        aria-label={searchLabel ?? strings.searchDestination}
         autoFocus={autoFocus}
         autoComplete="off"
       />

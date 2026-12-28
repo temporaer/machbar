@@ -33,61 +33,51 @@ export function IntakeWorkItemContentEditor({
   allowDestination?: boolean;
 }) {
   const strings = useStrings();
-  const [titleEditing, setTitleEditing] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(item.title);
-  const [notesEditing, setNotesEditing] = useState(false);
-  const [notesDraft, setNotesDraft] = useState(item.notes ?? "");
+  const [editing, setEditing] = useState<"title" | "notes" | null>(null);
+  const [draft, setDraft] = useState("");
   const path = ["workItems", index];
 
   return (
-    <BottomSheet title={`${strings.edit}: ${item.title}`} onClose={onClose}>
+    <BottomSheet
+      title={`${strings.edit}: ${item.title}`}
+      onClose={onClose}
+      headerActions={editing ? (
+        <>
+          <button type="button" className="btn btn-primary" onClick={() => {
+            onChange(editing === "title" ? { ...item, title: draft } : { ...item, notes: draft || null });
+            setEditing(null);
+          }}>
+            {strings.save}
+          </button>
+          <button type="button" className="btn" onClick={() => setEditing(null)}>
+            {strings.cancel}
+          </button>
+        </>
+      ) : null}
+    >
       <div className="stack intake-edit-sheet">
         <section className="intake-authored-field">
           <div className="intake-authored-heading">
             <strong>{strings.intakeProposalTitle}</strong>
-            {!titleEditing ? (
+            {!editing ? (
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => {
-                  setTitleDraft(item.title);
-                  setTitleEditing(true);
+                  setDraft(item.title);
+                  setEditing("title");
                 }}
               >
                 {strings.edit}
               </button>
             ) : null}
           </div>
-          {titleEditing ? (
-            <>
-              <input
-                aria-label={strings.intakeProposalTitle}
-                value={titleDraft}
-                onChange={(event) => setTitleDraft(event.target.value)}
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    onChange({ ...item, title: titleDraft });
-                    setTitleEditing(false);
-                  }}
-                >
-                  {strings.save}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setTitleDraft(item.title);
-                    setTitleEditing(false);
-                  }}
-                >
-                  {strings.cancel}
-                </button>
-              </div>
-            </>
+          {editing === "title" ? (
+            <input
+              aria-label={strings.intakeProposalTitle}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
           ) : (
             <p>{item.title}</p>
           )}
@@ -149,49 +139,21 @@ export function IntakeWorkItemContentEditor({
         <section className="intake-authored-field">
           <div className="intake-authored-heading">
             <strong>{strings.notes}</strong>
-            {!notesEditing ? (
+            {!editing ? (
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => {
-                  setNotesDraft(item.notes ?? "");
-                  setNotesEditing(true);
+                  setDraft(item.notes ?? "");
+                  setEditing("notes");
                 }}
               >
                 {strings.edit}
               </button>
             ) : null}
           </div>
-          {notesEditing ? (
-            <>
-              <MarkdownEditor
-                aria-label={strings.notes}
-                value={notesDraft}
-                onChange={setNotesDraft}
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    onChange({ ...item, notes: notesDraft || null });
-                    setNotesEditing(false);
-                  }}
-                >
-                  {strings.save}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setNotesDraft(item.notes ?? "");
-                    setNotesEditing(false);
-                  }}
-                >
-                  {strings.cancel}
-                </button>
-              </div>
-            </>
+          {editing === "notes" ? (
+            <MarkdownEditor aria-label={strings.notes} value={draft} onChange={setDraft} />
           ) : item.notes?.trim() ? (
             <MarkdownNotes value={item.notes} />
           ) : (
