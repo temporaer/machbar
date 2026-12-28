@@ -13,6 +13,7 @@ export function IntakeComposer({
   active = true,
   primaryActionContainer,
   onPendingChange,
+  onDirtyChange,
   mediaSource = false,
 }: {
   initialFile?: File | null;
@@ -23,6 +24,7 @@ export function IntakeComposer({
   active?: boolean;
   primaryActionContainer?: HTMLElement | null;
   onPendingChange?: (pending: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   mediaSource?: boolean;
 }) {
   const strings = useStrings();
@@ -31,6 +33,8 @@ export function IntakeComposer({
     initialFile ? [initialFile] : [],
   );
   const seededFile = useRef(initialFile);
+  const dirty = text !== "" || files.length > 0;
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     const previous = seededFile.current;
     if (previous === initialFile) return;

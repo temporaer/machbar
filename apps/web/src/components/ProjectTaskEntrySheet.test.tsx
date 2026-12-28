@@ -36,7 +36,9 @@ describe("explicit project task entry", () => {
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(screen.getAllByPlaceholderText("Schritt …")[1]).toHaveFocus());
     await title("Two");
-    await userEvent.click(screen.getByRole("button", { name: "2 Aufgaben hinzufügen" }));
+    const create = screen.getByRole("button", { name: "2 Aufgaben hinzufügen" });
+    expect(create.closest(".sheet-header")).not.toBeNull();
+    await userEvent.click(create);
     await waitFor(() => expect(mocked.createTaskStepBatchForProject).toHaveBeenCalledTimes(1));
     expect(mocked.createTaskStepBatchForProject.mock.calls[0]![1].steps).toEqual([{ title: "One" }, { title: "Two" }]);
     expect(await screen.findByText("One")).toBeVisible(); expect(screen.getByText("Two")).toBeVisible();

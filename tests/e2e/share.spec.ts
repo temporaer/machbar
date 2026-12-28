@@ -21,7 +21,7 @@ async function createReference(
 async function stageShare(
   page: Page,
   memberId: number,
-  options: { title: string; url: string; text?: string; recentTargetIds?: number[] },
+  options: { title: string; url: string; text?: string; recentTargetIds?: number[]; filename?: string },
 ) {
   const id = `share-${randomUUID()}`;
   await page.addInitScript(({ identity, recentTargetIds }) => {
@@ -37,7 +37,7 @@ async function stageShare(
   });
   await page.goto("/");
   await page.evaluate(
-    async ({ shareId, title, url, text }) =>
+    async ({ shareId, title, url, text, filename }) =>
       new Promise<void>((resolve, reject) => {
         const request = indexedDB.open("machbar-share-targets", 1);
         request.onupgradeneeded = () => {
@@ -54,7 +54,7 @@ async function stageShare(
             title,
             text,
             url,
-            files: [],
+            files: filename ? [new File(["source"], filename, { type: "application/pdf" })] : [],
           });
           transaction.oncomplete = () => {
             database.close();
@@ -64,10 +64,42 @@ async function stageShare(
         };
         request.onerror = () => reject(request.error);
       }),
-    { shareId: id, title: options.title, url: options.url, text: options.text ?? "" },
+    { shareId: id, title: options.title, url: options.url, text: options.text ?? "", filename: options.filename },
   );
   await page.goto(`/?shareId=${id}#/share`);
 }
+
+test("Share keeps an edited source and its file after returning from review", async ({ page, request }) => {
+  const member = await (await request.post("/api/members", {
+    data: { name: `Review ${randomUUID()}` },
+  })).json();
+  const id = randomUUID();
+  const submissions: string[] = [];
+  await page.route("**/api/intake", async route => {
+    submissions.push(route.request().postDataBuffer()!.toString("utf8"));
+    await route.fulfill({ status: 201, json: { id } });
+  });
+  await page.route(`**/api/intake/${id}`, route => route.fulfill({ json: {
+    id, status: "queued", revision: 1, draft: null, attachments: [],
+    homeAssistant: { workerOnline: true }, paperlessAvailable: false,
+  } }));
+  await stageShare(page, member.id, { title: "Document", url: "https://example.test/document", filename: "source.pdf" });
+  await page.getByRole("button", { name: "Anmerkung hinzufügen" }).click();
+  await page.getByLabel("Notiz").fill("Keep this annotation");
+  await page.getByRole("button", { name: "Speichern", exact: true }).click();
+  await page.getByRole("button", { name: "Mit KI verarbeiten" }).click();
+  const process = page.getByRole("button", { name: "Verarbeiten", exact: true });
+  await process.click();
+  await page.getByRole("button", { name: "Zurück zur Quelle" }).click();
+  await expect(page.getByText("Keep this annotation")).toBeVisible();
+  await expect(process).toBeFocused();
+  expect(new URL(page.url()).search).toBe("");
+  expect(submissions).toHaveLength(1);
+  await process.click();
+  await expect.poll(() => submissions.length).toBe(2);
+  expect(submissions[1]).toContain("source.pdf");
+  expect(submissions[1]).toContain("Keep this annotation");
+});
 
 test("English dark mode keeps recent Share and Quick Add controls reachable by keyboard", async ({ page, request }) => {
   const member = await (await request.post("/api/members", {
@@ -150,10 +182,6 @@ test("keeps a task draft after a stale calendar conflict", async ({ page, reques
     await page.getByRole("button", { name: "Notizziel suchen …" }).click();
     await page.getByLabel("Notizziele durchsuchen").fill(taskTitle);
     await page.getByRole("button", { name: new RegExp(taskTitle) }).click();
-    const update = await request.patch(`/api/tasks/${task.id}`, {
-      headers, data: { title: "Kalenderziel geändert", expectedRevision: task.revision },
-    });
-    expect(update.status()).toBe(200);
     await page.getByRole("button", { name: "An Notizen anhängen" }).click();
     await expect(page.getByRole("button", { name: "Erstellen" })).toHaveCount(0);
     await page.setViewportSize({ width: testInfo.project.name === "desktop-chrome" ? 1000 : 360, height: 320 });
@@ -165,6 +193,11 @@ test("keeps a task draft after a stale calendar conflict", async ({ page, reques
       expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(320);
     }
     expect((await page.locator(".share-body").boundingBox())!.height).toBeGreaterThan(100);
+    // Change the target after the conflict has captured the revision being confirmed.
+    const update = await request.patch(`/api/tasks/${task.id}`, {
+      headers, data: { title: "Kalenderziel geändert", expectedRevision: task.revision },
+    });
+    expect(update.status()).toBe(200);
     await useCalendar.click();
     await expect(page.getByRole("alert")).toContainText("auf einem anderen Gerät geändert");
     await expect(page.getByText("Zusätzliche Anmerkung")).toBeVisible();

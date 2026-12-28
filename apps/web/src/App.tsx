@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, RouterProvider, createHashRouter, useLocation } from "react-router-dom";
+import { Navigate, Route, RouterProvider, createHashRouter, useLocation } from "react-router-dom";
 import { useState, type ReactNode } from "react";
 import { IdentityProvider, useIdentity } from "./lib/identity";
 import { RefreshProvider } from "./lib/refresh";
@@ -39,7 +39,7 @@ import { DebugPage } from "./pages/DebugPage";
 import { HomeAssistantPage } from "./pages/HomeAssistantPage";
 import { McpPage } from "./pages/McpPage";
 import { AiContextPage } from "./pages/AiContextPage";
-import { IntakeReviewPage } from "./pages/IntakeReviewPage";
+import { IntakeRoutes } from "./components/IntakeRoutes";
 import { LocaleProvider } from "./lib/locale";
 import { ThemeProvider } from "./lib/theme";
 import { SwipeCoachProvider } from "./lib/swipeCoach";
@@ -90,7 +90,7 @@ function Shell() {
     <div className="app-shell">
       <main className="app-main">
         <IdentityGate>
-          <Routes>
+          <IntakeRoutes>
             <Route path="/" element={<Navigate to="/today" replace />} />
             <Route path="/today" element={<TodayPage />} />
             <Route path="/inbox" element={<InboxPage />} />
@@ -124,10 +124,9 @@ function Shell() {
               }
             />
             <Route path="/share" element={<SharePage />} />
-            <Route path="/intake/:id" element={<IntakeReviewPage />} />
             <Route path="/tasks/:id" element={<TaskDeepLinkPage />} />
             <Route path="*" element={<Navigate to="/today" replace />} />
-          </Routes>
+          </IntakeRoutes>
           <TaskDetailHost />
           <TaskWorkflowHost />
           <ProjectWorkflowHost />

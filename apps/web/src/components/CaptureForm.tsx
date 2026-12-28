@@ -10,6 +10,7 @@ import { MarkdownEditor } from "./MarkdownEditor";
 import { HumanDateInput } from "./HumanDateInput";
 import { PendingMaterialPreview } from "./PendingMaterialPreview";
 import { useLocale } from "../lib/locale";
+import { formatExactLocalDate } from "../lib/relativeDate";
 import { useAsync } from "../lib/useAsync";
 import {
   autoResolvedCaptureTokens,
@@ -21,6 +22,7 @@ import {
   type ResolvedCaptureToken,
 } from "../lib/captureSyntax";
 import { MemberChoiceGroup } from "./MemberChoiceGroup";
+import { PriorityChoiceGroup } from "./PriorityChoiceGroup";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
 
 export type CaptureResult =
@@ -32,6 +34,7 @@ export type CaptureResult =
 
 export type CaptureFormProps = {
   onSavingChange?: (saving: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   initialTitle?: string;
   initialNotes?: string;
   initialDueDate?: string | null;
@@ -67,6 +70,7 @@ export type CaptureFormProps = {
 export function CaptureForm({
   mode = "standard",
   onSavingChange,
+  onDirtyChange,
   initialTitle = "",
   initialNotes = "",
   initialDueDate = null,
@@ -101,6 +105,8 @@ export function CaptureForm({
   const [notes, setNotes] = useState(initialNotes);
   const [dueDate, setDueDate] = useState<string | null>(initialDueDate);
   const [dueDateValid, setDueDateValid] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const [priority, setPriority] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const focusAfterSave = useRef<number | undefined | null>(null);
   const [error, setError] = useState<{ message: string; draftKey: number | undefined } | null>(null);
@@ -111,6 +117,9 @@ export function CaptureForm({
     "member" | "context" | "schedule" | "project" | null
   >(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const dirty = title !== initialTitle || notes !== initialNotes || dueDate !== initialDueDate ||
+    !dueDateValid || selectedTokens.length > 0 || priority !== null || projectDestinationOverride !== undefined;
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     const previousTitle = previousInitialTitle.current;
     if (previousTitle === initialTitle) return;
@@ -191,6 +200,7 @@ export function CaptureForm({
     ...(defaultScope ? { scope: defaultScope } : {}),
     dueDate: syntaxMetadata.dueDate ?? dueDate,
     scheduledDate: syntaxMetadata.scheduledDate ?? null,
+    ...(priority !== null ? { priority } : {}),
     ...(syntaxMetadata.size !== undefined ? { size: syntaxMetadata.size } : {}),
     ...(syntaxMetadata.tagIds.length ? { tagIds: syntaxMetadata.tagIds } : {}),
     ...(syntaxMetadata.contextIds.length
@@ -206,7 +216,7 @@ export function CaptureForm({
   const needsClarification =
     isThought || (effectiveProjectId === null && (parentTaskId ?? null) === null);
   const createTask = async () => {
-    if (!capturedTitle || saving) return;
+    if (!capturedTitle || saving || !dueDateValid) return;
     const intentKey = thoughtDraft?.key;
     const intent = creationIntents.current.get(intentKey) ?? {};
     creationIntents.current.set(intentKey, intent);
@@ -385,7 +395,35 @@ export function CaptureForm({
             ))}
           </div>
         ) : null}
-        {!isThought ? <div className="capture-modifiers" role="group" aria-label={strings.captureModifiers}>
+        {!isThought ? <div className="capture-modifiers">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={saving}
+            aria-expanded={openModifier === "project"}
+            onClick={() => setOpenModifier(openModifier === "project" ? null : "project")}
+          >
+            + {strings.project}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={saving || !dueDateValid}
+            aria-expanded={expanded}
+            onClick={() => {
+              setExpanded(!expanded);
+              setOpenModifier(null);
+            }}
+          >
+            {strings.captureModifiers}
+          </button>
+        </div> : null}
+        {!isThought ? <p className="capture-destination" aria-live="polite">
+          {strings.captureDestination}: {effectiveProject?.title ?? strings.inbox}
+          {priority !== null ? ` · ${strings.priority}: ${priority}` : null}
+          {!showDueDate && dueDate ? ` · ${strings.due}: ${formatExactLocalDate(dueDate, locale)}` : null}
+        </p> : null}
+        {expanded ? <div className="capture-modifiers" role="group" aria-label={strings.captureModifiers}>
           <button
             type="button"
             className="btn btn-sm"
@@ -410,18 +448,7 @@ export function CaptureForm({
           >
             + {strings.schedule}
           </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={saving}
-            onClick={() => setOpenModifier(openModifier === "project" ? null : "project")}
-          >
-            + {strings.project}
-          </button>
         </div> : null}
-        {!isThought ? <p className="capture-destination" aria-live="polite">
-          {strings.captureDestination}: {effectiveProject?.title ?? strings.inbox}
-        </p> : null}
         {openModifier === "member" ? (
           <MemberChoiceGroup
             label={strings.member}
@@ -530,7 +557,13 @@ export function CaptureForm({
           />
         </div>
       ) : null}
-      {showDueDate ? (
+      {expanded ? (
+        <div className="field">
+          <span>{strings.priority}</span>
+          <PriorityChoiceGroup value={priority} disabled={saving} onChange={setPriority} />
+        </div>
+      ) : null}
+      {showDueDate || expanded ? (
         <div className="field">
           <label htmlFor="capture-due">{strings.due}</label>
           <HumanDateInput

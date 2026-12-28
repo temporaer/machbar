@@ -1,7 +1,7 @@
 import { markdownValue, setMarkdownValue } from "../test/markdownEditor";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharePage } from "./SharePage";
 import { api } from "../lib/api";
@@ -77,15 +77,16 @@ const emptyAgenda = {
 };
 
 function renderPage() {
-  return render(
-    <MemoryRouter>
+  const router = createMemoryRouter([{
+    path: "*", element: (
       <RefreshProvider>
         <SharePage />
         <RefreshButton />
         <CurrentPath />
       </RefreshProvider>
-    </MemoryRouter>,
-  );
+    ),
+  }]);
+  return render(<RouterProvider router={router} />);
 }
 
 function RefreshButton() {
@@ -945,6 +946,7 @@ describe("SharePage", () => {
     await userEvent.clear(screen.getByLabelText("Nur Titel reicht"));
     await userEvent.type(screen.getByLabelText("Nur Titel reicht"), "Eigener Entwurf");
     setMarkdownValue(screen.getByLabelText("Notizen"), "Meine Notizen");
+    await userEvent.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
     await userEvent.click(screen.getByRole("button", { name: "+ Person" }));
     await userEvent.click(screen.getByRole("button", { name: "Mira" }));
     const titleInput = screen.getByLabelText("Nur Titel reicht");

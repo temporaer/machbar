@@ -11,12 +11,13 @@ import { MarkdownEditor } from "./MarkdownEditor";
 import { MaterialDestination, useFilingTargets } from "./MaterialDestination";
 
 export function MaterialCapture({
-  projectId, defaultScope, pending, onPendingChange, header, prepareNotes, onSaved,
+  projectId, defaultScope, pending, onPendingChange, onDirtyChange, header, prepareNotes, onSaved,
 }: {
   projectId: number | null;
   defaultScope: "work" | undefined;
   pending: boolean;
   onPendingChange: (value: boolean) => void;
+  onDirtyChange: (value: boolean) => void;
   header: HTMLElement | null;
   prepareNotes: (notes: string) => Promise<string>;
   onSaved: (task: Awaited<ReturnType<typeof fileMaterial>>) => void;
@@ -27,6 +28,8 @@ export function MaterialCapture({
   const formId = useId();
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
+  const dirty = title !== "" || notes !== "";
+  useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   const [error, setError] = useState<string | null>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
   useEffect(() => {

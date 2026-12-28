@@ -1846,6 +1846,10 @@ Global material capture starts in `QuickAdd` but keeps the selected browser
 `File` local. The task and Material forms keep independent drafts and share
 Quick Add's deferred upload, so abandoning capture before commit creates no
 Paperless document. Successful uploads are retained across create retries.
+The Direct editor exposes project selection immediately. Its additional
+details disclosure retains owner, context, scheduling, deadline and optional
+priority while collapsed. `PriorityChoiceGroup` is shared with the task
+priority editor; no selection means no priority, not a default ranking.
 `MaterialCapture` takes literal title and notes and preselects the launching
 project only once, after a successful read. It never parses task modifiers or
 falls back to standalone material. Project promotion remains the separate `task.convertToProject`
@@ -1892,6 +1896,16 @@ to the existing task-create command. Its transaction rejects a parent that is no
 longer reference material in that project, before any write or notification;
 the user must choose a destination again after a conflict. Ordinary child
 creation remains unchanged.
+
+`IntakeRoutes` retains the initiating route in memory only while its own
+intake is being reviewed. The identity gate owns this lifetime. The original
+forms stay mounted, including local files, crop results, modifiers and creation
+intents. Suspended sheets leave the modal stack, focus trap and viewport
+listeners. Returning restores the source without applying the proposal.
+Leaving the flow or consuming the result releases the source; drafts are not
+copied into URLs, browser history or storage and cannot survive a reload.
+`CaptureExitGuard` protects edited drafts from accidental close, navigation
+and unload. Discard never creates a task, uploads a file or starts processing.
 
 ---
 
@@ -2434,11 +2448,30 @@ border-box sheet is capped at 92% of that visible area. Its header stays visible
 while the content scrolls independently and retains safe-area padding. Long
 headings are visually limited to two lines without shortening the accessible
 dialog name, leaving space for header controls and content.
-Quick Add places its active Create or Process action in that header while
-the corresponding form retains submission and pending-state ownership.
-Other existing footer actions, including planning's sticky Save/Cancel and its
-Save/Discard/Stay confirmation, retain their current semantics and placement;
-auditing the remaining form actions remains separate work.
+Quick Add places its active Create, Process or Material action and mode
+selector in that header. The form retains submission and pending-state
+ownership. A submit button outside its form uses the HTML `form` attribute;
+shared editors can portal the active command into the header instead.
+
+Dialog inventory by action placement:
+
+- **Persistent primary action:** Quick Add, new project, task planning and
+  clarification, task detail title/notes/append, tag editing, attachment
+  search, crop, project task entry, task split, moves and conversions,
+  project activation and custom deferral, project AI prompt, work clarification,
+  cleanup, goal and intervention inputs, completion with criteria/open tasks,
+  intake work-item and calendar content, and intake change requests. Share
+  uses its own page header; intake review keeps approval above the proposals.
+- **Immediate choices:** owner, member, contexts, tags, priority, deadline,
+  structure and intake property editors commit or navigate on selection.
+  Search results and inline criterion rows keep their own contextual actions;
+  there is no additional sheet-wide Save.
+- **Context and safeguards:** menus, keyboard help, workflow errors, camera
+  shutter, child policy, project deletion choices, goal conclusion and compact
+  delete/discard confirmations keep actions beside the relevant information.
+  They do not require text entry. Planning's Save/Discard/Stay decision stays
+  in its own stacked sheet. Close does not stand in for destructive consent.
+
 Unsupported browsers keep the fixed full-viewport
 CSS fallback. Each stacked sheet owns and cleans up its listener pair; focus
 and modal isolation keep their existing shared stack behavior.
@@ -2453,7 +2486,8 @@ https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport.
 Manual mobile release checks (real keyboard required; DOM mocks cannot verify
 keyboard geometry):
 - Android Chrome and installed PWA: open Inbox Quick Add, focus title, type,
-  scroll to Erstellen and submit without dismissing the keyboard.
+  scroll the body and submit from the header without dismissing the keyboard.
+  See the [device checklist](loop-engineering.md#android-capture-and-share-device-checklist).
 - Expand modifiers/suggestions and use long notes; verify all controls remain
   reachable by scrolling and safe-area padding remains visible.
 - Dismiss/reopen the keyboard, rotate with it open, close/reopen Quick Add;
@@ -2500,8 +2534,8 @@ remain independent.
 The project Add tasks launcher lives beside the summary/task count, rather than
 being duplicated beneath Notes and Outcome. It still dispatches `story.planWork`
 and returns focus to its opener. The section order remains Notes, Outcome, Tasks.
-Quick Add similarly puts its existing full-width Create before secondary
-processing/media actions, without changing shared thought/Share capture layouts.
+Quick Add keeps the active action above the mode selector without changing
+guided thought capture.
 The waiting planner places its existing revisit summary/Edit before follow-up
 Save; the shared date editor and separate general-planning commit remain intact.
 Review suppresses a duplicate suggested inspection only for self-target

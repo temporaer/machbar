@@ -1,0 +1,46 @@
+import { useContext, useEffect } from "react";
+import { useBeforeUnload, useBlocker } from "react-router-dom";
+import { useStrings } from "../lib/strings";
+import { IntakeSourceSuspended } from "../lib/intakeSource";
+import { BottomSheet } from "./BottomSheet";
+
+interface ExitRequest {
+  pending: boolean;
+  onDiscard?: () => void;
+  onStay?: () => void;
+}
+
+export function CaptureExitGuard(props: ExitRequest) {
+  const suspended = useContext(IntakeSourceSuspended);
+  return suspended ? null : <ActiveCaptureExitGuard {...props} />;
+}
+
+function ActiveCaptureExitGuard({ pending, onDiscard, onStay }: ExitRequest) {
+  const strings = useStrings();
+  const blocker = useBlocker(({ nextLocation, historyAction }) =>
+    historyAction !== "PUSH" || nextLocation.state?.intakeReviewPath !== nextLocation.pathname,
+  );
+  useBeforeUnload(event => event.preventDefault());
+  useEffect(() => {
+    if (pending && blocker.state === "blocked") blocker.reset();
+  }, [blocker, pending]);
+  if (pending || (!onDiscard && blocker.state !== "blocked")) return null;
+  const stay = () => {
+    if (blocker.state === "blocked") blocker.reset();
+    onStay?.();
+  };
+  return (
+    <BottomSheet title={strings.projectAiPromptDiscardTitle} onClose={stay} stackPriority={2}>
+      <div className="stack">
+        <p>{strings.captureDiscardWarning}</p>
+        <div className="row">
+          <button type="button" className="btn" onClick={stay}>{strings.projectAiPromptKeepEditing}</button>
+          <button type="button" className="btn" onClick={() => {
+            if (blocker.state === "blocked") blocker.proceed();
+            else onDiscard?.();
+          }}>{strings.discard}</button>
+        </div>
+      </div>
+    </BottomSheet>
+  );
+}

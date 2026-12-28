@@ -1331,7 +1331,7 @@ test("pending detail writes retain enabled disclosure navigation and modal bound
   const patch = page.waitForRequest(request =>
     request.url().endsWith(`/api/tasks/${item.id}`) && request.method() === "PATCH",
   );
-  await titleField.getByRole("button", { name: "Speichern", exact: true }).click();
+  await page.locator(".sheet-header").getByRole("button", { name: "Speichern", exact: true }).click();
   await patch;
 
   const content = page.locator("fieldset.task-detail-content");
@@ -2019,6 +2019,11 @@ test("Quick Add files literal material under the exact nested target without rep
   await dialog.getByRole("searchbox").fill(folder.title);
   await dialog.getByRole("button", { name: new RegExp(folder.title) }).click();
   await expect(dialog.locator(".share-current-destination")).toContainText(`${project.title} › ${folder.title}`);
+  await dialog.getByRole("button", { name: "Ziel suchen …" }).click();
+  await dialog.getByRole("searchbox").fill(project.title);
+  await dialog.getByRole("searchbox").press("Enter");
+  await expect(dialog.getByRole("textbox", { name: "Titel", exact: true })).toHaveValue(title);
+  await expect(dialog.locator(".share-current-destination")).toContainText(folder.title);
   const save = dialog.locator(".sheet-header").getByRole("button", { name: "Als Material speichern" });
   await expect(save).toBeInViewport({ ratio: 1 });
   const created = page.waitForResponse(r => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
@@ -2028,6 +2033,8 @@ test("Quick Add files literal material under the exact nested target without rep
   const saved = await response.json();
   const persisted = await page.request.get(`/api/tasks/${saved.id}`);
   expect(await persisted.json()).toMatchObject({ kind: "reference", title, projectId: project.id, parentTaskId: folder.id });
+  await dialog.getByRole("button", { name: "Ansehen", exact: true }).click();
+  await dialog.getByRole("button", { name: "Weiter bearbeiten" }).click();
   await dialog.getByRole("button", { name: "Direkt" }).click();
   await expect(dialog.locator("#capture-title")).toHaveValue("Task draft");
 });
@@ -2084,6 +2091,59 @@ test("Quick Add keeps Create in its header and preserves capture alternatives", 
   await expect(dialog.getByRole("button", { name: "Öffnen", exact: true })).toBeVisible();
   const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
   expect(inbox.filter((item: { title: string }) => item.title === title)).toHaveLength(1);
+});
+
+test("Quick Add brings manual and assisted drafts back from review and protects dirty exits", async ({ page }) => {
+  const id = randomUUID();
+  const title = `Manual ${randomUUID()}`;
+  const text = "Review this\nwithout creating anything\n".repeat(40);
+  const bodies: string[] = [];
+  let taskWrites = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/tasks") taskWrites++;
+  });
+  await page.route("**/api/intake", async route => {
+    bodies.push(route.request().postDataBuffer()!.toString("utf8"));
+    await route.fulfill({ status: 201, json: { id } });
+  });
+  await page.route(`**/api/intake/${id}`, route => route.fulfill({ json: {
+    id, status: "queued", revision: 1, text, draft: null, attachments: [],
+    homeAssistant: { workerOnline: true }, paperlessAvailable: false,
+  } }));
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.locator("#capture-title").fill(title);
+  await dialog.getByRole("button", { name: "Zusätzliche Angaben" }).click();
+  await dialog.getByRole("button", { name: "1 – höchste" }).click();
+  const notes = dialog.getByRole("textbox", { name: "Notizen" });
+  await notes.focus();
+  await page.keyboard.insertText("Manual notes");
+  await dialog.getByRole("button", { name: "Text / KI" }).click();
+  const source = dialog.getByRole("textbox", { name: "Text", exact: true });
+  await source.fill(text);
+  await dialog.locator(".intake-composer input[type=file]").setInputFiles({
+    name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.from("notes source"),
+  });
+  await dialog.getByRole("button", { name: "Verarbeiten", exact: true }).click();
+  await expect(page.getByText("Die Verarbeitung wartet auf Home Assistant.")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toContain("notes.pdf");
+  await page.getByRole("button", { name: "Zurück zur Quelle" }).click();
+  await expect(source).toHaveValue(text);
+  await expect(dialog.getByText("notes.pdf")).toBeVisible();
+  await dialog.getByRole("button", { name: "Direkt" }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await expect(notes).toHaveText("Manual notes");
+  await expect(dialog.getByRole("button", { name: "1 – höchste" })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Weiter bearbeiten" }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await dialog.getByRole("button", { name: "Schließen", exact: true }).first().click();
+  await page.getByRole("button", { name: "Verwerfen", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(taskWrites).toBe(0);
 });
 
 test("Quick Add media keeps explicit actions and drafts across failure", async ({ page }) => {

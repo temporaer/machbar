@@ -3355,18 +3355,6 @@ details[open] > .disclosure-summary::after {
   font-size: 0.8rem;
 }
 
-.task-planning-actions {
-  position: sticky;
-  bottom: calc(-1 * (24px + env(safe-area-inset-bottom)));
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin: 4px -18px calc(-1 * (24px + env(safe-area-inset-bottom)));
-  padding: 10px 18px calc(14px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--color-border);
-  background: var(--color-surface);
-}
-
 @media (max-width: 380px) {
   .task-planning-datetime {
     flex-direction: column;
@@ -4829,10 +4817,6 @@ details[open] > .disclosure-summary::after {
   gap: 10px;
 }
 
-.intake-review {
-  padding-bottom: 156px;
-}
-
 .cleanup-round-card-heading {
   display: flex;
   flex-direction: column;
@@ -5054,11 +5038,10 @@ details[open] > .disclosure-summary::after {
 
 .intake-approval-bar {
   position: sticky;
-  bottom: calc(var(--nav-height) + env(safe-area-inset-bottom) + 8px);
+  top: env(safe-area-inset-top, 0px);
   z-index: 5;
   min-width: 0;
-  margin: 4px -12px -8px;
-  padding: 12px;
+  padding: 8px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
@@ -5067,7 +5050,8 @@ details[open] > .disclosure-summary::after {
 
 .intake-approval-actions {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -5132,16 +5116,6 @@ details[open] > .disclosure-summary::after {
 
 .intake-error-group {
   min-width: 0;
-}
-
-@media (max-width: 520px) {
-  .intake-approval-actions {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .intake-discard-button {
-    order: 2;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -106,8 +106,12 @@ Record an idea, request, link, or commitment without completing a form first.
 The `+` button opens **Direkt** with the title field and **Erstellen** in the
 sheet header. **Text / KI** opens assisted intake; **Foto / Datei** offers
 attachment capture and a choice between manual filing and **Verarbeiten**.
-Switching modes keeps both drafts and selected files until the capture sheet
-closes. Every task capture uses the existing
+**Zusätzliche Angaben** reveals person, context, planning, priority and
+deadline. Priority stays unset unless chosen. Switching modes retains drafts
+and selected files. Remove a staged attachment to exclude it from submission.
+**Zurück zur Quelle** returns from review to the live draft without creating
+suggested tasks. An unsaved draft can be kept open or explicitly discarded;
+this does not store a draft across app restarts. Every task capture uses the existing
 canonical task-creation operation. Global captures go to **Eingang** as
 unclassified items; captures made inside a project inherit that destination,
 which can be changed in the composer. After capture, the form resets and shows

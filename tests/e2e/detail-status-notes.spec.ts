@@ -193,13 +193,19 @@ for (const role of ["task", "project"] as const) {
     await section.getByRole("button", { name: "Bearbeiten", exact: true }).click();
     await editor.press("ControlOrMeta+A");
     await page.keyboard.insertText("Short note with a [link](https://example.com/).");
-    await section.getByRole("button", { name: "Notizen speichern", exact: true }).click();
+    const actions = role === "task" ? page.locator(".sheet-header") : section;
+    if (role === "task") {
+      await page.setViewportSize({ width: 360, height: 320 });
+      await page.locator(".sheet-body").evaluate(body => { body.scrollTop = body.scrollHeight; });
+      await expect(actions.getByRole("button", { name: "Notizen speichern" })).toBeInViewport({ ratio: 1 });
+    }
+    await actions.getByRole("button", { name: "Notizen speichern", exact: true }).click();
     await expect(section.getByRole("link", { name: "link", exact: true })).toBeVisible();
     await expect(more).toHaveCount(0);
     expect(await preview.evaluate(node => getComputedStyle(node).opacity)).toBe("1");
     await section.getByRole("button", { name: "Notiz hinzufügen", exact: true }).click();
     await section.getByRole("textbox", { name: "Notiz hinzufügen", exact: true }).fill("Appended context");
-    await section.getByRole("button", { name: "Notiz hinzufügen", exact: true }).click();
+    await actions.getByRole("button", { name: "Notiz hinzufügen", exact: true }).click();
     await expect(section).toContainText("Appended context");
     await expect(section).toContainText("Short note");
   });

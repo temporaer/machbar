@@ -15,6 +15,7 @@ import { IntakeComposer } from "./IntakeComposer";
 import { PendingMaterialPreview } from "./PendingMaterialPreview";
 import { useWorkItemCommands } from "../lib/useWorkItemCommands";
 import { MaterialCapture } from "./MaterialCapture";
+import { CaptureExitGuard } from "./CaptureExitGuard";
 
 /**
  * Global quick-add: a single always-reachable floating button. Essential
@@ -64,6 +65,12 @@ export function QuickAdd({
     material: boolean;
   } | null>(null);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [taskDirty, setTaskDirty] = useState(false);
+  const [materialDirty, setMaterialDirty] = useState(false);
+  const [textDirty, setTextDirty] = useState(false);
+  const [mediaDirty, setMediaDirty] = useState(false);
+  const [exit, setExit] = useState<"close" | "view" | null>(null);
+  const dirty = taskDirty || materialDirty || textDirty || mediaDirty || pendingFile !== null;
   const [cropTarget, setCropTarget] = useState<{
     file: File;
     onApply?: (croppedFile: File) => void;
@@ -76,9 +83,10 @@ export function QuickAdd({
   const uploadedAttachmentRef =
     useRef<Promise<UploadedPaperlessAttachment> | null>(null);
   const { bump } = useRefresh();
-  const openCapture = useCallback(() => {
+  const openCapture = useCallback((intent?: "material") => {
     if (pendingRef.current) return;
-    setCaptureStep("form");
+    if (intent === "material") setMaterialOpened(true);
+    setCaptureStep(intent ?? "form");
     setMediaIntent(null);
     setOpen(true);
   }, []);
@@ -96,8 +104,13 @@ export function QuickAdd({
     return () => scope.setCaptureOpen(null);
   }, [scope, openCapture]);
 
-  const close = (captured = false) => {
+  const close = (action: "close" | "view") => {
     if (pendingRef.current) return;
+    setExit(null);
+    setTaskDirty(false);
+    setMaterialDirty(false);
+    setTextDirty(false);
+    setMediaDirty(false);
     setOpen(false);
     setMaterialOpened(false);
     setLatestCapture(null);
@@ -105,7 +118,13 @@ export function QuickAdd({
     clearFile();
     setCropTarget(null);
     setCameraOpen(false);
-    if (autoOpen) onAutoOpenClose?.(captured);
+    if (autoOpen) onAutoOpenClose?.(action === "view");
+    if (action === "view" && latestCapture) dispatch({ type: "task.open", taskId: latestCapture.id });
+  };
+  const requestClose = (action: "close" | "view") => {
+    if (pendingRef.current) return;
+    if (dirty) setExit(action);
+    else close(action);
   };
 
   const selectMaterial = (event: ChangeEvent<HTMLInputElement>) => {
@@ -157,7 +176,7 @@ export function QuickAdd({
       {open ? (
         <BottomSheet
           title={captureStep === "material" ? strings.shareIntentMaterial : strings.captureTask}
-          onClose={close}
+          onClose={() => requestClose("close")}
           closeDisabled={pending}
           labelledBy="quick-add-title"
           headerActions={<span ref={setHeaderActionContainer} />}
@@ -223,12 +242,7 @@ export function QuickAdd({
                 type="button"
                 className="btn btn-sm"
                 disabled={pending}
-                onClick={() => {
-                  if (pendingRef.current) return;
-                  const taskId = latestCapture.id;
-                  close(true);
-                  dispatch({ type: "task.open", taskId });
-                }}
+                onClick={() => requestClose("view")}
               >
                 {latestCapture.material ? strings.viewMaterial : strings.openCapturedItem}
               </button>
@@ -236,6 +250,7 @@ export function QuickAdd({
           ) : null}
           <IntakeComposer
             active={captureStep === "intake"}
+            onDirtyChange={setTextDirty}
             onPendingChange={updatePending}
             primaryActionContainer={headerActionContainer}
             initialFile={pendingFile}
@@ -273,6 +288,7 @@ export function QuickAdd({
           <IntakeComposer
             active={captureStep === "media" && mediaIntent === "assisted"}
             mediaSource
+            onDirtyChange={setMediaDirty}
             initialFile={pendingFile}
             onPendingChange={updatePending}
             primaryActionContainer={headerActionContainer}
@@ -286,6 +302,7 @@ export function QuickAdd({
           {materialOpened ? (
             <div hidden={captureStep !== "material"}>
               <MaterialCapture
+                onDirtyChange={setMaterialDirty}
                 projectId={projectId}
                 defaultScope={defaultScope}
                 pending={pending}
@@ -303,6 +320,8 @@ export function QuickAdd({
           <div hidden={captureStep === "material" || captureStep === "intake" || (captureStep === "media" && mediaIntent !== "manual")}>
             <CaptureForm
               key={captureFormKey}
+              autoFocus={captureStep === "form"}
+              onDirtyChange={setTaskDirty}
               onSavingChange={updatePending}
               primaryActionContainer={captureStep === "form" || (captureStep === "media" && mediaIntent === "manual") ? headerActionContainer : null}
               projectId={projectId}
@@ -312,7 +331,7 @@ export function QuickAdd({
                 ? { prepareNotes: prepareMaterialNotes }
                 : {})}
               {...(defaultScope ? { defaultScope } : {})}
-              onCancel={close}
+              onCancel={() => requestClose("close")}
               onCaptured={(result) => {
                 bump();
                 setLatestCapture({ id: result.task.id, title: result.task.title, material: false });
@@ -322,6 +341,13 @@ export function QuickAdd({
             />
           </div>
         </BottomSheet>
+      ) : null}
+      {open && (dirty || pending || exit) ? (
+        <CaptureExitGuard
+          pending={pending}
+          onStay={() => setExit(null)}
+          {...(exit ? { onDiscard: () => close(exit) } : {})}
+        />
       ) : null}
       {cropTarget ? (
         <ImageCropSheet

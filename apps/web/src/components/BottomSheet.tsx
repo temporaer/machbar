@@ -1,7 +1,8 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useContext, useId, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useStrings } from "../lib/strings";
+import { IntakeSourceSuspended } from "../lib/intakeSource";
 import { IconActionButton } from "./IconActionButton";
 
 type SheetEntry = {
@@ -203,7 +204,7 @@ function registerSheet(entry: SheetEntry) {
   }
 }
 
-function unregisterSheet(id: symbol) {
+function unregisterSheet(id: symbol, restoreFocus = true) {
   const index = sheetStack.findIndex((entry) => entry.id === id);
   if (index < 0) return;
 
@@ -225,7 +226,7 @@ function unregisterSheet(id: symbol) {
   }
 
   if (
-    wasTop &&
+    restoreFocus && wasTop &&
     entry.opener?.isConnected &&
     entry.opener !== document.body
   ) {
@@ -260,6 +261,7 @@ export function BottomSheet({
   stackPriority?: number;
 }) {
   const strings = useStrings();
+  const suspended = useContext(IntakeSourceSuspended);
   const internalHeadingId = useId();
   const headingId = labelledBy ?? internalHeadingId;
   const idRef = useRef(Symbol("bottom-sheet"));
@@ -276,6 +278,7 @@ export function BottomSheet({
   onCloseRef.current = onClose;
 
   useLayoutEffect(() => {
+    if (suspended) return;
     const rememberFocus = (event: FocusEvent) => {
       if (event.target instanceof HTMLElement) lastFocusedElement = event.target;
     };
@@ -290,11 +293,12 @@ export function BottomSheet({
       document.removeEventListener("pointerdown", rememberInteraction, true);
       document.removeEventListener("keydown", rememberInteraction, true);
     };
-  }, []);
+  }, [suspended]);
 
   // Keep the scroll container inside the visible viewport, including browsers
   // whose soft keyboard resizes only the visual (not layout) viewport.
   useLayoutEffect(() => {
+    if (suspended) return;
     const backdrop = backdropRef.current;
     const viewport = window.visualViewport;
     if (!backdrop || !viewport) return;
@@ -315,9 +319,10 @@ export function BottomSheet({
         backdrop.style.removeProperty(`--sheet-viewport-${dimension}`);
       }
     };
-  }, []);
+  }, [suspended]);
 
   useLayoutEffect(() => {
+    if (suspended) return;
     const dialog = dialogRef.current;
     const backdrop = backdropRef.current;
     if (!dialog || !backdrop) return;
@@ -332,8 +337,8 @@ export function BottomSheet({
       close: () => onCloseRef.current(),
       initialFocus,
     });
-    return () => unregisterSheet(idRef.current);
-  }, []);
+    return () => unregisterSheet(idRef.current, !backdrop.hidden);
+  }, [suspended]);
 
   useLayoutEffect(() => {
     updateSheetPriority(idRef.current, stackPriority);
@@ -342,6 +347,7 @@ export function BottomSheet({
   return createPortal(
     <div
       ref={backdropRef}
+      hidden={suspended}
       className="sheet-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget && topSheet()?.id === idRef.current) onClose();

@@ -48,7 +48,15 @@ export function ProjectActivationSheet({
     }
   };
 
-  return <BottomSheet title={action === "reopen" ? strings.reopen : strings.activateStory} onClose={() => { if (!saving) onClose(); }}>
+  return <BottomSheet
+    title={action === "reopen" ? strings.reopen : strings.activateStory}
+    onClose={() => { if (!saving) onClose(); }}
+    headerActions={
+      <button type="button" className="btn btn-primary" disabled={saving || !ready || !!readError || loading} onClick={() => void submit()}>
+        {saving ? strings.saving : action === "reopen" ? strings.reopen : strings.activateStory}
+      </button>
+    }
+  >
     <div className="stack">
       {story ? <>
         <p className="text-muted">{story.title}</p>
@@ -69,9 +77,6 @@ export function ProjectActivationSheet({
       </> : loading ? <p role="status">{strings.loading}</p> : null}
       <div className="row">
         <button type="button" className="btn" disabled={saving} onClick={onClose}>{strings.cancel}</button>
-        <button type="button" className="btn btn-primary" disabled={saving || !ready || !!readError || loading} onClick={() => void submit()}>
-          {saving ? strings.saving : action === "reopen" ? strings.reopen : strings.activateStory}
-        </button>
       </div>
     </div>
   </BottomSheet>;

@@ -120,6 +120,12 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
   return (
     <BottomSheet
       title={`${strings.convertToProject}: ${currentTask.title}`}
+      headerActions={!blockReason ? (
+        <>
+          <button type="button" className="btn btn-sm btn-primary" disabled={busy || hierarchyPending || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("backlog")}>{strings.convertToProjectBacklog}</button>
+          <button type="button" className="btn btn-sm" disabled={busy || hierarchyPending || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("active")}>{strings.convertToProjectActive}</button>
+        </>
+      ) : null}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -156,10 +162,6 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
                 </select>
               </label>
             ))}
-            <div className="capture-shape-actions">
-              <button type="button" className="btn btn-primary capture-shape-action" disabled={busy || hierarchyPending || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("backlog")}>{strings.convertToProjectBacklog}</button>
-              <button type="button" className="btn capture-shape-action" disabled={busy || hierarchyPending || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("active")}>{strings.convertToProjectActive}</button>
-            </div>
           </>
         )}
         {error ? (

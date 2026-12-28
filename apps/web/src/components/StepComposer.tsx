@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CreateTaskStepBatchInput } from "../lib/api";
 import { localizedErrorMessage } from "../lib/errorMessage";
 import { useStrings } from "../lib/strings";
@@ -22,6 +23,7 @@ export function StepComposer({
   label,
   placeholder,
   submitLabel,
+  primaryActionContainer,
   onSubmit,
   onCancel,
   onDraftChange,
@@ -34,6 +36,7 @@ export function StepComposer({
   label: string;
   placeholder: string;
   submitLabel: string | ((count: number) => string);
+  primaryActionContainer?: HTMLElement | null;
   draftKey?: string;
   onSubmit: (steps: StepDraft[]) => Promise<void | boolean>;
   onCancel?: () => void;
@@ -43,6 +46,7 @@ export function StepComposer({
   submitDisabled?: boolean;
 }) {
   const strings = useStrings();
+  const formId = useId();
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -120,7 +124,7 @@ export function StepComposer({
   };
 
   const submit = async () => {
-    if (savingRef.current || steps.length === 0) return;
+    if (savingRef.current || submitDisabled || steps.length === 0) return;
     const submittedDraft = persistedDraft.current;
     savingRef.current = true;
     setSaving(true);
@@ -147,8 +151,15 @@ export function StepComposer({
     }
   };
 
+  const action = (
+    <button type="submit" form={formId} className="btn btn-primary" disabled={saving || steps.length === 0 || submitDisabled}>
+      {saving ? strings.saving : typeof submitLabel === "function" ? submitLabel(steps.length) : submitLabel}
+    </button>
+  );
+
   return (
     <form
+      id={formId}
       className="stack step-composer"
       aria-label={label}
       aria-busy={saving}
@@ -206,12 +217,13 @@ export function StepComposer({
         </div>
       ))}
       {error ? <div className="task-row-error" role="alert"><span>{strings.error}</span><span className="text-muted">{error}</span></div> : null}
-      <div className="row">
-        {onCancel ? <button type="button" className="btn" disabled={saving} onClick={onCancel}>{strings.cancel}</button> : null}
-        <button type="submit" className="btn btn-primary" disabled={saving || steps.length === 0 || submitDisabled}>
-          {saving ? strings.saving : typeof submitLabel === "function" ? submitLabel(steps.length) : submitLabel}
-        </button>
-      </div>
+      {primaryActionContainer ? createPortal(action, primaryActionContainer) : null}
+      {onCancel || !primaryActionContainer ? (
+        <div className="row">
+          {onCancel ? <button type="button" className="btn" disabled={saving} onClick={onCancel}>{strings.cancel}</button> : null}
+          {!primaryActionContainer ? action : null}
+        </div>
+      ) : null}
     </form>
   );
 }

@@ -174,6 +174,10 @@ export function MaterialDestination({
               value={materialQuery}
               placeholder={strings.searchDestinationPlaceholder}
               disabled={disabled}
+              onKeyDown={event => {
+                // Search must not submit Quick Add to the previously selected destination.
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+              }}
               onChange={(event) => setMaterialQuery(event.target.value)}
             />
           </label>

@@ -77,6 +77,23 @@ describe("CaptureForm", () => {
     );
   });
 
+  it("retains explicit priority and deadline while additional details are collapsed", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Prüfen" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const details = screen.getByRole("button", { name: "Zusätzliche Angaben" });
+    expect(screen.queryByRole("group", { name: "Priorität" })).not.toBeInTheDocument();
+    await user.click(details);
+    expect(screen.getByRole("button", { name: "Keine" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "1 – höchste" }));
+    await user.type(screen.getByLabelText("Fällig"), "15.09.2027");
+    await user.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ priority: 1, dueDate: "2027-09-15" }), expect.any(Object),
+    );
+  });
+
   it("submits an initial deadline for a new Task", async () => {
     render(
       <CaptureForm
@@ -229,6 +246,7 @@ describe("CaptureForm", () => {
       />,
     );
 
+    await userEvent.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
     await userEvent.click(screen.getByRole("button", { name: "+ Person" }));
     await userEvent.click(screen.getByRole("button", { name: "Sarah" }));
     await waitFor(() =>
@@ -255,6 +273,7 @@ describe("CaptureForm", () => {
       />,
     );
 
+    await userEvent.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
     await userEvent.click(screen.getByRole("button", { name: "+ Planen" }));
     await userEvent.click(screen.getByRole("button", { name: "Heute" }));
     await waitFor(() =>

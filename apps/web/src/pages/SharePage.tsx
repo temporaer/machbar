@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, type CreationIntent } from "../lib/api";
 import { useRefresh } from "../lib/refresh";
+import { useIdentity } from "../lib/identity";
 import {
   appendTextBlock,
   parseWebShareTarget,
@@ -18,6 +19,7 @@ import {
 import { useStrings } from "../lib/strings";
 import type { Strings } from "../lib/strings";
 import { CaptureForm, type CaptureResult } from "../components/CaptureForm";
+import { CaptureExitGuard } from "../components/CaptureExitGuard";
 import { ErrorState, LoadingState } from "../components/AsyncStates";
 import { useLocale } from "../lib/locale";
 import {
@@ -26,7 +28,7 @@ import {
   localizedErrorMessage,
 } from "../lib/errorMessage";
 import { parseGoogleCalendarShare } from "../lib/googleCalendarShare";
-import { useStartIntake } from "../lib/useStartIntake";
+import { useIntakeSourceSuspended, useStartIntake } from "../lib/useStartIntake";
 import { formatExactLocalDate } from "../lib/relativeDate";
 import {
   deletePendingShareTarget,
@@ -79,6 +81,7 @@ function shareSourcePreview(source: string, strings: Strings): string {
 
 export function SharePage() {
   const strings = useStrings();
+  const { membersLoading } = useIdentity();
   const navigate = useNavigate();
   const [pendingId] = useState(
     () => new URLSearchParams(window.location.search).get("shareId"),
@@ -94,6 +97,8 @@ export function SharePage() {
   );
 
   useEffect(() => {
+    // The identity provider remounts the route when the saved member resolves.
+    if (membersLoading) return;
     if (pendingId) {
       readPendingShareTarget(pendingId)
         .then((target) => {
@@ -107,12 +112,13 @@ export function SharePage() {
     }
     if (!window.location.search) return;
     window.history.replaceState(
-      null,
+      window.history.state,
       "",
       `${window.location.pathname}${window.location.hash}`,
     );
-  }, [pendingId, shareError, strings]);
+  }, [membersLoading, pendingId, shareError, strings]);
 
+  if (membersLoading) return <LoadingState />;
   if (pendingError) {
     return (
       <div className="share-page stack">
@@ -167,6 +173,11 @@ function SharePageContent({
   const navigate = useNavigate();
   const { bump } = useRefresh();
   const { start: startIntake, pending: intakePending, error: intakeError } = useStartIntake();
+  const suspended = useIntakeSourceSuspended();
+  const processButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!suspended) processButton.current?.focus();
+  }, [suspended]);
   const captureDraft = useMemo(
     () => shareTargetToCaptureDraft(incoming, locale),
     [incoming, locale],
@@ -187,6 +198,7 @@ function SharePageContent({
   const [captureVisited, setCaptureVisited] = useState(false);
   const [intent, setIntent] = useState<"material" | "task" | "note" | "ai" | null>(null);
   const [captureSaving, setCaptureSaving] = useState(false);
+  const [taskDirty, setTaskDirty] = useState(false);
   const [primaryActionContainer, setPrimaryActionContainer] = useState<HTMLDivElement | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const [noteEditing, setNoteEditing] = useState(false);
@@ -294,7 +306,7 @@ function SharePageContent({
   const clearPendingShare = () => {
     if (!pendingId) return;
     window.history.replaceState(
-      null,
+      window.history.state,
       "",
       `${window.location.pathname}${window.location.hash}`,
     );
@@ -431,10 +443,7 @@ function SharePageContent({
       shareContentText(),
       note.trim(),
     );
-    void startIntake({ text, files: incoming.files })
-      .then((started) => {
-        if (started) clearPendingShare();
-      })
+    void startIntake({ text, files: incoming.files }, clearPendingShare)
       .catch(() => undefined);
   };
 
@@ -488,6 +497,9 @@ function SharePageContent({
   const interactionsBusy = busyKey !== null || intakePending || captureSaving;
   const captureControlsDisabled = interactionsBusy || captureOpen;
   const editing = contentEditing || noteEditing;
+  const dirty = taskDirty || titleDraft !== captureDraft.title || sourceDraft !== shareTargetToSource(incoming) ||
+    note !== "" || (contentEditing && (titleEditDraft !== titleDraft || sourceEditDraft !== sourceDraft)) ||
+    (noteEditing && noteEditDraft !== note);
   const materialTargetUnavailable =
     selectedMaterialKey !== null && selectedMaterialTarget === null;
   const noteTargetUnavailable = selectedNoteKey !== null && selectedNoteTarget === null;
@@ -495,6 +507,7 @@ function SharePageContent({
 
   return (
     <div ref={pageRef} className="share-page share-workspace">
+      {dirty || interactionsBusy ? <CaptureExitGuard pending={interactionsBusy} /> : null}
       <header className={`share-action-header${pendingConflict ? " is-conflict" : ""}`}>
         <h1>{strings.shareWithMachbar}</h1>
         <div ref={setPrimaryActionContainer} className="share-primary-action">
@@ -548,7 +561,7 @@ function SharePageContent({
             </button>
           ) : null}
           {!pendingConflict && !editing && intent === "ai" ? (
-            <button type="button" className="btn btn-primary" disabled={interactionsBusy || editing} onClick={processShared}>
+            <button ref={processButton} type="button" className="btn btn-primary" disabled={interactionsBusy || editing} onClick={processShared}>
               {intakePending ? strings.intakeStarting : strings.intakeProcess}
             </button>
           ) : null}
@@ -781,6 +794,7 @@ function SharePageContent({
             autoFocus={false}
             primaryActionContainer={captureOpen && !pendingConflict ? primaryActionContainer : null}
             onSavingChange={setCaptureSaving}
+            onDirtyChange={setTaskDirty}
             initialTitle={titleDraft}
             initialNotes={sourceDraft}
             initialDueDate={calendarDueDate}

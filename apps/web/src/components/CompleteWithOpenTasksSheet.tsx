@@ -50,8 +50,35 @@ export function CompleteWithOpenTasksSheet({
     setCheckedIds((previous) => new Set([...previous, ...checked]));
   }, [criteria]);
 
+  const complete = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onComplete({
+        expectedRevision: story.revision,
+        criteriaToCheck: [...checkedIds].filter((id) => unchecked.some((criterion) => criterion.id === id)),
+        expectedTaskRevisions: taskSnapshot,
+        descendantResolutions: branches.map((task) => ({ taskId: task.id, action: resolutions[task.id]!, expectedRevision: task.revision })),
+      });
+      onClose();
+    } catch (cause) {
+      setError(localizedErrorMessage(cause, strings));
+      onRefresh?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <BottomSheet title={`${strings.completeProjectAction}: ${story.title}`} onClose={() => { if (!busy) onClose(); }}>
+    <BottomSheet
+      title={`${strings.completeProjectAction}: ${story.title}`}
+      onClose={() => { if (!busy) onClose(); }}
+      headerActions={
+        <button type="button" className="btn btn-primary" disabled={!ready || busy} onClick={() => void complete()}>
+          {busy ? strings.saving : strings.completeProjectAction}
+        </button>
+      }
+    >
       <div className="stack">
         {criteria.length > 0 ? (
           <section className="stack">
@@ -95,29 +122,6 @@ export function CompleteWithOpenTasksSheet({
           </section>
         ) : null}
         {error ? <p className="capture-error" role="alert">{error}</p> : null}
-        <button
-          type="button"
-          className="btn btn-primary btn-block"
-          disabled={!ready || busy}
-          onClick={async () => {
-            setBusy(true);
-            setError(null);
-            try {
-              await onComplete({
-                expectedRevision: story.revision,
-                criteriaToCheck: [...checkedIds].filter((id) => unchecked.some((criterion) => criterion.id === id)),
-                expectedTaskRevisions: taskSnapshot,
-                descendantResolutions: branches.map((task) => ({ taskId: task.id, action: resolutions[task.id]!, expectedRevision: task.revision })),
-              });
-              onClose();
-            } catch (cause) {
-              setError(localizedErrorMessage(cause, strings));
-              onRefresh?.();
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >{busy ? strings.saving : strings.completeProjectAction}</button>
         <button type="button" className="btn btn-block" disabled={busy} onClick={onClose}>{strings.close}</button>
       </div>
     </BottomSheet>

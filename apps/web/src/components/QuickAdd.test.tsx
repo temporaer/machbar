@@ -322,6 +322,23 @@ describe("QuickAdd", () => {
     expect(screen.getByTestId("open-task-id")).toHaveTextContent("77");
   });
 
+  it("does not upload or file under the preselected project on Enter in destination search", async () => {
+    const user = userEvent.setup();
+    mockedApi.getProjects.mockResolvedValue([
+      makeProject({ id: 7, title: "Reise" }), makeProject({ id: 8, title: "Archiv" }),
+    ]);
+    renderQuickAddInStory(7);
+    await openCapture();
+    await user.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf", { type: "application/pdf" }));
+    await user.type(await openMaterial(), "Rechnung");
+    await user.click(screen.getByRole("button", { name: "Ziel suchen …" }));
+    await user.type(screen.getByRole("searchbox"), "Archiv");
+    expect(fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" })).toBe(false);
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Archiv/ })).toBeEnabled();
+  });
+
   it("keeps task modifiers separate and requires reselection after a nested target moves", async () => {
     const user = userEvent.setup();
     const folder = makeTask({ id: 21, title: "Belege", projectId: 7, kind: "reference" });
@@ -1125,6 +1142,8 @@ describe("QuickAdd", () => {
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Second");
     expect(previous).toBeEnabled();
     await user.click(previous);
+    expect(screen.getByTestId("open-task-id")).toHaveTextContent("none");
+    await user.click(screen.getByRole("button", { name: "Verwerfen" }));
     expect(screen.getByTestId("open-task-id")).toHaveTextContent("76");
   });
 
@@ -1202,6 +1221,7 @@ describe("QuickAdd", () => {
     expect(screen.getByRole("button", { name: "Erstellen" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Foto zuschneiden" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
     expect(screen.queryByPlaceholderText("Was ist zu tun?")).not.toBeInTheDocument();
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
@@ -1252,6 +1272,11 @@ describe("QuickAdd", () => {
       new File(["source"], "old.pdf", { type: "application/pdf" }),
     );
     await user.click(screen.getByRole("button", { name: "Schließen" }));
+    await user.click(screen.getByRole("button", { name: "Weiter bearbeiten" }));
+    expect(screen.getByLabelText("Text")).toHaveValue("Old draft");
+    expect(screen.getByText("old.pdf")).toBeVisible();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Verwerfen" }));
     await openCapture();
     await user.click(screen.getByRole("button", { name: "Text / KI" }));
     expect(screen.getByLabelText("Text")).toHaveValue("");

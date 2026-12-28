@@ -42,6 +42,7 @@ vi.mock("../lib/api", () => ({
     createProject: vi.fn(),
     getTags: vi.fn(),
     getProjects: vi.fn(),
+    searchTasks: vi.fn(),
     getHomeAssistantStatus: vi.fn(),
     getTask: vi.fn(),
     updateTask: vi.fn(),
@@ -956,6 +957,7 @@ describe("ProjectDetailPage task explanations", () => {
     mockedApi.getProjects.mockResolvedValue([
       makeProject({ id: 42, title: "Umzug" }),
     ]);
+    mockedApi.searchTasks.mockResolvedValue([parent, material, actionBelowMaterial]);
     renderProjectRoute("/projects/42");
 
     const taskSection = (await screen.findByRole("button", {
@@ -984,8 +986,10 @@ describe("ProjectDetailPage task explanations", () => {
     });
     await waitFor(() => expect(addMaterial).toBeEnabled());
     await userEvent.click(addMaterial);
-    expect(await screen.findByRole("dialog", { name: strings.quickAdd })).toBeVisible();
-    expect(screen.getByText("Ziel: Umzug")).toBeVisible();
+    const dialog = await screen.findByRole("dialog", { name: strings.shareIntentMaterial });
+    expect(within(dialog).getByRole("button", { name: strings.saveAsMaterial })).toBeDisabled();
+    const destination = within(dialog).getByText(`${strings.shareCurrentDestination}:`);
+    await waitFor(() => expect(destination).toHaveTextContent(`${strings.shareCurrentDestination}: Umzug`));
   });
 
   it("shows the Material section when a project contains only material", async () => {

@@ -74,7 +74,13 @@ export function MoveProjectSheet({ story, onClose, onFailure, isCurrent = () => 
     } finally { setBusy(false); }
   };
   const excluded = new Set([story.id, ...(source?.hierarchyRevisions ?? []).filter((entry) => !source?.ancestors?.some((parent) => parent.id === entry.id)).map((entry) => entry.id)]);
-  return <BottomSheet title={strings.moveProjectTitle} onClose={() => { if (!busy) onClose(); }}>
+  return <BottomSheet
+    title={strings.moveProjectTitle}
+    onClose={() => { if (!busy) onClose(); }}
+    headerActions={
+      <button type="button" className="btn btn-primary" disabled={busy || loading || !source || (parentId !== null && !destination)} onClick={() => void submit()}>{strings.moveHere}</button>
+    }
+  >
     <div className="stack">
       <p className="text-muted">{story.title}</p>
       <p className="text-muted">{strings.projectSubtreeHint}</p>
@@ -82,7 +88,6 @@ export function MoveProjectSheet({ story, onClose, onFailure, isCurrent = () => 
         options={projects.filter((project) => project.scope === story.scope && !excluded.has(project.id)).map(({ id, title }) => ({ id, title }))}
         disabled={busy} value={parentId} onChange={setParentId} noneLabel={strings.noProject} /> : null}
       {error ? <p role="alert">{strings.moveFailed}: {error}</p> : null}
-      <button type="button" className="btn btn-primary" disabled={busy || loading || !source || (parentId !== null && !destination)} onClick={() => void submit()}>{strings.moveHere}</button>
       <button type="button" className="btn" disabled={busy} onClick={onClose}>{strings.cancel}</button>
     </div>
   </BottomSheet>;

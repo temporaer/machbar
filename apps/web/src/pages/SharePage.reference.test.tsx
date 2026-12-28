@@ -1,7 +1,7 @@
 import { markdownValue } from "../test/markdownEditor";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharePage } from "./SharePage";
 import { api } from "../lib/api";
@@ -65,13 +65,10 @@ const emptyAgenda = {
 };
 
 function renderPage() {
-  return render(
-    <MemoryRouter>
-      <RefreshProvider>
-        <SharePage />
-      </RefreshProvider>
-    </MemoryRouter>,
-  );
+  const router = createMemoryRouter([{
+    path: "*", element: <RefreshProvider><SharePage /></RefreshProvider>,
+  }]);
+  return render(<RouterProvider router={router} />);
 }
 
 async function openMaterialSearch() {
