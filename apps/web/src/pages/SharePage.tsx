@@ -331,6 +331,9 @@ function SharePageContent({
     : null;
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureVisited, setCaptureVisited] = useState(false);
+  const [intent, setIntent] = useState<"material" | "task" | "note" | "ai" | null>(null);
+  const [captureSaving, setCaptureSaving] = useState(false);
+  const [primaryActionContainer, setPrimaryActionContainer] = useState<HTMLDivElement | null>(null);
   const [noteEditing, setNoteEditing] = useState(false);
   const [contentEditing, setContentEditing] = useState(false);
   const [materialSearchOpen, setMaterialSearchOpen] = useState(false);
@@ -699,7 +702,7 @@ function SharePageContent({
 
   const loading = projectsState.loading || tasksState.loading;
   const loadError = projectsState.error || tasksState.error;
-  const interactionsBusy = busyKey !== null || intakePending;
+  const interactionsBusy = busyKey !== null || intakePending || captureSaving;
   const captureControlsDisabled = interactionsBusy || captureOpen;
   const editing = contentEditing || noteEditing;
   const materialTargetUnavailable =
@@ -709,7 +712,31 @@ function SharePageContent({
 
   return (
     <div className="share-page stack">
-      <h1>{strings.shareWithMachbar}</h1>
+      <header className="share-action-header">
+        <h1>{strings.shareWithMachbar}</h1>
+        <div ref={setPrimaryActionContainer} className="share-primary-action">
+          {!pendingConflict && intent === "material" ? (
+            <button type="button" className="btn btn-primary" disabled={
+              interactionsBusy || loading || editing || !titleDraft.trim() || !selectedMaterialTarget || materialTargetUnavailable
+            } onClick={() => void saveAsMaterial()}>
+              {busyKey === "material" ? strings.shareSavingMaterial : strings.shareSaveAsMaterial}
+            </button>
+          ) : null}
+          {!pendingConflict && intent === "note" ? (
+            <button type="button" className="btn btn-primary" disabled={
+              interactionsBusy || loading || editing || !selectedNoteTarget || noteTargetUnavailable
+            } onClick={() => { if (selectedNoteTarget) appendTo(selectedNoteTarget); }}>
+              {busyKey === selectedNoteTarget?.key ? strings.sharing : selectedNoteTarget
+                ? strings.shareAppendToDestination(selectedNoteTarget.path) : strings.shareAppendNotes}
+            </button>
+          ) : null}
+          {!pendingConflict && intent === "ai" ? (
+            <button type="button" className="btn btn-primary" disabled={interactionsBusy || editing} onClick={processShared}>
+              {intakePending ? strings.intakeStarting : strings.intakeProcess}
+            </button>
+          ) : null}
+        </div>
+      </header>
       <section className="card stack share-preview">
         <div className="share-preview-content">
           <h2 className="share-preview-title">{titleDraft || strings.sharedContent}</h2>
@@ -851,6 +878,30 @@ function SharePageContent({
       </section>
       {!pendingConflict ? (
         <>
+          <div className="share-intents" role="group" aria-label={strings.shareIntentHeading}>
+            {([
+              ["material", strings.shareIntentMaterial],
+              ["task", strings.shareIntentTask],
+              ["note", strings.shareIntentNote],
+              ["ai", strings.shareProcessWithAi],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className="btn"
+                aria-pressed={intent === value}
+                disabled={interactionsBusy || editing}
+                onClick={() => {
+                  setIntent(value);
+                  setCaptureOpen(value === "task");
+                  if (value === "task") setCaptureVisited(true);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {intent === "material" ? (
           <section
             className="section stack share-material-destination"
             aria-labelledby="share-destinations-heading"
@@ -922,31 +973,9 @@ function SharePageContent({
                 ) : null}
               </div>
             ) : null}
-            <button
-              type="button"
-              className="btn btn-primary btn-block share-save-material"
-              disabled={
-                captureControlsDisabled ||
-                loading ||
-                editing ||
-                !titleDraft.trim() ||
-                !selectedMaterialTarget ||
-                materialTargetUnavailable
-              }
-              onClick={() => void saveAsMaterial()}
-            >
-              {busyKey === "material"
-                ? strings.shareSavingMaterial
-                : strings.shareSaveAsMaterial}
-            </button>
           </section>
-
-          <details className="share-more-actions">
-            <summary>
-              <span>{strings.shareMoreActions}</span>
-              <span className="share-more-hint">{strings.shareMoreActionsHint}</span>
-            </summary>
-            <div className="stack share-more-content">
+          ) : null}
+          {intent === "note" ? (
               <section className="stack share-note-destination" aria-labelledby="share-note-heading">
                 <h2 className="section-title" id="share-note-heading">
                   {strings.shareNoteTargetsHeading}
@@ -1008,47 +1037,8 @@ function SharePageContent({
                     ) : null}
                   </div>
                 ) : null}
-                <button
-                  type="button"
-                  className="btn btn-block"
-                  disabled={
-                    captureControlsDisabled ||
-                    loading ||
-                    editing ||
-                    !selectedNoteTarget ||
-                    noteTargetUnavailable
-                  }
-                  onClick={() => {
-                    if (selectedNoteTarget) appendTo(selectedNoteTarget);
-                  }}
-                >
-                  {busyKey === selectedNoteTarget?.key
-                    ? strings.sharing
-                    : selectedNoteTarget
-                      ? strings.shareAppendToDestination(selectedNoteTarget.path)
-                      : strings.shareAppendNotes}
-                </button>
               </section>
-              <button
-                type="button"
-                className="btn btn-block"
-                disabled={captureControlsDisabled || loading || editing}
-                onClick={() => {
-                  setCaptureVisited(true);
-                  setCaptureOpen(true);
-                }}
-              >
-                {strings.shareCaptureTask}
-              </button>
-              <button
-                type="button"
-                className="btn btn-block"
-                disabled={captureControlsDisabled || editing}
-                onClick={processShared}
-              >
-                {intakePending ? strings.intakeStarting : strings.shareProcessWithAi}
-              </button>
-            </div>
+          ) : null}
             {captureVisited ? (
               <section
                 hidden={!captureOpen}
@@ -1057,6 +1047,9 @@ function SharePageContent({
               >
                 <h2 className="section-title" id="share-new-heading">{strings.shareCaptureTask}</h2>
                 <CaptureForm
+                  autoFocus={false}
+                  primaryActionContainer={captureOpen ? primaryActionContainer : null}
+                  onSavingChange={setCaptureSaving}
                   initialTitle={titleDraft}
                   initialNotes={sourceDraft}
                   initialDueDate={calendarDueDate}
@@ -1069,12 +1062,11 @@ function SharePageContent({
                       note.trim(),
                     )
                   }
-                  onCancel={() => setCaptureOpen(false)}
+                  onCancel={() => { setCaptureOpen(false); setIntent(null); }}
                   onCaptured={completeCapture}
                 />
               </section>
             ) : null}
-          </details>
         </>
       ) : null}
       {intakeError ? <p className="capture-error" role="alert">{intakeError}</p> : null}

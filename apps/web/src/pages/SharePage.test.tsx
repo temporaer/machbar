@@ -165,6 +165,19 @@ describe("SharePage", () => {
     window.history.replaceState(null, "", "/");
   });
 
+  it("shows all intents without opening a destination or submitting", async () => {
+    window.history.replaceState(null, "", "/?title=Quelle&text=Text#/share");
+    renderPage();
+
+    expect(await screen.findByRole("button", { name: "Material ablegen" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Aufgabe erfassen" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "An Notiz anhängen" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Mit KI verarbeiten" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Ziel suchen …" })).not.toBeInTheDocument();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
+  });
+
   it("prefills the reused Capture editor from a shared page", async () => {
     window.history.replaceState(
       null,
