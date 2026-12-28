@@ -167,12 +167,13 @@ export function CaptureForm({
       ),
     [automaticTokens, selectedTokens, title],
   );
-  const syntaxMetadata = useMemo(
-    () => resolvedCaptureMetadata(resolvedTokens),
-    [resolvedTokens],
-  );
   const deliberateTokens = selectedTokens.filter((token) => title.slice(token.start, token.end) === token.raw);
   const deliberateMetadata = resolvedCaptureMetadata(deliberateTokens);
+  const syntaxMetadata = {
+    ...resolvedCaptureMetadata(resolvedTokens),
+    ...(deliberateMetadata.scheduledDate != null ? { scheduledDate: deliberateMetadata.scheduledDate } : {}),
+    ...(deliberateDueDate && dueDate !== null ? { dueDate } : {}),
+  };
   const readiness = readinessOverride ?? suggestedCaptureReadiness({
     dueDate: deliberateDueDate && dueDateValid && dueDate !== null,
     scheduledDate: deliberateMetadata.scheduledDate != null,

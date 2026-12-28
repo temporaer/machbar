@@ -280,6 +280,10 @@ test("English dark mode keeps recent Share and Quick Add controls reachable by k
   await page.goto("/#/inbox");
   await page.getByRole("button", { name: "Quick add" }).press("Enter");
   const dialog = page.getByRole("dialog", { name: "Capture task" });
+  const active = dialog.getByRole("button", { name: "Active", exact: true });
+  await expect(dialog.getByRole("button", { name: "Inbox", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await active.press("Enter");
+  await expect(active).toHaveAttribute("aria-pressed", "true");
   await dialog.getByRole("button", { name: "Text / AI" }).press("Enter");
   const source = dialog.getByRole("textbox", { name: "Text", exact: true });
   await source.fill("First line\nSecond line\n".repeat(60));

@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureForm } from "./CaptureForm";
+import { resolveScheduleShortcut } from "./ScheduleShortcuts";
 import { api, ApiError } from "../lib/api";
 import { makeProject, makeTask } from "../test/fixtures";
 import { rememberDestination } from "../lib/recentDestinations";
@@ -136,6 +137,27 @@ describe("CaptureForm", () => {
     await user.click(screen.getByRole("button", { name: "+ Planen" }));
     await user.click(screen.getByRole("button", { name: "Heute" }));
     expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "+ Planen" }));
+    expect(screen.getByRole("button", { name: "Heute" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "actionable", scheduledDate: resolveScheduleShortcut("today"), size: "M" }),
+      expect.any(Object),
+    ));
+  });
+
+  it("uses a deliberately edited deadline rather than a prefilled or parsed deadline", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf !2027-01-01" initialDueDate="2027-02-01" showDueDate onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const date = screen.getByLabelText("Fällig");
+    await user.clear(date);
+    await user.type(date, "15.09.2027");
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Aktiv" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "actionable", dueDate: "2027-09-15" }), expect.any(Object),
+    ));
   });
 
   it("retains an explicit active choice and creation intent after a failed submission", async () => {
