@@ -316,6 +316,69 @@ test.describe("Today urgency uses the loaded agenda date", () => {
   });
 });
 
+test("long priority titles leave sheet controls and content usable in a reduced viewport", async ({ page }) => {
+  const title = `Long title ${randomUUID()} ${"word ".repeat(30)}`.trim();
+  const item = await task(page, {
+    title,
+    priority: 3,
+    ownerMemberId: memberIds.get(page)!,
+    ownerInheritanceMode: "explicit",
+  });
+  try {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto("/#/today");
+    const row = page.locator(`[data-workitem-id="${item.id}"]`);
+    await row.locator(".task-row-main").click();
+    const detail = page.getByRole("dialog", { name: "Details" });
+    await page.setViewportSize({ width: 320, height: 320 });
+    const detailHeader = detail.locator(".sheet-header");
+    const detailButtons = detailHeader.getByRole("button");
+    expect(await detailButtons.count()).toBeGreaterThan(1);
+    const detailHeading = (await detailHeader.getByRole("heading").boundingBox())!;
+    const firstDetailButton = (await detailButtons.first().boundingBox())!;
+    expect(firstDetailButton.y).toBeGreaterThanOrEqual(detailHeading.y + detailHeading.height);
+    for (const button of await detailButtons.all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(320);
+    }
+    expect(await detail.locator(".sheet-body").evaluate(element => element.clientHeight)).toBeGreaterThan(60);
+
+    const opener = detail.getByRole("button", { name: /^Priorität:/ });
+    await opener.click();
+    await page.setViewportSize({ width: 320, height: 260 });
+    const sheet = page.getByRole("dialog", { name: `Priorität: ${title}`, exact: true });
+    await expect(sheet).toBeVisible();
+    const close = sheet.getByRole("button", { name: "Schließen", exact: true });
+    const closeBox = (await close.boundingBox())!;
+    expect(closeBox.y).toBeGreaterThanOrEqual(0);
+    expect(closeBox.y + closeBox.height).toBeLessThanOrEqual(260);
+    const headingSize = await sheet.getByRole("heading").evaluate(element => ({
+      height: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(headingSize.scrollHeight).toBeGreaterThan(headingSize.height);
+    const body = sheet.locator(".sheet-body");
+    const bodySize = await body.evaluate(element => ({
+      height: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(bodySize.height).toBeGreaterThan(60);
+    expect(bodySize.scrollHeight).toBeGreaterThan(bodySize.height);
+    await body.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    expect(await body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    expect(Math.abs((await close.boundingBox())!.y - closeBox.y)).toBeLessThan(1);
+    await sheet.getByRole("button", { name: "2", exact: true }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    await expect.poll(async () =>
+      (await (await page.request.get(`/api/tasks/${item.id}`)).json()).priority,
+    ).toBe(2);
+  } finally {
+    await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
 test("canonical priority edits refresh Today’s important-work partition", async ({ page }) => {
   const item = await task(page, {
     title: `Promote after confirmed priority ${randomUUID()}`,

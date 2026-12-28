@@ -2424,7 +2424,9 @@ handoff, preview and privacy-consent semantics are unchanged.
 `BottomSheet` constrains its fixed backdrop to `visualViewport` height/width
 and offsets, updating on resize and scroll while registered or resumed. Its
 border-box sheet is capped at 92% of that visible area. Its header stays visible
-while the content scrolls independently and retains safe-area padding.
+while the content scrolls independently and retains safe-area padding. Long
+headings are visually limited to two lines without shortening the accessible
+dialog name, leaving space for header controls and content.
 Quick Add places its active Create or Process action in that header while
 the corresponding form retains submission and pending-state ownership.
 Other existing footer actions, including planning's sticky Save/Cancel and its

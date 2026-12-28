@@ -3119,7 +3119,12 @@ details[open] > .disclosure-summary::after {
 .sheet-header h2 {
   font-size: 1.15rem;
   margin: 0;
+  flex: 1 1 12rem;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 
