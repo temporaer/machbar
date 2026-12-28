@@ -112,6 +112,55 @@ describe("MCP contract comparison", () => {
       .toEqual(["constructor-tool"]);
   });
 
+  it("compares own tool fields and canonicalizes draft-07 dependencies", () => {
+    const before = buildContract(JSON.parse('{"p":[{"name":"tool","inputSchema":{},"__proto__":{}}]}'));
+    const same = buildContract(JSON.parse('{"p":[{"name":"tool","inputSchema":{},"__proto__":{}}]}'));
+    const after = buildContract(JSON.parse('{"p":[{"name":"tool","inputSchema":{}}]}'));
+    expect(before.sha256).toBe(same.sha256);
+    expect(compareContracts(before, same).refreshWarranted).toBe(false);
+    expect(before.sha256).not.toBe(after.sha256);
+    expect(compareContracts(before, after).refreshWarranted).toBe(true);
+    expect(compareContracts(before, after).profiles.p?.changed).toEqual([
+      { name: "tool", fields: ["__proto__"] },
+    ]);
+    expect(compareContracts(after, before).refreshWarranted).toBe(true);
+    expect(compareContracts(after, before).profiles.p?.changed).toEqual([
+      { name: "tool", fields: ["__proto__"] },
+    ]);
+
+    const first = buildContract({
+      p: [{
+        name: "dependencies",
+        inputSchema: {
+          dependencies: {
+            first: ["alpha", "beta"],
+            second: { required: ["left", "right"], properties: { value: { type: ["string", "null"] } } },
+          },
+        },
+      }],
+    });
+    const reordered = buildContract({
+      p: [{
+        name: "dependencies",
+        inputSchema: {
+          dependencies: {
+            second: { properties: { value: { type: ["null", "string"] } }, required: ["right", "left"] },
+            first: ["beta", "alpha"],
+          },
+        },
+      }],
+    });
+    expect(first).toEqual(reordered);
+    expect(compareContracts(first, reordered).refreshWarranted).toBe(false);
+    const changed = buildContract({
+      p: [{
+        name: "dependencies",
+        inputSchema: { dependencies: { first: ["alpha", "gamma"] } },
+      }],
+    });
+    expect(first.sha256).not.toBe(changed.sha256);
+  });
+
   it("reports additions, removals, schemas and annotations per profile", () => {
     const before = buildContract({ profile: [tool, { name: "removed", inputSchema: {} }], unchanged: [tool] });
     const after = buildContract({ profile: [{ ...tool, inputSchema: { type: "string" }, annotations: { readOnlyHint: false } }, { name: "added", inputSchema: {} }], unchanged: [tool] });

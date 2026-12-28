@@ -13,7 +13,9 @@ type Context =
   | "schema"
   | "schema-map"
   | "schema-string-map"
+  | "schema-dependency-map"
   | "schema-or-tuple"
+  | "schema-dependency"
   | "schema-set"
   | "schema-enum"
   | "schema-string-set";
@@ -32,10 +34,13 @@ function canonical(value: unknown, context: Context = "value"): unknown {
     if (context === "schema-or-tuple") {
       return value.map((item) => canonical(item, "schema"));
     }
+    if (context === "schema-dependency" && value.every((item) => typeof item === "string")) {
+      return [...value].sort();
+    }
     return value.map((item) => canonical(item));
   }
   if (value === null || typeof value !== "object") return value;
-  if (context === "schema-or-tuple") context = "schema";
+  if (context === "schema-or-tuple" || context === "schema-dependency") context = "schema";
   const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([key, child]) => [key, canonical(child, childContext(context, key))] as const);
   return Object.fromEntries(entries);
@@ -55,9 +60,11 @@ function childContext(context: Context, key: string): Context {
   }
   if (context === "schema-map") return "schema";
   if (context === "schema-string-map") return "schema-string-set";
+  if (context === "schema-dependency-map") return "schema-dependency";
   if (context !== "schema") return "value";
 
   if (key === "dependentRequired") return "schema-string-map";
+  if (key === "dependencies") return "schema-dependency-map";
   if (["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"].includes(key)) {
     return "schema-map";
   }
@@ -98,7 +105,8 @@ export function compareContracts(before: Contract, after: Contract) {
       const oldTool = oldTools.get(name)!;
       const newTool = newTools.get(name)!;
       const fields = [...new Set([...Object.keys(oldTool), ...Object.keys(newTool)])]
-        .filter((key) => JSON.stringify(oldTool[key]) !== JSON.stringify(newTool[key])).sort();
+        .filter((key) => Object.hasOwn(oldTool, key) !== Object.hasOwn(newTool, key)
+          || JSON.stringify(oldTool[key]) !== JSON.stringify(newTool[key])).sort();
       return fields.length ? [{ name, fields }] : [];
     });
     if (added.length || removed.length || changed.length || !Object.hasOwn(before.profiles, profile) || !Object.hasOwn(after.profiles, profile)) {
