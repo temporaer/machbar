@@ -20,29 +20,47 @@ type Context =
   | "schema-enum"
   | "schema-string-set";
 
-function canonical(value: unknown, context: Context = "value"): unknown {
+function hasPositionalReference(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasPositionalReference);
+  if (value === null || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, child]) => {
+    if (["$ref", "$dynamicRef", "$recursiveRef"].includes(key) && typeof child === "string" && child.includes("#")) {
+      try {
+        const fragment = decodeURIComponent(child.slice(child.indexOf("#") + 1));
+        if (fragment.startsWith("/") && fragment.split("/").some((part) => /^\d+$/.test(part))) return true;
+      } catch {
+        return true;
+      }
+    }
+    return hasPositionalReference(child);
+  });
+}
+
+function canonical(value: unknown, context: Context = "value", preserveSchemaOrder = false): unknown {
   if (Array.isArray(value)) {
     if (context === "schema-set") {
-      return canonicalSet(value.map((item) => canonical(item, "schema")));
+      const items = value.map((item) => canonical(item, "schema", preserveSchemaOrder));
+      return preserveSchemaOrder ? items : canonicalSet(items);
     }
     if (context === "schema-enum") {
-      return canonicalSet(value.map((item) => canonical(item)));
+      const items = value.map((item) => canonical(item, "value", preserveSchemaOrder));
+      return preserveSchemaOrder ? items : canonicalSet(items);
     }
     if (context === "schema-string-set" && value.every((item) => typeof item === "string")) {
-      return [...value].sort();
+      return preserveSchemaOrder ? [...value] : [...value].sort();
     }
     if (context === "schema-or-tuple") {
-      return value.map((item) => canonical(item, "schema"));
+      return value.map((item) => canonical(item, "schema", preserveSchemaOrder));
     }
     if (context === "schema-dependency" && value.every((item) => typeof item === "string")) {
-      return [...value].sort();
+      return preserveSchemaOrder ? [...value] : [...value].sort();
     }
-    return value.map((item) => canonical(item));
+    return value.map((item) => canonical(item, "value", preserveSchemaOrder));
   }
   if (value === null || typeof value !== "object") return value;
   if (context === "schema-or-tuple" || context === "schema-dependency") context = "schema";
   const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([key, child]) => [key, canonical(child, childContext(context, key))] as const);
+    .map(([key, child]) => [key, canonical(child, childContext(context, key), preserveSchemaOrder)] as const);
   return Object.fromEntries(entries);
 }
 
@@ -81,8 +99,9 @@ function childContext(context: Context, key: string): Context {
 
 export function buildContract(profiles: Record<string, unknown[]>): Contract {
   const profileEntries: Array<[string, Tool[]]> = [];
+  const preserveSchemaOrder = hasPositionalReference(profiles);
   for (const profile of Object.keys(profiles).sort()) {
-    const tools = profiles[profile]!.map((item) => canonical(item, "tool") as Tool);
+    const tools = profiles[profile]!.map((item) => canonical(item, "tool", preserveSchemaOrder) as Tool);
     if (tools.some((tool) => !tool || typeof tool.name !== "string")) throw new Error(`Invalid tool in ${profile}`);
     tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     if (new Set(tools.map((tool) => tool.name)).size !== tools.length) throw new Error(`Duplicate tool in ${profile}`);

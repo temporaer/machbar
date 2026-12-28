@@ -203,9 +203,14 @@ separate named-agent household/work, delegated household, and Pocket ID
 household/work read, write, and read-write grants. The hash covers the
 canonical profile contracts, not server/package versions. Object keys and
 tool order are normalized. Within schemas, `enum`, `type`, `required`,
-`dependentRequired`, `allOf`, `anyOf`, and `oneOf` are treated as unordered
-sets; `prefixItems`, tuple-style `items`, defaults, examples and other arrays
-retain their order. All advertised tool fields are retained.
+`dependentRequired`, draft-07 `dependencies` property lists, `allOf`, `anyOf`,
+and `oneOf` are treated as unordered sets. If any reference in the export has
+a JSON Pointer fragment containing a numeric segment, schema-set order is
+conservatively retained across the export, including for external or nested
+references; this can report extra changes. Malformed encoded reference fragments
+also retain schema-set order. `prefixItems`, tuple-style `items`, defaults,
+examples and other arrays always retain their order. All advertised tool fields
+are retained.
 
 After building the shared workspace, run `npm run mcp:export` to update the
 artifact and `npm run mcp:check` to reject stale output. Save the base and

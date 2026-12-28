@@ -79,6 +79,53 @@ describe("MCP contract comparison", () => {
     expect(buildContract(ordered).sha256).not.toBe(buildContract(reorderedExamples).sha256);
   });
 
+  it("preserves schema set order when a positional reference can address it", () => {
+    const contract = (keyword: string, ref: string | undefined, reverse: boolean) => buildContract({
+      p: [{
+        name: "choice",
+        inputSchema: {
+          definitions: {
+            "nested/choice": { [keyword]: reverse ? [{ type: "number" }, { type: "string" }] : [{ type: "string" }, { type: "number" }] },
+          },
+          properties: { value: ref ? { $ref: ref } : { type: "boolean" } },
+        },
+      }],
+    });
+
+    for (const keyword of ["anyOf", "allOf", "oneOf"]) {
+      for (const ref of [
+        `#/definitions/nested~1choice/${keyword}/0`,
+        `#%2Fdefinitions%2Fnested~1choice%2F${keyword}%2F%30`,
+      ]) {
+        const before = contract(keyword, ref, false);
+        const after = contract(keyword, ref, true);
+        expect(before.sha256).not.toBe(after.sha256);
+        expect(compareContracts(before, after).profiles.p?.changed).toEqual([{ name: "choice", fields: ["inputSchema"] }]);
+        expect(compareContracts(before, before).refreshWarranted).toBe(false);
+      }
+      for (const ref of [undefined, "#/definitions/nested~1choice"]) {
+        const before = contract(keyword, ref, false);
+        const after = contract(keyword, ref, true);
+        expect(before.sha256).toBe(after.sha256);
+        expect(compareContracts(before, after).refreshWarranted).toBe(false);
+      }
+    }
+
+    const schema = (values: string[]) => buildContract({ p: [{
+      name: "enum",
+      inputSchema: { properties: { kind: { enum: values }, selected: { $ref: "#/properties/kind/enum/0" } } },
+    }] });
+    expect(schema(["a", "b"]).sha256).not.toBe(schema(["b", "a"]).sha256);
+
+    const external = (ref: string, values: string[]) => buildContract({ p: [
+      { name: "target", inputSchema: { required: values, dependencies: { field: values } } },
+      { name: "source", inputSchema: { properties: { nested: { $ref: ref } } } },
+    ] });
+    for (const ref of ["other.json#/required/0", "#%2Frequired%2F%30", "#/%invalid"]) {
+      expect(external(ref, ["a", "b"]).sha256).not.toBe(external(ref, ["b", "a"]).sha256);
+    }
+  });
+
   it("retains own __proto__ keys in schema values, profile names and diffs", () => {
     const beforeInput = JSON.parse(`{"properties":{"ordinary":{"type":"string"},"__proto__":{"enum":["task","project"]}},"default":{"__proto__":{"sequence":[1,2]}}}`);
     const reorderedInput = JSON.parse(`{"default":{"__proto__":{"sequence":[1,2]}},"properties":{"__proto__":{"enum":["project","task"]},"ordinary":{"type":"string"}}}`);
