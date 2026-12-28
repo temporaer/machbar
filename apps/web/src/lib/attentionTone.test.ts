@@ -19,7 +19,8 @@ describe("todayTaskEmphasis", () => {
     [1, far, "important"],
     [2, null, "important"],
     [3, far, "neutral"],
-    [4, null, "neutral"],
+    [4, null, "low"],
+    [5, far, "low"],
     [null, null, "neutral"],
   ] as const)(
     "classifies priority %s and deadline %s as %s",
@@ -27,6 +28,22 @@ describe("todayTaskEmphasis", () => {
       expect(
         todayTaskEmphasis({ priority, dueDate }, today),
       ).toBe(expected);
+    },
+  );
+
+  it.each([1, 2, 3, 4, 5, null] as const)(
+    "uses the real deadline boundary for priority %s",
+    priority => {
+      const important = priority === 1 || priority === 2;
+      const low = priority === 4 || priority === 5;
+      for (const dueDate of [overdue, today, soon]) {
+        expect(todayTaskEmphasis({ priority, dueDate }, today))
+          .toBe(important ? "important-urgent" : "urgent");
+      }
+      for (const dueDate of [far, null]) {
+        expect(todayTaskEmphasis({ priority, dueDate }, today))
+          .toBe(important ? "important" : low ? "low" : "neutral");
+      }
     },
   );
 

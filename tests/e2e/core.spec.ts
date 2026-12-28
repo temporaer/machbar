@@ -293,6 +293,80 @@ test("Today emphasizes real deadlines and surfaces important ready tasks in both
   }
 });
 
+test("Today distinguishes mixed priorities without dimming ordinary or low tasks", async ({ page }) => {
+  await page.clock.install({ time: "2026-08-25T12:00:00.000Z" });
+  const memberId = memberIds.get(page)!;
+  const created: Array<{ id: number; title: string }> = [];
+  try {
+    for (const [label, priority, dueDate] of [
+      ["P1", 1, null], ["P2", 2, null], ["P3", 3, null],
+      ["Unknown A", null, null], ["Unknown B", null, null],
+      ["P4", 4, null], ["P5", 5, null], ["Low urgent", 5, "2026-08-28"],
+    ] as const) {
+      created.push(await task(page, {
+        title: `${label} ${randomUUID()}`,
+        priority,
+        dueDate,
+        scheduledDate: "2026-08-25",
+        ownerMemberId: memberId,
+        ownerInheritanceMode: "explicit",
+      }));
+    }
+    const row = (index: number) => page.locator(`[data-workitem-id="${created[index]!.id}"]`);
+    await page.goto("/#/today");
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+      await page.reload();
+      for (const index of [0, 1]) await expect(row(index)).toHaveClass(/task-row-attention-important\b/);
+      for (const index of [2, 3, 4]) await expect(row(index)).toHaveClass(/task-row-attention-neutral\b/);
+      for (const index of [5, 6]) await expect(row(index)).toHaveClass(/task-row-attention-low\b/);
+      await expect(row(7)).toHaveClass(/task-row-attention-urgent\b/);
+
+      const style = async (index: number) => row(index).evaluate(element => {
+        const content = element.querySelector<HTMLElement>(":scope > .task-row-content")!;
+        const title = content.querySelector<HTMLElement>(".task-row-title")!;
+        const luminance = (color: string) => {
+          const components = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+          const rgb = color.startsWith("color(srgb ") ? components : components.map(value => value / 255);
+          const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+        };
+        const foreground = luminance(getComputedStyle(title).color);
+        const background = luminance(getComputedStyle(content).backgroundColor);
+        return {
+          surface: getComputedStyle(content).backgroundColor,
+          edge: getComputedStyle(content).borderInlineStartWidth,
+          weight: Number(getComputedStyle(title).fontWeight),
+          color: getComputedStyle(title).color,
+          opacity: getComputedStyle(content).opacity,
+          contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
+        };
+      });
+      const [important, ordinary, unknown, low] = await Promise.all([style(0), style(2), style(3), style(5)]);
+      expect(important.surface).not.toBe(ordinary.surface);
+      expect(parseFloat(important.edge)).toBeGreaterThan(parseFloat(ordinary.edge));
+      expect(important.weight).toBeGreaterThan(ordinary.weight);
+      expect(low.weight).toBeLessThan(ordinary.weight);
+      expect(low.color).toBe(ordinary.color);
+      expect(low.opacity).toBe("1");
+      expect(unknown).toEqual(ordinary);
+      for (const item of [important, ordinary, unknown, low]) expect(item.contrast).toBeGreaterThanOrEqual(4.5);
+      await expect(row(0).getByRole("button", { name: `${created[0]!.title} — Wichtig` })).toBeVisible();
+      await expect(row(7).getByRole("button", { name: `${created[7]!.title} — Dringend` })).toBeVisible();
+      await row(5).locator(".task-row-main").focus();
+      await expect(row(5).locator(".task-row-main")).toBeFocused();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    }
+    await page.goto("/#/more");
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await page.goto("/#/today");
+    await expect(row(0).getByRole("button", { name: `${created[0]!.title} — Important` })).toBeVisible();
+    await expect(row(7).getByRole("button", { name: `${created[7]!.title} — Urgent` })).toBeVisible();
+  } finally {
+    for (const item of created) await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
 test.describe("Today urgency uses the loaded agenda date", () => {
   test.use({ timezoneId: "America/Los_Angeles" });
 

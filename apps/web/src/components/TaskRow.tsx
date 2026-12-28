@@ -136,9 +136,14 @@ export function TaskRow({
 
   const task = taskProp;
   const isReference = task.kind === "reference";
-  const todayEmphasis = !isReference && attentionTone
+  const classifiedEmphasis = !isReference && attentionTone
     ? todayTaskEmphasis(task, attentionDate)
     : null;
+  const todayEmphasis = classifiedEmphasis === "low" &&
+    (task.status !== "actionable" || !task.executable || task.blocked ||
+      task.effectivelyDeferred === true || task.effectivelyDeferred === null)
+    ? "neutral"
+    : classifiedEmphasis;
   const todayEmphasisLabel =
     todayEmphasis === "important-urgent"
       ? strings.todayImportantUrgent
