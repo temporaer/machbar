@@ -684,6 +684,7 @@ describe("QuickAdd", () => {
       expect(await screen.findByRole("alert")).toBeVisible();
 
       await userEvent.click(screen.getByRole("button", { name: "+ Projekt" }));
+      await userEvent.type(screen.getByRole("searchbox", { name: "Projekte suchen" }), "Keller B");
       await userEvent.click(screen.getByRole("button", { name: "Keller B" }));
       await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
 
@@ -1023,6 +1024,7 @@ describe("QuickAdd", () => {
   });
 
   it("öffnet die Erfassung per 'c'-Tastenkürzel im aktuellen Projektkontext", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Current project" })]);
     mockedApi.createTask.mockResolvedValue(makeTask({ title: "Angebot senden", projectId: 7 }));
     renderQuickAddInStory(7);
 
