@@ -217,12 +217,13 @@ describe("QuickAdd", () => {
   });
 
   it("keeps a failed material draft and retries with the same creation intent", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
     mockedApi.createTask
       .mockRejectedValueOnce(new Error("Temporary create failure"))
       .mockResolvedValueOnce(
         makeTask({ id: 78, kind: "reference", title: "Notiz" }),
       );
-    renderWithProviders(<QuickAdd />);
+    renderQuickAddInStory(7);
     await openCapture();
     const title = screen.getByPlaceholderText("Was ist zu tun?");
     await userEvent.type(title, "Notiz");
@@ -237,6 +238,46 @@ describe("QuickAdd", () => {
       mockedApi.createTask.mock.calls[1]?.[1],
     );
     expect(await screen.findByText("Material gespeichert: Notiz")).toBeInTheDocument();
+  });
+
+  it("requires a visible project before uploading or creating material but still captures Inbox tasks", async () => {
+    const user = userEvent.setup();
+    mockedApi.createTask.mockResolvedValue(makeTask({ id: 79, title: "Inbox task" }));
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.upload(
+      screen.getByLabelText("Datei auswählen"),
+      new File(["draft"], "draft.pdf", { type: "application/pdf" }),
+    );
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Inbox task");
+    await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    mockedApi.uploadPaperlessDocument.mockResolvedValue({
+      id: 1, title: "draft", originalFileName: "draft.pdf", mimeType: "application/pdf",
+    });
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: null, status: "captured" }),
+      expect.any(Object),
+    ));
+    expect(mockedApi.createTask.mock.calls[0]?.[0]).not.toHaveProperty("kind", "reference");
+  });
+
+  it("rejects a project context that is no longer visible before uploading", async () => {
+    const user = userEvent.setup();
+    renderQuickAddInStory(99);
+    await openCapture();
+    await user.upload(
+      screen.getByLabelText("Datei auswählen"),
+      new File(["draft"], "draft.pdf", { type: "application/pdf" }),
+    );
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Stale project");
+    await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
   });
 
   it("allows a contextual capture to change its destination to the inbox", async () => {

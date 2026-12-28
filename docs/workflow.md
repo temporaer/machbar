@@ -116,6 +116,10 @@ the same transaction as its first child; **Als Projekt behandeln** is an
 optional branch through the existing guarded conversion. Unsupported
 conversions leave the original task and the whole step batch intact.
 
+Quick Add's **Als Material speichern** requires a project available in the
+current project list; an Inbox task can still be captured without a project.
+Existing standalone material remains accessible and editable.
+
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an
 existing visible project. Review shows its title and active/backlog status.
 **Bearbeiten → Bestehendes Projekt** changes or removes the association;

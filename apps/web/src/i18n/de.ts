@@ -256,6 +256,7 @@ const base = {
   captureSaved: (title: string) => `Erfasst: ${title}`,
   materialSaved: (title: string) => `Material gespeichert: ${title}`,
   saveAsMaterial: "Als Material speichern",
+  captureMaterialProjectRequired: "Wähle ein verfügbares Projekt für Material.",
   viewMaterial: "Ansehen",
   openCapturedItem: "Öffnen",
   captureDestination: "Ziel",

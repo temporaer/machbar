@@ -330,6 +330,7 @@ const en = {
   captureSaved: (title: string) => `Captured: ${title}`,
   materialSaved: (title: string) => `Material saved: ${title}`,
   saveAsMaterial: "Save as material",
+  captureMaterialProjectRequired: "Choose an available project for material.",
   addMaterial: "Add material",
   openMaterial: "Open material",
   projectMaterialEmpty: "No project material yet.",

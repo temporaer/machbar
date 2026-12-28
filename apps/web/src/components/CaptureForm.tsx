@@ -237,6 +237,13 @@ export function CaptureForm({
       });
       return;
     }
+    if (kind === "reference" && !effectiveProject) {
+      setError({
+        message: strings.captureMaterialProjectRequired,
+        draftKey: thoughtDraft?.key,
+      });
+      return;
+    }
     const intentKey = thoughtDraft?.key;
     const intent =
       kind === "reference"

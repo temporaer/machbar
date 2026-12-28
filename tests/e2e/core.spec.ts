@@ -1908,6 +1908,27 @@ test("capture title Enter submits once with the header action outside the form",
   expect(inbox.filter((item: { title: string }) => item.title === title)).toHaveLength(1);
 });
 
+test("Quick Add rejects material without a project before uploading", async ({ page }) => {
+  let writes = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && (
+      request.url().endsWith("/api/tasks") ||
+      request.url().includes("/api/integrations/paperless/documents")
+    )) writes += 1;
+  });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.locator("#capture-title").fill("Material without project");
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "attachment.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample"),
+  });
+  await dialog.getByRole("button", { name: "Als Material speichern", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Wähle ein verfügbares Projekt für Material.");
+  await expect(dialog.locator("#capture-title")).toHaveValue("Material without project");
+  expect(writes).toBe(0);
+});
+
 test("Quick Add keeps Create in its header and preserves capture alternatives", async ({ page }, testInfo) => {
   await page.goto("/#/inbox");
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
