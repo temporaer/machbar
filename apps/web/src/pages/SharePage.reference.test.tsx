@@ -74,12 +74,9 @@ function renderPage() {
   );
 }
 
-async function openMoreActions() {
-  const summary = await screen.findByText("Weitere Aktionen");
-  if (!summary.closest("details")?.open) await userEvent.click(summary);
-}
-
 async function openMaterialSearch() {
+  const intent = await screen.findByRole("button", { name: "Material ablegen" });
+  if (intent.getAttribute("aria-pressed") !== "true") await userEvent.click(intent);
   if (!screen.queryByLabelText("Aufgaben und Projekte durchsuchen")) {
     await userEvent.click(screen.getByRole("button", { name: "Ziel suchen …" }));
   }
@@ -87,7 +84,8 @@ async function openMaterialSearch() {
 }
 
 async function openNoteSearch() {
-  await openMoreActions();
+  const intent = await screen.findByRole("button", { name: "An Notiz anhängen" });
+  if (intent.getAttribute("aria-pressed") !== "true") await userEvent.click(intent);
   if (!screen.queryByLabelText("Notizziele durchsuchen")) {
     await userEvent.click(screen.getByRole("button", { name: "Notizziel suchen …" }));
   }
@@ -143,6 +141,7 @@ describe("SharePage reference destinations", () => {
     ]));
     window.history.replaceState(null, "", "/?shareId=required-project#/share");
     renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Material ablegen" }));
     expect(await screen.findByRole("button", { name: "Als Material speichern" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Ohne Projekt" })).not.toBeInTheDocument();
     await userEvent.type(await openMaterialSearch(), "target");
@@ -194,8 +193,7 @@ describe("SharePage reference destinations", () => {
     window.history.replaceState(null, "", `/?${payload}#/share`);
     renderPage();
 
-    await openMoreActions();
-    await userEvent.click(await screen.findByRole("button", { name: "Als Aufgabe erfassen" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Aufgabe erfassen" }));
 
     expect(markdownValue(screen.getByLabelText("Notizen"))).toBe(
       "https://example.test/article",
@@ -221,23 +219,17 @@ describe("SharePage reference destinations", () => {
     await userEvent.type(await openMaterialSearch(), "Urlaub");
     await userEvent.click(screen.getAllByRole("button", { name: /Urlaub/ }).at(-1)!);
     await userEvent.type(await openMaterialSearch(), "Urlaub");
-    await openMoreActions();
-    await userEvent.click(screen.getByRole("button", { name: "Als Aufgabe erfassen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Aufgabe erfassen" }));
 
     expect(screen.getByRole("button", { name: "Inhalt bearbeiten" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Anmerkung hinzufügen" })).toBeDisabled();
-    expect(screen.getByLabelText("Aufgaben und Projekte durchsuchen")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
-    expect(
-      screen.getAllByRole("button", { name: /Urlaub/ }).every((button) =>
-        button.hasAttribute("disabled"),
-      ),
-    ).toBe(true);
+    expect(screen.queryByLabelText("Aufgaben und Projekte durchsuchen")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Als Material speichern" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
     expect(screen.getByRole("button", { name: "Inhalt bearbeiten" })).toBeDisabled();
-    expect(screen.getByLabelText("Aufgaben und Projekte durchsuchen")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Material ablegen" })).toBeDisabled();
 
     finishCreate(makeTask());
   });
@@ -254,8 +246,8 @@ describe("SharePage reference destinations", () => {
     );
     renderPage();
 
-    await openMoreActions();
     await userEvent.click(await screen.findByRole("button", { name: "Mit KI verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
 
     await waitFor(() =>
       expect(mockedApi.createIntake).toHaveBeenCalledWith({
@@ -278,7 +270,7 @@ describe("SharePage reference destinations", () => {
 
     await userEvent.type(await openNoteSearch(), "Zu lesen");
     await userEvent.click(screen.getByRole("button", { name: /Zu lesen/ }));
-    await userEvent.click(screen.getByRole("button", { name: /An Notizen bei/ }));
+    await userEvent.click(screen.getByRole("button", { name: "An Notizen anhängen" }));
 
     await waitFor(() =>
       expect(mockedApi.appendTaskNotes).toHaveBeenCalledWith(
@@ -341,7 +333,7 @@ describe("SharePage reference destinations", () => {
 
     await userEvent.type(await openNoteSearch(), "Urlaub");
     await userEvent.click(screen.getAllByRole("button", { name: /Urlaub planen/ }).at(-1)!);
-    await userEvent.click(screen.getByRole("button", { name: /An Notizen bei/ }));
+    await userEvent.click(screen.getByRole("button", { name: "An Notizen anhängen" }));
 
     await waitFor(() =>
       expect(mockedApi.appendTaskNotes).toHaveBeenCalledWith(

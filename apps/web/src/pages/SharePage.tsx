@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project, Task } from "@machbar/shared";
 import { useNavigate } from "react-router-dom";
 import { api, type ProjectWithActions, type CreationIntent } from "../lib/api";
@@ -334,6 +334,7 @@ function SharePageContent({
   const [intent, setIntent] = useState<"material" | "task" | "note" | "ai" | null>(null);
   const [captureSaving, setCaptureSaving] = useState(false);
   const [primaryActionContainer, setPrimaryActionContainer] = useState<HTMLDivElement | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
   const [noteEditing, setNoteEditing] = useState(false);
   const [contentEditing, setContentEditing] = useState(false);
   const [materialSearchOpen, setMaterialSearchOpen] = useState(false);
@@ -367,6 +368,24 @@ function SharePageContent({
     () => api.searchTasks({ kinds: ["action", "reference"] }),
     [],
   );
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    const viewport = window.visualViewport;
+    if (!page || !viewport) return;
+    const updateViewport = () => {
+      page.style.setProperty("--share-viewport-top", `${viewport.offsetTop}px`);
+      page.style.setProperty("--share-viewport-left", `${viewport.offsetLeft}px`);
+      page.style.setProperty("--share-viewport-width", `${viewport.width}px`);
+      page.style.setProperty("--share-viewport-height", `${viewport.height}px`);
+    };
+    updateViewport();
+    viewport.addEventListener("resize", updateViewport);
+    viewport.addEventListener("scroll", updateViewport);
+    return () => {
+      viewport.removeEventListener("resize", updateViewport);
+      viewport.removeEventListener("scroll", updateViewport);
+    };
+  }, [completed]);
   useEffect(() => {
     if (materialSearchOpen) materialSearchInput.current?.focus();
   }, [materialSearchOpen]);
@@ -711,7 +730,7 @@ function SharePageContent({
   const sourcePreview = shareSourcePreview(sourceDraft, strings);
 
   return (
-    <div className="share-page stack">
+    <div ref={pageRef} className="share-page share-workspace">
       <header className="share-action-header">
         <h1>{strings.shareWithMachbar}</h1>
         <div ref={setPrimaryActionContainer} className="share-primary-action">
@@ -726,8 +745,7 @@ function SharePageContent({
             <button type="button" className="btn btn-primary" disabled={
               interactionsBusy || loading || editing || !selectedNoteTarget || noteTargetUnavailable
             } onClick={() => { if (selectedNoteTarget) appendTo(selectedNoteTarget); }}>
-              {busyKey === selectedNoteTarget?.key ? strings.sharing : selectedNoteTarget
-                ? strings.shareAppendToDestination(selectedNoteTarget.path) : strings.shareAppendNotes}
+              {busyKey === selectedNoteTarget?.key ? strings.sharing : strings.shareAppendNotes}
             </button>
           ) : null}
           {!pendingConflict && intent === "ai" ? (
@@ -737,6 +755,7 @@ function SharePageContent({
           ) : null}
         </div>
       </header>
+      <div className="share-body stack">
       <section className="card stack share-preview">
         <div className="share-preview-content">
           <h2 className="share-preview-title">{titleDraft || strings.sharedContent}</h2>
@@ -985,6 +1004,11 @@ function SharePageContent({
                     ? strings.shareAppendActionHint
                     : strings.shareAppendTargetHint}
                 </p>
+                {selectedNoteTarget ? (
+                  <p className="share-current-destination">
+                    {strings.shareCurrentDestination}: <strong>{selectedNoteTarget.path}</strong>
+                  </p>
+                ) : null}
                 {noteTargetUnavailable ? (
                   <p className="capture-error" role="alert">
                     {strings.shareDestinationUnavailable}
@@ -1113,6 +1137,7 @@ function SharePageContent({
           }}
         />
       ) : null}
+      </div>
     </div>
   );
 }

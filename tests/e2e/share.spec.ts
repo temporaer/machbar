@@ -121,7 +121,15 @@ test("a recent nested material destination fits the phone viewport and files exa
   });
 
   await expect(page.getByRole("heading", { name: longTitle })).toBeVisible();
+  expect(await page.evaluate(() => ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName ?? ""))).toBe(false);
   await expect(page.getByText("example.test", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Aufgabe erfassen" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "An Notiz anhängen" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mit KI verarbeiten" })).toBeVisible();
+  await page.getByRole("button", { name: "An Notiz anhängen" }).click();
+  await expect(page.getByRole("button", { name: "Notizziel suchen …" })).toBeVisible();
+  await page.getByRole("button", { name: "Material ablegen" }).focus();
+  await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: /Unterkunft B/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Restaurant/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Ausflug/ })).toBeVisible();
@@ -143,20 +151,21 @@ test("a recent nested material destination fits the phone viewport and files exa
   await expect(page.getByLabel("Titel")).toBeHidden();
   await expect(page.getByLabel("Aufgaben und Projekte durchsuchen")).toBeHidden();
 
-  const moreActions = page.locator(".share-more-actions > summary");
-  await moreActions.focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "An Notizen anhängen" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Als Aufgabe erfassen" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Mit KI verarbeiten" })).toBeVisible();
-  await page.keyboard.press("Enter");
-  await page.evaluate(() => window.scrollTo(0, 0));
-
   await page.getByRole("button", { name: /Unterkunft B/ }).click();
   await expect(saveButton).toBeEnabled();
   await expect(page.locator(".share-current-destination")).toContainText(
     `${project.title} › Unterkunft › Unterkunft B`,
   );
+  await page.getByRole("button", { name: "Ziel suchen …" }).click();
+  const searchField = page.getByLabel("Aufgaben und Projekte durchsuchen");
+  await searchField.fill("Unterkunft");
+  await expect(searchField).toBeFocused();
+  await page.setViewportSize({ width: 360, height: 420 });
+  await page.locator(".share-body").evaluate((body) => { body.scrollTop = body.scrollHeight; });
+  const visibleSave = await saveButton.boundingBox();
+  expect(visibleSave).not.toBeNull();
+  expect(visibleSave!.y).toBeGreaterThanOrEqual(0);
+  expect(visibleSave!.y + visibleSave!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
   await saveButton.click();
   await expect(page.getByRole("button", { name: "Ansehen" })).toBeVisible();
 
@@ -170,6 +179,46 @@ test("a recent nested material destination fits the phone viewport and files exa
   const saved = await savedResponse.json();
   expect(saved.parentTaskId).toBe(destination.id);
   expect(saved.projectId).toBe(project.id);
+});
+
+test("appends a share after editing an annotation and searching a note target", async ({ page, request }) => {
+  const memberResponse = await request.post("/api/members", {
+    data: { name: `Share note ${randomUUID()}` },
+  });
+  expect(memberResponse.status()).toBe(201);
+  const member = await memberResponse.json();
+  const actorHeaders = { "x-machbar-actor-member-id": String(member.id) };
+  const taskResponse = await request.post("/api/tasks", {
+    headers: actorHeaders,
+    data: { title: `Notiz ${randomUUID()}` },
+  });
+  expect(taskResponse.status()).toBe(201);
+  const task = await taskResponse.json();
+  await stageShare(page, member.id, { title: "Notizquelle", url: "https://example.test/note" });
+
+  await page.getByRole("button", { name: "Anmerkung hinzufügen" }).click();
+  const annotation = page.getByLabel("Notiz");
+  await annotation.fill("Eine Anmerkung für später");
+  await expect(annotation).toBeFocused();
+  await page.getByRole("button", { name: "Speichern", exact: true }).click();
+  await page.getByRole("button", { name: "An Notiz anhängen" }).click();
+  await page.getByRole("button", { name: "Notizziel suchen …" }).click();
+  await page.getByLabel("Notizziele durchsuchen").fill(task.title);
+  await page.getByRole("button", { name: new RegExp(task.title) }).click();
+  const append = page.getByRole("button", { name: "An Notizen anhängen" });
+  await expect(append).toBeEnabled();
+  await page.setViewportSize({ width: 360, height: 420 });
+  await page.locator(".share-body").evaluate((body) => { body.scrollTop = body.scrollHeight; });
+  const bounds = await append.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(420);
+  await append.click();
+  await expect(page.getByRole("button", { name: "Ziel öffnen" })).toBeVisible();
+  const savedResponse = await request.get(`/api/tasks/${task.id}`, { headers: actorHeaders });
+  expect(savedResponse.status()).toBe(200);
+  const saved = await savedResponse.json();
+  expect(saved.notes).toContain("https://example.test/note");
+  expect(saved.notes).toContain("Eine Anmerkung für später");
 });
 
 test("a deleted recent target never becomes a standalone material save", async ({
@@ -203,6 +252,7 @@ test("a deleted recent target never becomes a standalone material save", async (
     url: "https://example.test/stale",
     recentTargetIds: [destination.id],
   });
+  await page.getByRole("button", { name: "Material ablegen" }).click();
   const recent = page.getByRole("button", { name: /Delete before filing/ });
   await expect(recent).toBeVisible();
   await recent.click();
@@ -251,6 +301,7 @@ test("standalone material is not a filing destination but a selected project is"
     recentTargetIds: [standalone.id],
   });
 
+  await page.getByRole("button", { name: "Material ablegen" }).click();
   const saveButton = page.getByRole("button", { name: "Als Material speichern" });
   await expect(saveButton).toBeDisabled();
   await expect(page.getByRole("button", { name: new RegExp(standaloneTitle) })).toHaveCount(0);
