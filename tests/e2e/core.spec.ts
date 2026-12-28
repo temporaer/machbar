@@ -2263,6 +2263,80 @@ test("standalone capture removes a cleared execution date from the persisted tas
   }
 });
 
+test("standalone capture preserves confirmed project and owner after clearing an earlier schedule", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `CaptureProject${randomUUID()}` },
+  })).json();
+  const ownerName = `CaptureOwner${randomUUID()}`;
+  const owner = await (await page.request.post("/api/members", {
+    data: { name: ownerName },
+  })).json();
+  let taskId: number | undefined;
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const title = dialog.locator("#capture-title");
+    await title.fill(`Keep work ~tomorrow >${project.title}`);
+    await dialog.getByRole("button", { name: new RegExp(project.title) }).click();
+    await title.fill(`Keep work ~tomorrow >${project.title} @${ownerName}`);
+    await dialog.getByRole("button", { name: ownerName, exact: true }).click();
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "+ Planen", exact: true }).click();
+    const schedule = dialog.locator("#capture-scheduled-date");
+    await expect(schedule).not.toHaveValue("");
+    await schedule.clear();
+    await schedule.press("Tab");
+    await expect(dialog.locator(".capture-destination")).toContainText(project.title);
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    taskId = (await response.json()).id;
+    expect(await (await page.request.get(`/api/tasks/${taskId}`)).json()).toMatchObject({
+      title: "Keep work",
+      projectId: project.id,
+      ownerMemberId: owner.id,
+      scheduledDate: null,
+      status: "actionable",
+    });
+  } finally {
+    if (taskId !== undefined) await page.request.delete(`/api/tasks/${taskId}`);
+    await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
+    await page.request.delete(`/api/members/${owner.id}`);
+  }
+});
+
+test("standalone capture clears parsed effort after deliberate effort removal", async ({ page }) => {
+  let taskId: number | undefined;
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    await dialog.locator("#capture-title").fill(`Clear effort ${randomUUID()} :M`);
+    await dialog.getByRole("button", { name: "Zusätzliche Angaben", exact: true }).click();
+    await dialog.getByRole("button", { name: "1 – höchste", exact: true }).click();
+    const sizes = dialog.getByRole("group", { name: "Aufwand" });
+    await sizes.getByRole("button", { name: "XL", exact: true }).click();
+    await sizes.getByRole("button", { name: "Aufwand entfernen", exact: true }).click();
+    await expect(sizes.getByRole("button", { name: "M", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await expect(dialog.locator("#capture-title")).toHaveValue(/^Clear effort /);
+    const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const response = await write;
+    expect(response.status()).toBe(201);
+    taskId = (await response.json()).id;
+    expect(await (await page.request.get(`/api/tasks/${taskId}`)).json()).toMatchObject({
+      title: expect.stringMatching(/^Clear effort /),
+      status: "captured",
+      priority: 1,
+      size: null,
+    });
+  } finally {
+    if (taskId !== undefined) await page.request.delete(`/api/tasks/${taskId}`);
+  }
+});
+
 test("Quick Add keeps Create in its header and preserves capture alternatives", async ({ page }, testInfo) => {
   await page.goto("/#/inbox");
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();

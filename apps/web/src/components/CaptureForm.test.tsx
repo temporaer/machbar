@@ -186,7 +186,7 @@ describe("CaptureForm", () => {
     const title = screen.getByLabelText("Nur Titel reicht");
     await user.click(screen.getByRole("button", { name: /^Testprojekt/ }));
     await user.type(title, " @Sarah");
-    await user.click(screen.getByRole("button", { name: "Sarah", exact: true }));
+    await user.click(screen.getByRole("button", { name: /^Sarah$/ }));
     await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
     await user.click(screen.getByRole("button", { name: "+ Planen" }));
     const scheduledDate = container.querySelector<HTMLInputElement>("#capture-scheduled-date")!;
