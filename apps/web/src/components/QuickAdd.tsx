@@ -48,6 +48,7 @@ export function QuickAdd({
   const [open, setOpen] = useState(autoOpen);
   const [captureStep, setCaptureStep] = useState<"form" | "intake">("form");
   const [captureFormKey, setCaptureFormKey] = useState(0);
+  const [headerActionContainer, setHeaderActionContainer] = useState<HTMLElement | null>(null);
   const [latestCapture, setLatestCapture] = useState<{
     id: number;
     title: string;
@@ -130,10 +131,16 @@ export function QuickAdd({
         +
       </button>
       {open ? (
-        <BottomSheet title={strings.quickAdd} onClose={close} labelledBy="quick-add-title">
+        <BottomSheet
+          title={strings.quickAdd}
+          onClose={close}
+          labelledBy="quick-add-title"
+          headerActions={<span ref={setHeaderActionContainer} />}
+        >
           <input
             ref={cameraRef}
             className="visually-hidden"
+            tabIndex={-1}
             type="file"
             accept="image/*"
             capture="environment"
@@ -143,6 +150,7 @@ export function QuickAdd({
           <input
             ref={fileRef}
             className="visually-hidden"
+            tabIndex={-1}
             type="file"
             aria-label={captureStep === "form" ? strings.chooseFile : strings.captureFile}
             onChange={selectMaterial}
@@ -169,6 +177,7 @@ export function QuickAdd({
           ) : null}
           <IntakeComposer
             active={captureStep === "intake"}
+            primaryActionContainer={headerActionContainer}
             initialFile={pendingFile}
             {...(defaultScope ? { defaultScope } : {})}
             onCropPendingFile={(file, onApply, seeded) => setCropTarget({
@@ -186,6 +195,7 @@ export function QuickAdd({
           <div hidden={captureStep !== "form"}>
             <CaptureForm
               key={captureFormKey}
+              primaryActionContainer={captureStep === "form" ? headerActionContainer : null}
               projectId={projectId}
               parentTaskId={null}
               showNotes

@@ -103,8 +103,10 @@ requirements and confirm again. No mutation is retried automatically.
 ### 1. Capture
 
 Record an idea, request, link, or commitment without completing a form first.
-The `+` button opens the title field immediately; photo, file, and **Verarbeiten**
-are secondary actions in the same sheet. Every task capture uses the existing
+The `+` button opens the title field immediately; **Erstellen** stays in the
+sheet header while photo, file, and **Verarbeiten** are secondary actions.
+The intake editor keeps its text and selected files when returning to the
+manual form, until the capture sheet closes. Every task capture uses the existing
 canonical task-creation operation. Global captures go to **Eingang** as
 unclassified items; captures made inside a project inherit that destination,
 which can be changed in the composer. After capture, the form resets and shows

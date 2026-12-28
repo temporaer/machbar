@@ -150,6 +150,23 @@ describe("QuickAdd", () => {
     expect(screen.queryByText("In Heute hinzugefügt")).not.toBeInTheDocument();
   });
 
+  it("keeps the active primary capture action in the sheet header", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    const dialog = screen.getByRole("dialog");
+    const header = dialog.querySelector(".sheet-header")!;
+    expect(within(header as HTMLElement).getByRole("button", { name: "Erstellen" })).toBeDisabled();
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Header action");
+    expect(within(header as HTMLElement).getByRole("button", { name: "Erstellen" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    expect(within(header as HTMLElement).getByRole("button", { name: "Verarbeiten" })).toBeDisabled();
+    await user.type(screen.getByLabelText("Text"), "Assisted");
+    expect(within(header as HTMLElement).getByRole("button", { name: "Verarbeiten" })).toBeEnabled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
+  });
+
   it("bewahrt den Projektkontext für schnelle Aufgaben", async () => {
     mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
     mockedApi.createTask.mockResolvedValue(makeTask({ title: "Angebot senden", projectId: 7 }));
@@ -716,25 +733,26 @@ describe("QuickAdd", () => {
     expect(screen.getByRole("button", { name: "Verarbeiten" })).toBeInTheDocument();
   });
 
-  it("puts Create before the secondary actions in reading and keyboard order", async () => {
+  it("keeps Create in the header and preserves secondary actions and keyboard access", async () => {
     renderWithProviders(<QuickAdd />);
     await openCapture();
 
     const create = screen.getByRole("button", { name: "Erstellen" });
-    const footer = create.parentElement!;
-    expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Erstellen", "Als Material speichern", "Abbrechen", "Verarbeiten", "Foto erfassen", "Datei erfassen",
-    ]);
+    const header = create.closest<HTMLElement>(".sheet-header")!;
+    expect(within(header).getByRole("button", { name: "Schließen" })).toBeVisible();
+    for (const name of ["Als Material speichern", "Abbrechen", "Verarbeiten", "Foto erfassen", "Datei erfassen"]) {
+      expect(screen.getByRole("button", { name })).toBeVisible();
+    }
     expect(create).toBeDisabled();
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveFocus();
 
     await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Milch kaufen");
     expect(create).toBeEnabled();
     create.focus();
-    for (const name of ["Als Material speichern", "Abbrechen", "Verarbeiten", "Foto erfassen", "Datei erfassen"]) {
-      await userEvent.tab();
-      expect(screen.getByRole("button", { name })).toHaveFocus();
-    }
+    await userEvent.tab();
+    expect(within(header).getByRole("button", { name: "Schließen" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveFocus();
     expect(mockedApi.createTask).not.toHaveBeenCalled();
   });
 

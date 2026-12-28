@@ -2415,9 +2415,11 @@ handoff, preview and privacy-consent semantics are unchanged.
 and offsets, updating on resize and scroll while registered or resumed. Its
 border-box sheet is capped at 92% of that visible area. Its header stays visible
 while the content scrolls independently and retains safe-area padding.
-Existing footer actions, including planning's sticky Save/Cancel and its
+Quick Add places its active Create or Process action in that header while
+the corresponding form retains submission and pending-state ownership.
+Other existing footer actions, including planning's sticky Save/Cancel and its
 Save/Discard/Stay confirmation, retain their current semantics and placement;
-moving individual form actions into headers remains separate work.
+auditing the remaining form actions remains separate work.
 Unsupported browsers keep the fixed full-viewport
 CSS fallback. Each stacked sheet owns and cleans up its listener pair; focus
 and modal isolation keep their existing shared stack behavior.

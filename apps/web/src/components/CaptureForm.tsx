@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { TaskKind } from "@machbar/shared";
 import type { CreateTaskInput, CreationIntent } from "../lib/api";
 import { api } from "../lib/api";
@@ -44,6 +45,7 @@ export type CaptureFormProps = {
   pendingFiles?: readonly File[];
   onCropPendingFile?: ((file: File, index: number) => void) | undefined;
   onCaptured: (result: CaptureResult) => void;
+  primaryActionContainer?: HTMLElement | null;
   secondaryAction?: { label: string; onClick: () => void };
   materialActionLabel?: string;
   captureActions?: {
@@ -81,6 +83,7 @@ export function CaptureForm({
   onCropPendingFile,
   onCancel,
   onCaptured,
+  primaryActionContainer,
   secondaryAction,
   materialActionLabel,
   captureActions,
@@ -88,6 +91,7 @@ export function CaptureForm({
   thoughtDraft,
 }: CaptureFormProps) {
   const strings = useStrings();
+  const formId = useId();
   const isThought = mode === "thought";
   const { locale } = useLocale();
   const creationIntents = useRef(new Map<number | undefined, CreationIntent>());
@@ -316,6 +320,7 @@ export function CaptureForm({
   const createAction = (
     <button
       type="submit"
+      form={formId}
       className="btn btn-primary"
       aria-label={isThought ? strings.guidedCaptureSave : strings.create}
       disabled={saving || !capturedTitle || !dueDateValid}
@@ -326,6 +331,7 @@ export function CaptureForm({
 
   return (
     <form
+      id={formId}
       className={isThought ? "capture-thought-form" : "stack"}
       aria-busy={saving}
       onSubmit={(event) => {
@@ -563,7 +569,7 @@ export function CaptureForm({
       ) : null}
       {error && error.draftKey === thoughtDraft?.key ? <p className="capture-error" role="alert">{error.message}</p> : null}
       <div className={`capture-actions${primaryActionFirst ? " capture-actions-quick-add" : ""}`}>
-        {primaryActionFirst ? createAction : null}
+        {primaryActionContainer ? createPortal(createAction, primaryActionContainer) : primaryActionFirst ? createAction : null}
         {materialActionLabel ? (
           <button
             type="button"
@@ -592,7 +598,7 @@ export function CaptureForm({
             </button>
           </>
         ) : null}
-        {!primaryActionFirst ? createAction : null}
+        {!primaryActionContainer && !primaryActionFirst ? createAction : null}
       </div>
     </form>
   );

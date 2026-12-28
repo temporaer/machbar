@@ -1865,32 +1865,50 @@ for (const kind of ["task", "project"] as const) {
   });
 }
 
-test("sheet header remains available while capture content scrolls in a reduced viewport", async ({ page }) => {
+test("capture Create stays usable while content scrolls in a reduced viewport", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await page.goto("/#/inbox");
   const opener = page.getByRole("button", { name: "Schnell hinzufügen", exact: true });
   await opener.click();
   const dialog = page.getByRole("dialog").last();
   const title = dialog.locator("#capture-title");
-  await title.fill("Keyboard viewport");
+  const taskTitle = `Keyboard viewport ${randomUUID()}`;
+  await title.fill(taskTitle);
   await page.setViewportSize({ width: 360, height: 350 });
-  const close = dialog.getByRole("button", { name: "Schließen", exact: true }).first();
-  const before = (await close.boundingBox())!;
+  const create = dialog.getByRole("button", { name: "Erstellen", exact: true });
+  const before = (await create.boundingBox())!;
   const body = dialog.locator(".sheet-body");
   const scrolled = await body.evaluate(element => {
     element.scrollTop = element.scrollHeight;
     return element.scrollTop;
   });
   expect(scrolled).toBeGreaterThan(0);
-  const after = (await close.boundingBox())!;
+  const after = (await create.boundingBox())!;
   expect(Math.abs(after.y - before.y)).toBeLessThan(1);
   expect(after.y).toBeGreaterThanOrEqual(0);
   expect(after.y + after.height).toBeLessThanOrEqual(350);
-  await close.click();
+  await create.click();
+  await expect(title).toHaveValue("");
+  const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
+  expect(inbox.filter((item: { title: string }) => item.title === taskTitle)).toHaveLength(1);
+  await dialog.getByRole("button", { name: "Schließen", exact: true }).first().click();
   await expect(opener).toBeFocused();
 });
 
-test("Quick Add puts full-width Create before the preserved capture alternatives", async ({ page }, testInfo) => {
+test("capture title Enter submits once with the header action outside the form", async ({ page }) => {
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Enter capture ${randomUUID()}`;
+  const input = dialog.locator("#capture-title");
+  await input.fill(title);
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
+  expect(inbox.filter((item: { title: string }) => item.title === title)).toHaveLength(1);
+});
+
+test("Quick Add keeps Create in its header and preserves capture alternatives", async ({ page }, testInfo) => {
   await page.goto("/#/inbox");
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
   const dialog = page.getByRole("dialog").last();
@@ -1906,7 +1924,7 @@ test("Quick Add puts full-width Create before the preserved capture alternatives
   for (const control of [create, material, cancel, process, photo, file]) await expect(control).toBeVisible();
   const createBounds = (await create.boundingBox())!;
   const inputBounds = (await input.boundingBox())!;
-  expect(createBounds.width).toBeGreaterThanOrEqual(inputBounds.width - 2);
+  expect(createBounds.y).toBeLessThan(inputBounds.y);
   expect(createBounds.y).toBeLessThan((await material.boundingBox())!.y);
   expect(createBounds.y).toBeLessThan((await cancel.boundingBox())!.y);
   expect(createBounds.y).toBeLessThan((await process.boundingBox())!.y);
