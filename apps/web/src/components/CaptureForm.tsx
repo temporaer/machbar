@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type CreationIntent } from "../lib/api";
 import { useIdentity } from "../lib/identity";
@@ -88,6 +88,11 @@ export function CaptureForm({
   const isThought = mode === "thought";
   const { locale } = useLocale();
   const creationIntents = useRef(new Map<number | undefined, CreationIntent>());
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [localTitle, setTitle] = useState(initialTitle);
   const title = thoughtDraft?.title ?? localTitle;
   const previousInitialTitle = useRef(initialTitle);
@@ -185,24 +190,29 @@ export function CaptureForm({
     onSavingChange?.(true);
     setError(null);
     try {
+      const preparedNotes = !isThought && prepareNotes ? await prepareNotes(notes) : notes;
+      if (!active.current) return;
       const result = await createCapturedTask(isThought
         ? { mode, title: capturedTitle, currentMemberId }
         : {
             mode, title: capturedTitle, currentMemberId,
-            notes: prepareNotes ? await prepareNotes(notes) : notes,
+            notes: preparedNotes,
             projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
             scope: defaultScope, dueDate, priority, metadata: syntaxMetadata,
           }, intent);
+      if (!active.current) return;
       creationIntents.current.delete(intentKey);
       onCaptured(result);
       if (isThought && activeDraftKey.current === thoughtDraft?.key) {
         focusAfterSave.current = thoughtDraft?.key;
       }
     } catch (cause) {
-      setError({ message: localizedErrorMessage(cause, strings), draftKey: thoughtDraft?.key });
+      if (active.current) setError({ message: localizedErrorMessage(cause, strings), draftKey: thoughtDraft?.key });
     } finally {
-      setSaving(false);
-      onSavingChange?.(false);
+      if (active.current) {
+        setSaving(false);
+        onSavingChange?.(false);
+      }
     }
   };
 

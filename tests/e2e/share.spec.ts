@@ -69,6 +69,93 @@ async function stageShare(
   await page.goto(`/?shareId=${id}#/share`);
 }
 
+for (const mode of ["quick-task", "share-task", "share-note", "share-calendar"] as const) {
+  test(`identity replacement retires a pending ${mode} upload`, async ({ page, request }) => {
+    const original = await (await request.post("/api/members", {
+      data: { name: `Original ${randomUUID()}` },
+    })).json();
+    const replacement = await (await request.post("/api/members", {
+      data: { name: `Replacement ${randomUUID()}` },
+    })).json();
+    const title = `Retired capture ${randomUUID()}`;
+    const target = await (await request.post("/api/tasks", {
+      headers: { "x-machbar-actor-member-id": String(original.id) },
+      data: { title: `Shared target ${randomUUID()}` },
+    })).json();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let started = false;
+    const writes: string[] = [];
+    page.on("request", req => {
+      const path = new URL(req.url()).pathname;
+      if ((req.method() === "POST" && (path === "/api/tasks" || path === `/api/tasks/${target.id}/notes`)) ||
+          (req.method() === "PATCH" && path === `/api/tasks/${target.id}`)) writes.push(path);
+    });
+    await page.route("**/api/integrations/paperless/documents", async route => {
+      started = true;
+      await held;
+      await route.fulfill({ json: { id: 501, title: "source", originalFileName: "source.pdf", mimeType: "application/pdf" } });
+    });
+    try {
+      if (mode === "quick-task") {
+        await page.addInitScript(id => {
+          localStorage.setItem("machbar:identity-member-id", String(id));
+          localStorage.setItem("machbar:locale", "de");
+        }, original.id);
+        await page.goto("/#/inbox");
+        await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+        const dialog = page.getByRole("dialog").last();
+        await dialog.locator("#capture-title").fill(title);
+        await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+          name: "source.pdf", mimeType: "application/pdf", buffer: Buffer.from("source"),
+        });
+        await dialog.getByRole("button", { name: "An Aufgabe anhängen" }).click();
+        await dialog.getByRole("button", { name: "Erstellen", exact: true }).click();
+      } else {
+        await stageShare(page, original.id, {
+          title, filename: "source.pdf",
+          text: mode === "share-calendar" ? "21. September 2026 • 15:00\nhttps://calendar.app.google/birthday" : "",
+          url: "",
+        });
+        if (mode === "share-task") {
+          await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+          await page.getByRole("button", { name: "Erstellen", exact: true }).click();
+        } else {
+          await page.getByRole("button", { name: "An Notiz anhängen" }).click();
+          await page.getByRole("button", { name: "Notizziel suchen …" }).click();
+          await page.getByLabel("Notizziele durchsuchen").fill(target.title);
+          await page.getByRole("button", { name: new RegExp(target.title) }).click();
+          await page.getByRole("button", { name: "An Notizen anhängen" }).click();
+        }
+      }
+      await expect.poll(() => started).toBe(true);
+      const replacementRead = page.waitForResponse(response =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === (mode === "quick-task" ? "/api/inbox" : "/api/projects"),
+      );
+      await page.evaluate(id => {
+        const key = "machbar:identity-member-id";
+        localStorage.setItem(key, String(id));
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue: String(id), storageArea: localStorage }));
+      }, replacement.id);
+      await replacementRead;
+      const response = page.waitForResponse(response => new URL(response.url()).pathname === "/api/integrations/paperless/documents" && response.request().method() === "POST");
+      release();
+      await (await response).finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(writes).toEqual([]);
+      await expect(page.getByRole("button", { name: "Ziel öffnen" })).toHaveCount(0);
+      const saved = await (await request.get(`/api/tasks/${target.id}`, {
+        headers: { "x-machbar-actor-member-id": String(replacement.id) },
+      })).json();
+      expect(saved.notes ?? "").toBe("");
+      expect(saved.dueDate).toBeNull();
+    } finally {
+      release();
+    }
+  });
+}
+
 test("Share keeps an edited source and its file after returning from review", async ({ page, request }) => {
   const member = await (await request.post("/api/members", {
     data: { name: `Review ${randomUUID()}` },

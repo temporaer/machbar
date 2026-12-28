@@ -7,6 +7,7 @@ import { useMaterialDestination } from "./useMaterialDestination";
 import { fileMaterial, optionForProject, optionForTask, uniqueOptions, type MaterialDraft } from "./shareDestination";
 import { useRefresh } from "./refresh";
 import { isReadAccessError, isStaleWriteConflict, localizedErrorMessage } from "./errorMessage";
+import { rememberMaterialTarget } from "./recentShareTargets";
 
 export function useMaterialFiling({
   source, projectId = null, onPendingChange, onError,
@@ -102,10 +103,13 @@ export function useMaterialFiling({
       const task = await fileMaterial(selectedTarget, selectedProject, {
         ...draft, title: draft.title.trim(), ...(notes || source === "share" ? { notes } : {}),
       }, intent.current);
+      if (!current.current) return null;
+      rememberMaterialTarget({ kind: selectedTarget.kind, id: selectedTarget.id });
       intent.current = {};
       bump();
       return task;
     } catch (cause) {
+      if (!current.current) return null;
       if (isStaleWriteConflict(cause) || isReadAccessError(cause)) {
         destination.clear();
         bump();
@@ -114,7 +118,7 @@ export function useMaterialFiling({
       return null;
     } finally {
       inFlight.current = false;
-      onPendingChange(false);
+      if (current.current) onPendingChange(false);
     }
   };
   const reload = () => {

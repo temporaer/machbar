@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureForm } from "./CaptureForm";
@@ -56,6 +56,23 @@ describe("CaptureForm", () => {
       people: [],
       contexts: [],
     });
+  });
+
+  it("does not deliver a confirmed creation to a retired owner", async () => {
+    let finish!: (task: ReturnType<typeof makeTask>) => void;
+    mockedApi.createTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const onCaptured = vi.fn();
+    const onSavingChange = vi.fn();
+    const { unmount } = render(
+      <CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={onCaptured} onSavingChange={onSavingChange} />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
+    unmount();
+    await act(async () => { finish(makeTask()); });
+    expect(onCaptured).not.toHaveBeenCalled();
+    expect(onSavingChange).toHaveBeenCalledTimes(1);
+    expect(onSavingChange).toHaveBeenCalledWith(true);
   });
 
   it("keeps the ordinary Capture deadline hidden and null", async () => {

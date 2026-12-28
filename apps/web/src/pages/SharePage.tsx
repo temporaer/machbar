@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useRefresh } from "../lib/refresh";
 import { useIdentity } from "../lib/identity";
@@ -11,7 +11,7 @@ import {
   shareTargetToTextBlock,
   type WebShareTarget,
 } from "../lib/shareTarget";
-import { readRecentNoteTargets } from "../lib/recentShareTargets";
+import { readRecentNoteTargets, rememberNoteTarget } from "../lib/recentShareTargets";
 import { useStrings } from "../lib/strings";
 import type { Strings } from "../lib/strings";
 import { CaptureForm, type CaptureResult } from "../components/CaptureForm";
@@ -148,6 +148,11 @@ function SharePageContent({
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const navigate = useNavigate();
   const { bump } = useRefresh();
   const { start: startIntake, pending: intakePending, error: intakeError } = useStartIntake();
@@ -292,16 +297,20 @@ function SharePageContent({
     setError(null);
     try {
       const resolvedBlock = await prepareNotes(shareContentText());
+      if (!active.current) return;
       await appendSharedNotes(option, resolvedBlock, deadlineAction === "calendar" ? calendarDueDate : null);
+      if (!active.current) return;
+      rememberNoteTarget({ kind: option.kind, id: option.id });
       completeShare(option);
     } catch (cause) {
+      if (!active.current) return;
       if (isStaleWriteConflict(cause)) {
         bump();
         setPendingConflict(null);
       }
       setError(localizedErrorMessage(cause, strings));
     } finally {
-      setBusyKey(null);
+      if (active.current) setBusyKey(null);
     }
   };
 

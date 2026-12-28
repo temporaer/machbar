@@ -1254,4 +1254,33 @@ describe("SharePage", () => {
     );
     expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["note", "material"] as const)("does not publish a retired %s write's success", async (mode) => {
+    const task = makeTask({ id: 8, title: "Belege" });
+    const project = makeProject({ id: 4, title: "Sammlung" });
+    mockedApi.searchTasks.mockResolvedValue([task]);
+    mockedApi.getProjects.mockResolvedValue([project]);
+    let finish!: (result: typeof task) => void;
+    const result = new Promise<typeof task>(resolve => { finish = resolve; });
+    if (mode === "note") mockedApi.appendTaskNotes.mockReturnValueOnce(result);
+    else mockedApi.createTask.mockReturnValueOnce(result);
+    mockedReadPendingShareTarget.mockResolvedValue({ title: "Quelle", text: "", url: "", files: [] });
+    window.history.replaceState(null, "", "/?shareId=retired#/share");
+    const { unmount } = renderPage();
+    if (mode === "note") {
+      await userEvent.type(await openNoteSearch(), "Belege");
+      await userEvent.click(screen.getByRole("button", { name: /Belege/ }));
+      await appendToSelectedTarget();
+      await waitFor(() => expect(mockedApi.appendTaskNotes).toHaveBeenCalledOnce());
+    } else {
+      await userEvent.type(await openMaterialSearch(), "Sammlung");
+      await userEvent.click(screen.getByRole("button", { name: /Sammlung/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+      await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
+    }
+    unmount();
+    await act(async () => { finish(task); });
+    expect(mockedDeletePendingShareTarget).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(mode === "note" ? "machbar:recent-share-note-targets" : "machbar:recent-share-targets")).toBeNull();
+  });
 });

@@ -1,7 +1,6 @@
 import type { Project, Task } from "@machbar/shared";
 import { api, type ProjectWithActions, type CreationIntent, type CreateTaskInput } from "./api";
 import type { Strings } from "./strings";
-import { rememberMaterialTarget, rememberNoteTarget } from "./recentShareTargets";
 import { appendTextBlock } from "./shareTarget";
 import { updateTask } from "./taskMutations";
 
@@ -128,15 +127,13 @@ export async function fileMaterial(
   draft: MaterialDraft,
   intent: CreationIntent,
 ) {
-  const task = await api.createTask({
+  return api.createTask({
     ...draft,
     kind: "reference",
     projectId,
     parentTaskId: target.kind === "task" ? target.id : null,
     ...(target.kind === "task" ? { expectedParentProjectId: projectId } : {}),
   }, intent);
-  rememberMaterialTarget({ kind: target.kind, id: target.id });
-  return task;
 }
 
 export function shareNoteAction(target: ShareOption, deadline: string | null) {
@@ -154,5 +151,4 @@ export async function appendSharedNotes(target: ShareOption, block: string, dead
   } else {
     await api.appendTaskNotes(target.id, block);
   }
-  rememberNoteTarget({ kind: target.kind, id: target.id });
 }
