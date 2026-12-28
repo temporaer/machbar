@@ -2076,6 +2076,48 @@ test("Quick Add files literal material under the exact nested target without rep
   await expect(dialog.locator("#capture-title")).toHaveValue("Task draft");
 });
 
+test("standalone manual capture separates Inbox from active work and resets its choice", async ({ page }) => {
+  const inboxTitle = `Inbox choice ${randomUUID()}`;
+  const activeTitle = `Active choice ${randomUUID()}`;
+  const ids: number[] = [];
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog").last();
+    const input = dialog.locator("#capture-title");
+    const inbox = dialog.getByRole("button", { name: "Inbox", exact: true });
+    const active = dialog.getByRole("button", { name: "Aktiv", exact: true });
+    const create = dialog.getByRole("button", { name: "Erstellen", exact: true });
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await input.fill(activeTitle);
+    await active.press("Enter");
+    await dialog.getByRole("button", { name: "Text / KI", exact: true }).click();
+    await dialog.getByRole("button", { name: "Direkt", exact: true }).click();
+    await expect(active).toHaveAttribute("aria-pressed", "true");
+    const activeWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await create.click();
+    const activeTask = await (await activeWrite).json();
+    ids.push(activeTask.id);
+    expect(activeTask).toMatchObject({ title: activeTitle, status: "actionable", needsClarification: false });
+    await expect(input).toHaveValue("");
+    await expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await input.fill(inboxTitle);
+    const inboxWrite = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+    await create.click();
+    const inboxTask = await (await inboxWrite).json();
+    ids.push(inboxTask.id);
+    expect(inboxTask).toMatchObject({ title: inboxTitle, status: "captured", needsClarification: true });
+    const inboxItems = await (await page.request.get("/api/inbox?scope=all")).json();
+    expect(inboxItems.filter((item: { id: number }) => item.id === inboxTask.id)).toHaveLength(1);
+    expect(inboxItems.filter((item: { id: number }) => item.id === activeTask.id)).toHaveLength(0);
+    const agenda = await (await page.request.get("/api/agenda/today?scope=all")).json();
+    expect(agenda.unscheduled.filter((item: { id: number }) => item.id === activeTask.id)).toHaveLength(1);
+    expect(agenda.unscheduled.filter((item: { id: number }) => item.id === inboxTask.id)).toHaveLength(0);
+  } finally {
+    for (const id of ids) await page.request.delete(`/api/tasks/${id}`);
+  }
+});
+
 test("Quick Add keeps Create in its header and preserves capture alternatives", async ({ page }, testInfo) => {
   await page.goto("/#/inbox");
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();

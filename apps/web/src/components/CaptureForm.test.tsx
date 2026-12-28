@@ -121,6 +121,39 @@ describe("CaptureForm", () => {
     expect(inbox).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("uses explicit owner and schedule controls but not automatically parsed title metadata", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf ~morgen :M" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.click(screen.getByRole("button", { name: "+ Person" }));
+    await user.click(screen.getByRole("button", { name: "Sarah" }));
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Zuständig: Sarah" }));
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "+ Planen" }));
+    await user.click(screen.getByRole("button", { name: "Heute" }));
+    expect(active).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("retains an explicit active choice and creation intent after a failed submission", async () => {
+    const user = userEvent.setup();
+    mockedApi.createTask.mockRejectedValueOnce(new Error("offline"));
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Aktiv" }));
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await screen.findByText("offline");
+    expect(screen.getByRole("button", { name: "Aktiv" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
+    const [first, second] = mockedApi.createTask.mock.calls;
+    expect(first?.[0]).toEqual(second?.[0]);
+    expect(first?.[1]).toBe(second?.[1]);
+    expect(second?.[0]).toMatchObject({ status: "actionable" });
+  });
+
   it("retains an explicit standalone choice while switching project destinations", async () => {
     const user = userEvent.setup();
     render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);

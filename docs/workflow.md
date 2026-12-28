@@ -112,8 +112,14 @@ and selected files. Remove a staged attachment to exclude it from submission.
 **Zurück zur Quelle** returns from review to the live draft without creating
 suggested tasks. An unsaved draft can be kept open or explicitly discarded;
 this does not store a draft across app restarts. Every task capture uses the existing
-canonical task-creation operation. Global captures go to **Eingang** as
-unclassified items; captures made inside a project inherit that destination,
+canonical task-creation operation. Standalone manual captures offer **Inbox**
+or **Aktiv**. Inbox starts selected; a deliberately set deadline, execution
+date or responsible person, or at least two distinct planning properties,
+suggests Aktiv until the person explicitly chooses either option. Source text,
+attachments, prefilled values and organizational tags alone do not change the
+suggestion. An explicit choice stays with the draft. Inbox creates an
+unclassified item; Aktiv creates an actionable task without requesting
+clarification. Captures made inside a project inherit that destination,
 which can be changed in the composer. After capture, the form resets and shows
 the created task with an **Öffnen** action. If a captured task needs steps, add
 them directly. The default keeps it as a task and classifies the Inbox item in

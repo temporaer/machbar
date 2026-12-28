@@ -69,6 +69,33 @@ async function stageShare(
   await page.goto(`/?shareId=${id}#/share`);
 }
 
+test("Share manual task keeps an explicit readiness choice across intents", async ({ page, request }) => {
+  const member = await (await request.post("/api/members", {
+    data: { name: `Share readiness ${randomUUID()}` },
+  })).json();
+  const title = `Share task ${randomUUID()}`;
+  await stageShare(page, member.id, { title, url: "" });
+  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+  const active = page.getByRole("button", { name: "Aktiv", exact: true });
+  await expect(page.getByRole("button", { name: "Inbox", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await active.click();
+  await page.getByRole("button", { name: "Abbrechen", exact: true }).click();
+  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+  await expect(active).toHaveAttribute("aria-pressed", "true");
+  const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Erstellen", exact: true }).click();
+  const response = await write;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  try {
+    expect(await (await page.request.get(`/api/tasks/${saved.id}`)).json()).toMatchObject({
+      title, status: "actionable", needsClarification: false,
+    });
+  } finally {
+    await page.request.delete(`/api/tasks/${saved.id}`);
+  }
+});
+
 test("Share manual task can select an exact searchable project destination", async ({ page, request }) => {
   const member = await (await request.post("/api/members", {
     data: { name: `Share project ${randomUUID()}` },
