@@ -1644,6 +1644,8 @@ describe("TodayPage", () => {
       id: 401,
       title: "Erledigter Nachkomme",
       status: "done",
+      priority: 1,
+      dueDate: "2026-08-25",
     });
     const openChild = makeTask({
       id: 402,
@@ -1673,5 +1675,8 @@ describe("TodayPage", () => {
     });
     await userEvent.click(toggle);
     expect(await screen.findByText("Erledigter Nachkomme")).toBeInTheDocument();
+    const done = screen.getByRole("button", { name: "Erledigter Nachkomme" }).closest(".task-row");
+    expect(done).toHaveClass("task-row-surface-done");
+    expect(done?.className).not.toContain("task-row-attention-");
   });
 });

@@ -204,6 +204,7 @@ test("Today emphasizes real deadlines and surfaces important ready tasks in both
   const importantUrgent = await task(page, {
     title: `Important urgent ${randomUUID()}`,
     dueDate: today,
+    scheduledDate: today,
     priority: 1,
     ...owner,
   });
@@ -280,6 +281,26 @@ test("Today emphasizes real deadlines and surfaces important ready tasks in both
         return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
       });
       expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const [row, expectedText] of [
+      [urgentRow, "Fällig:"],
+      [urgentRow, "Geplant für:"],
+      [readyRow, "Fällig:"],
+    ] as const) {
+      const metadata = row.locator(".task-row-meta-item").filter({ hasText: expectedText });
+      await expect(metadata).toBeVisible();
+      const contrast = await metadata.evaluate(element => {
+        const luminance = (color: string) => {
+          const parts = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+          const rgb = color.startsWith("color(srgb ") ? parts : parts.map(value => value / 255);
+          const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+        };
+        const foreground = luminance(getComputedStyle(element).color);
+        const background = luminance(getComputedStyle(element.closest(".task-row-content")!).backgroundColor);
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      });
+      expect(contrast).toBeGreaterThanOrEqual(4.5);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   }
@@ -364,6 +385,125 @@ test("Today distinguishes mixed priorities without dimming ordinary or low tasks
     await expect(row(7).getByRole("button", { name: `${created[7]!.title} — Urgent` })).toBeVisible();
   } finally {
     for (const item of created) await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+
+test("Today preserves lifecycle cues in mixed priority outlines", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.clock.install({ time: "2026-08-25T12:00:00.000Z" });
+  const owner = { ownerMemberId: memberIds.get(page)!, ownerInheritanceMode: "explicit" };
+  const created: Array<{ id: number; title: string; revision: number }> = [];
+  try {
+    const root = await task(page, { title: `Lifecycle root ${randomUUID()}`, scheduledDate: "2026-08-25", ...owner });
+    created.push(root);
+    const done = await task(page, { title: `Done child ${randomUUID()}`, parentTaskId: root.id, priority: 1, dueDate: "2026-08-24", ...owner });
+    const cancelled = await task(page, { title: `Cancelled child ${randomUUID()}`, parentTaskId: root.id, priority: 1, ...owner });
+    created.push(done, cancelled);
+    for (const [item, command] of [[done, "complete"], [cancelled, "cancel"]] as const) {
+      const response = await page.request.post(`/api/tasks/${item.id}/${command}`, { data: { expectedRevision: item.revision } });
+      expect(response.ok()).toBe(true);
+    }
+    const terminalChildren = await Promise.all([done, cancelled].map(async item =>
+      (await page.request.get(`/api/tasks/${item.id}`)).json(),
+    ));
+    const unknown = await task(page, {
+      title: `Unknown availability ${randomUUID()}`, parentTaskId: root.id, priority: 2, ...owner,
+    });
+    created.push(unknown);
+    const unknownChild = { ...(await (await page.request.get(`/api/tasks/${unknown.id}`)).json()), effectivelyDeferred: null };
+    const waiting = await task(page, {
+      title: `Waiting urgent ${randomUUID()}`, priority: 1, dueDate: "2026-08-25", ...owner,
+    });
+    created.push(waiting);
+    const waitResponse = await page.request.put(`/api/tasks/${waiting.id}/external-wait`, {
+      data: { waitingFor: "Supplier", revisitDate: "2026-08-25", expectedRevision: waiting.revision },
+    });
+    expect(waitResponse.ok()).toBe(true);
+    const waitingImportant = await task(page, {
+      title: `Waiting important ${randomUUID()}`, priority: 2, ...owner,
+    });
+    created.push(waitingImportant);
+    const importantWaitResponse = await page.request.put(`/api/tasks/${waitingImportant.id}/external-wait`, {
+      data: { waitingFor: "Reply", revisitDate: "2026-08-25", expectedRevision: waitingImportant.revision },
+    });
+    expect(importantWaitResponse.ok()).toBe(true);
+    const parked = await task(page, {
+      title: `Parked urgent ${randomUUID()}`, status: "someday", priority: 1, dueDate: "2026-08-25", ...owner,
+    });
+    created.push(parked);
+    // Today normally prunes terminal descendants; exercise a mixed outline and unknown availability.
+    await page.route("**/api/agenda/today?**", async route => {
+      const response = await route.fetch();
+      const agenda = await response.json();
+      for (const bucket of ["overdue", "dueToday", "planned", "dueSoon", "revisit", "shared", "unscheduled"]) {
+        const parent = agenda[bucket].find((item: { id: number }) => item.id === root.id);
+        if (parent) parent.children = [...parent.children.filter((child: { id: number }) => child.id !== unknown.id), unknownChild, ...terminalChildren];
+      }
+      await route.fulfill({ response, json: agenda });
+    });
+    const row = (item: { id: number }) => page.locator(`[data-workitem-id="${item.id}"]`);
+    await page.goto("/#/today");
+    for (const locale of ["de", "en"] as const) {
+      if (locale === "en") {
+        await page.goto("/#/more");
+        await page.getByRole("button", { name: "English", exact: true }).click();
+        await page.addInitScript(() => localStorage.setItem("machbar:locale", "en"));
+        await page.goto("/#/today");
+      }
+      for (const theme of ["light", "dark"] as const) {
+        await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
+        await page.reload();
+        await expect(row(root)).toBeVisible();
+        await expect(row(root).getByRole("button", { name: locale === "de" ? "2 erledigt anzeigen" : "Show 2 completed" })).toBeVisible();
+        await row(root).getByRole("button", { name: locale === "de" ? "2 erledigt anzeigen" : "Show 2 completed" }).click();
+        for (const item of [done, cancelled]) {
+          const itemRow = row(item);
+          await expect(itemRow.getByRole("button", { name: item.title, exact: true })).toBeVisible();
+          await expect(itemRow).not.toHaveClass(/task-row-attention-/);
+          const content = itemRow.locator(":scope > .task-row-content");
+          expect(await content.evaluate(el => parseFloat(getComputedStyle(el).borderInlineStartWidth))).toBe(1);
+          await expect(itemRow.locator(".task-row-title")).toHaveCSS("text-decoration-line", "line-through");
+        }
+        await expect(row(unknown).getByRole("button", {
+          name: `${unknown.title} — ${locale === "de" ? "Wichtig — Verfügbarkeit unklar" : "Important — Availability unknown"}`,
+        })).toBeVisible();
+        await expect(row(waiting)).toHaveClass(/task-row-attention-important-urgent/);
+        await expect(row(waiting).getByLabel(locale === "de" ? "Blockiert durch" : "Blocked by")).toBeVisible();
+        await expect(row(waiting).locator(".task-row-waiting")).toContainText("Supplier");
+        await expect(row(waitingImportant)).toHaveClass(/task-row-attention-important\b/);
+        await expect(row(waitingImportant).locator(".task-row-waiting")).toContainText("Reply");
+        await expect(row(waitingImportant).locator(".task-row-waiting")).toHaveCSS(
+          "color", theme === "light" ? "rgb(135, 91, 0)" : "rgb(242, 199, 111)",
+        );
+        await expect(row(waitingImportant).getByLabel(locale === "de" ? "Blockiert durch" : "Blocked by")).toBeVisible();
+        await expect(row(parked)).toHaveClass(/task-row-attention-important-urgent/);
+        await expect(row(parked).locator(".task-row-state-someday")).toHaveText(locale === "de" ? "Irgendwann" : "Someday");
+        await expect(row(parked).locator(".task-row-state-someday")).toHaveCSS(
+          "color", theme === "light" ? "rgb(40, 88, 135)" : "rgb(145, 196, 245)",
+        );
+        for (const metadata of [
+          row(waiting).locator(".task-row-waiting"),
+          row(waitingImportant).locator(".task-row-waiting"),
+          row(parked).locator(".task-row-state-someday"),
+          row(parked).locator(".task-row-meta-item").filter({ hasText: locale === "de" ? "Zurückgestellt" : "Deferred" }),
+        ]) {
+          const values = await metadata.evaluate(element => {
+            const luminance = (color: string) => {
+              const parts = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+              const rgb = color.startsWith("color(srgb ") ? parts : parts.map(value => value / 255);
+              const linear = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+              return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+            };
+            const foreground = luminance(getComputedStyle(element).color);
+            const background = luminance(getComputedStyle(element.closest(".task-row-content")!).backgroundColor);
+            return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+          });
+          expect(values).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  } finally {
+    for (const item of created.reverse()) await page.request.delete(`/api/tasks/${item.id}`);
   }
 });
 

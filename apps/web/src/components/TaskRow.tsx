@@ -136,7 +136,8 @@ export function TaskRow({
 
   const task = taskProp;
   const isReference = task.kind === "reference";
-  const classifiedEmphasis = !isReference && attentionTone
+  const classifiedEmphasis = !isReference && attentionTone &&
+    task.status !== "done" && task.status !== "cancelled"
     ? todayTaskEmphasis(task, attentionDate)
     : null;
   const todayEmphasis = classifiedEmphasis === "low" &&
@@ -522,13 +523,13 @@ export function TaskRow({
                           : strings.nextActionBadgeMarked}
                     </span>
                   ) : null}
-                  {!isCompact && task.status !== "actionable" ? (
+                  {task.status !== "actionable" ? (
                     <span className={`task-row-meta-item task-row-state task-row-state-${task.status}`}>
                       {strings.taskStatusLabels[task.status]}
                     </span>
                   ) : null}
                   {task.externalWait?.waitingFor?.trim() ? (
-                    <span className="task-row-meta-item">
+                    <span className="task-row-meta-item task-row-waiting">
                       {strings.waitingFor}: {task.externalWait.waitingFor.trim()}
                     </span>
                   ) : null}
