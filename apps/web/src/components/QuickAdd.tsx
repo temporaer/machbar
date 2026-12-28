@@ -167,23 +167,22 @@ export function QuickAdd({
               </button>
             </div>
           ) : null}
-          {captureStep === "intake" ? (
-            <IntakeComposer
-              initialFile={pendingFile}
-              {...(defaultScope ? { defaultScope } : {})}
-              onCropPendingFile={(file, onApply, seeded) => setCropTarget({
-                file,
-                onApply: (croppedFile) => {
-                  onApply(croppedFile);
-                  if (seeded) {
-                    setPendingFile(croppedFile);
-                    uploadedAttachmentRef.current = null;
-                  }
-                },
-              })}
-              onCancel={() => setCaptureStep("form")}
-            />
-          ) : null}
+          <IntakeComposer
+            active={captureStep === "intake"}
+            initialFile={pendingFile}
+            {...(defaultScope ? { defaultScope } : {})}
+            onCropPendingFile={(file, onApply, seeded) => setCropTarget({
+              file,
+              onApply: (croppedFile) => {
+                onApply(croppedFile);
+                if (seeded) {
+                  setPendingFile(croppedFile);
+                  uploadedAttachmentRef.current = null;
+                }
+              },
+            })}
+            onCancel={() => setCaptureStep("form")}
+          />
           <div hidden={captureStep !== "form"}>
             <CaptureForm
               key={captureFormKey}

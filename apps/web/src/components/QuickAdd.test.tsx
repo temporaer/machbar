@@ -804,4 +804,44 @@ describe("QuickAdd", () => {
 
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Entwurf behalten");
   });
+
+  it("preserves intake text and files when returning to manual capture and reopening intake", async () => {
+    const user = userEvent.setup();
+    const file = new File(["source"], "source.pdf", { type: "application/pdf" });
+    mockedApi.createIntake.mockResolvedValue({ id: "intake-keep" } as never);
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Manual draft");
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.type(screen.getByLabelText("Text"), "Assisted draft");
+    await user.upload(screen.getByLabelText("Datei auswählen", { selector: 'input:not(.visually-hidden)' }), file);
+    await user.click(screen.getByRole("button", { name: "Abbrechen" }));
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Manual draft");
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    expect(screen.getByLabelText("Text")).toHaveValue("Assisted draft");
+    expect(screen.getByText("source.pdf")).toBeInTheDocument();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await waitFor(() => expect(mockedApi.createIntake).toHaveBeenCalledWith({
+      text: "Assisted draft", files: [file],
+    }));
+  });
+
+  it("starts a fresh intake draft after closing and reopening capture", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.type(screen.getByLabelText("Text"), "Old draft");
+    await user.upload(
+      screen.getByLabelText("Datei auswählen", { selector: 'input:not(.visually-hidden)' }),
+      new File(["source"], "old.pdf", { type: "application/pdf" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Schließen" }));
+    await openCapture();
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    expect(screen.getByLabelText("Text")).toHaveValue("");
+    expect(screen.queryByText("old.pdf")).not.toBeInTheDocument();
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
+  });
 });

@@ -8,11 +8,13 @@ export function IntakeComposer({
   defaultScope,
   onCropPendingFile,
   onCancel,
+  active = true,
 }: {
   initialFile?: File | null;
   defaultScope?: "work";
   onCropPendingFile?: (file: File, onApply: (croppedFile: File) => void, seeded: boolean) => void;
   onCancel: () => void;
+  active?: boolean;
 }) {
   const strings = useStrings();
   const [text, setText] = useState("");
@@ -33,6 +35,7 @@ export function IntakeComposer({
   }, [initialFile]);
   const { start, pending, error } = useStartIntake();
   const disabled = pending || (!text.trim() && files.length === 0);
+  if (!active) return null;
   return (
     <div className="stack intake-composer">
       <label className="field">
