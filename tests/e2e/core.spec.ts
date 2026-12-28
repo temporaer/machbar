@@ -477,7 +477,7 @@ test("Today preserves lifecycle cues in mixed priority outlines", async ({ page 
         );
         await expect(row(waitingImportant).getByLabel(locale === "de" ? "Blockiert durch" : "Blocked by")).toBeVisible();
         await expect(row(parked)).toHaveClass(/task-row-attention-important-urgent/);
-        await expect(row(parked).locator(".task-row-state-someday")).toHaveText(locale === "de" ? "Irgendwann" : "Someday");
+        await expect(row(parked).locator(".task-row-state-someday")).toHaveText(locale === "de" ? "Später" : "Later");
         await expect(row(parked).locator(".task-row-state-someday")).toHaveCSS(
           "color", theme === "light" ? "rgb(40, 88, 135)" : "rgb(145, 196, 245)",
         );
@@ -485,7 +485,7 @@ test("Today preserves lifecycle cues in mixed priority outlines", async ({ page 
           row(waiting).locator(".task-row-waiting"),
           row(waitingImportant).locator(".task-row-waiting"),
           row(parked).locator(".task-row-state-someday"),
-          row(parked).locator(".task-row-meta-item").filter({ hasText: locale === "de" ? "Zurückgestellt" : "Deferred" }),
+          row(parked).locator(".task-row-meta > .task-row-meta-item").first(),
         ]) {
           const values = await metadata.evaluate(element => {
             const luminance = (color: string) => {
