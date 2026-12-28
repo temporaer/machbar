@@ -160,6 +160,24 @@ describe("CaptureForm", () => {
     ));
   });
 
+  it.each([false, true])("preserves an explicitly cleared deadline despite parsed title syntax (edited first: %s)", async (editFirst) => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf !2027-01-01" initialDueDate="2027-02-01" showDueDate onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const date = screen.getByLabelText("Fällig");
+    if (editFirst) {
+      await user.clear(date);
+      await user.type(date, "15.09.2027");
+      await user.tab();
+    }
+    await user.clear(date);
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Inbox" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "captured", dueDate: null }), expect.any(Object),
+    ));
+  });
+
   it("retains an explicit active choice and creation intent after a failed submission", async () => {
     const user = userEvent.setup();
     mockedApi.createTask.mockRejectedValueOnce(new Error("offline"));

@@ -124,7 +124,7 @@ export function CaptureForm({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const dirty = title !== initialTitle || notes !== initialNotes || dueDate !== initialDueDate ||
     !dueDateValid || selectedTokens.length > 0 || priority !== null || projectDestinationOverride !== undefined ||
-    readinessOverride !== null;
+    readinessOverride !== null || deliberateDueDate;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     const previousTitle = previousInitialTitle.current;
@@ -172,7 +172,7 @@ export function CaptureForm({
   const syntaxMetadata = {
     ...resolvedCaptureMetadata(resolvedTokens),
     ...(deliberateMetadata.scheduledDate != null ? { scheduledDate: deliberateMetadata.scheduledDate } : {}),
-    ...(deliberateDueDate && dueDate !== null ? { dueDate } : {}),
+    ...(deliberateDueDate ? { dueDate } : {}),
   };
   const readiness = readinessOverride ?? suggestedCaptureReadiness({
     dueDate: deliberateDueDate && dueDateValid && dueDate !== null,
@@ -606,7 +606,7 @@ export function CaptureForm({
             value={dueDate}
             onChange={(date) => {
               setDueDate(date);
-              setDeliberateDueDate(date !== null);
+              setDeliberateDueDate(true);
             }}
             onValidityChange={setDueDateValid}
           />
