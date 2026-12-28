@@ -21,7 +21,13 @@ describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
     const project = (await ctx.app.inject({ method: "POST", url: "/api/projects", payload: { title: "Original" } })).json();
     const other = (await ctx.app.inject({ method: "POST", url: "/api/projects", payload: { title: "Other" } })).json();
     for (const projectId of [null, other.id]) {
-      const parent = await createTask({ title: "Moved", kind: "reference", projectId });
+      const parent = await createTask({ title: "Moved", kind: "reference", projectId: project.id });
+      const moved = await ctx.app.inject({
+        method: "POST", url: `/api/tasks/${parent.id}/move`,
+        payload: { projectId, parentTaskId: null, expectedRevision: parent.revision },
+      });
+      expect(moved.statusCode).toBe(200);
+      expect(moved.json().projectId).toBe(projectId);
       const before = ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM work_items").get();
       const beforeActivity = ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM activity_events").get();
       const beforeNotifications = ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM notification_events").get();
