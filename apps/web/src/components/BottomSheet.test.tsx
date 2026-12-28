@@ -122,6 +122,25 @@ describe("BottomSheet", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("keeps header controls outside the independently scrollable content", () => {
+    render(
+      <BottomSheet
+        title="Capture"
+        onClose={vi.fn()}
+        headerActions={<button type="button">Create</button>}
+      >
+        <input aria-label="Title" />
+      </BottomSheet>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Capture" });
+    const body = dialog.querySelector(".sheet-body");
+    expect(body).toContainElement(screen.getByRole("textbox", { name: "Title" }));
+    expect(body).not.toContainElement(screen.getByRole("button", { name: "Create" }));
+    expect(body).not.toContainElement(screen.getByRole("button", { name: "Schließen" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+  });
+
   it("focuses the first control, traps focus, and restores the opener", async () => {
     const user = userEvent.setup();
     const opener = document.createElement("button");

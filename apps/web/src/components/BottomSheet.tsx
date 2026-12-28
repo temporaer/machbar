@@ -366,7 +366,7 @@ export function BottomSheet({
             {headerStatus ? <div className="sheet-header-status">{headerStatus}</div> : null}
           </>
         ) : null}
-        {children}
+        <div className="sheet-body">{children}</div>
       </div>
     </div>,
     document.body,

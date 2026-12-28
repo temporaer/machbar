@@ -1865,6 +1865,31 @@ for (const kind of ["task", "project"] as const) {
   });
 }
 
+test("sheet header remains available while capture content scrolls in a reduced viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("/#/inbox");
+  const opener = page.getByRole("button", { name: "Schnell hinzufügen", exact: true });
+  await opener.click();
+  const dialog = page.getByRole("dialog").last();
+  const title = dialog.locator("#capture-title");
+  await title.fill("Keyboard viewport");
+  await page.setViewportSize({ width: 360, height: 350 });
+  const close = dialog.getByRole("button", { name: "Schließen", exact: true }).first();
+  const before = (await close.boundingBox())!;
+  const body = dialog.locator(".sheet-body");
+  const scrolled = await body.evaluate(element => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+  const after = (await close.boundingBox())!;
+  expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+  expect(after.y).toBeGreaterThanOrEqual(0);
+  expect(after.y + after.height).toBeLessThanOrEqual(350);
+  await close.click();
+  await expect(opener).toBeFocused();
+});
+
 test("Quick Add puts full-width Create before the preserved capture alternatives", async ({ page }, testInfo) => {
   await page.goto("/#/inbox");
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
