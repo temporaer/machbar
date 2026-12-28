@@ -330,10 +330,10 @@ describe("TaskPlanningSheet", () => {
       expect(card("Geplant für", false)).not.toHaveClass("task-planning-card-active"),
     );
     expect(scrollIntoView).not.toHaveBeenCalled();
-    const sheet = screen.getByRole("dialog");
-    sheet.scrollTop = 120;
+    const body = screen.getByRole("dialog").querySelector<HTMLElement>(".sheet-body")!;
+    body.scrollTop = 120;
     await userEvent.click(screen.getByRole("button", { name: "Rerender planning" }));
-    expect(sheet.scrollTop).toBe(120);
+    expect(body.scrollTop).toBe(120);
 
     await userEvent.click(screen.getByRole("button", { name: "Set scheduled planning" }));
     expect(card("Geplant für")).toHaveClass("task-planning-card-active");
@@ -343,7 +343,7 @@ describe("TaskPlanningSheet", () => {
     await waitFor(() =>
       expect(card("Geplant für", false)).not.toHaveClass("task-planning-card-active"),
     );
-    expect(sheet.scrollTop).toBe(0);
+    expect(body.scrollTop).toBe(0);
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
 

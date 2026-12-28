@@ -243,8 +243,8 @@ export function TaskPlanningSheet({
 
     if (pendingTarget === "top") {
       initialTargetChangeRef.current = false;
-      const sheet = planningFormRef.current?.closest<HTMLElement>(".sheet");
-      if (sheet) sheet.scrollTop = 0;
+      const body = planningFormRef.current?.closest<HTMLElement>(".sheet-body");
+      if (body) body.scrollTop = 0;
       return;
     }
 
