@@ -7,7 +7,6 @@ import {
   type ReflectionDeck,
 } from "../lib/guidedCapture";
 import { useIdentity } from "../lib/identity";
-import { useRefresh } from "../lib/refresh";
 import { useStrings } from "../lib/strings";
 import { readTodayScope, writeTodayScope } from "../lib/todayScope";
 import { useHorizontalSwipe } from "../lib/useHorizontalSwipe";
@@ -19,7 +18,6 @@ export function GuidedCapturePage() {
 
 function GuidedCaptureDeck({ memberId }: { memberId: number | null }) {
   const strings = useStrings();
-  const { bump } = useRefresh();
   const [params, setParams] = useSearchParams();
   const groups = guidedCaptureCatalog(strings);
   const areas = groups.flatMap((group) =>
@@ -191,7 +189,6 @@ function GuidedCaptureDeck({ memberId }: { memberId: number | null }) {
                 delete next[card.id];
                 return next;
               });
-              bump();
             }}
           />
           <nav className="guided-capture-navigation" aria-label={strings.guidedCapture}>

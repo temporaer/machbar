@@ -23,6 +23,33 @@ async function task(page: Page, extra: object = {}) {
   return result.json();
 }
 
+test("guided capture refreshes Inbox when a pending save finishes after navigation", async ({ page }) => {
+  const title = `Pending thought ${randomUUID()}`;
+  let release!: () => void;
+  let started!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const submitted = new Promise<void>(resolve => { started = resolve; });
+  await page.route("**/api/tasks", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    started();
+    await held;
+    await route.continue();
+  });
+  await page.goto("/#/capture/guided");
+  await page.getByLabel("Was möchtest du festhalten?").fill(title);
+  await page.getByRole("button", { name: "Festhalten" }).click();
+  await submitted;
+  page.once("dialog", dialog => dialog.accept());
+  const inboxRead = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/inbox" && response.request().method() === "GET",
+  );
+  await page.getByRole("link", { name: "Für jetzt aufhören" }).click();
+  await inboxRead;
+  await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+  release();
+  await expect(page.getByText(title, { exact: true })).toBeVisible();
+});
+
 test.describe("foreground presence", () => {
 test.use({ serviceWorkers: "block" });
 test("authenticated browser foreground presence follows real visibility and never sends an actor selector", async ({ page }) => {

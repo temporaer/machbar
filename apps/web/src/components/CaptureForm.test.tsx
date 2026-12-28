@@ -32,6 +32,9 @@ vi.mock("../lib/useAsync", () => ({
   useAsync: () => ({ data: [] }),
 }));
 
+const bump = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../lib/refresh", () => ({ useRefresh: () => ({ bump }) }));
+
 const mockedApi = vi.mocked(api, true);
 
 describe("CaptureForm", () => {
@@ -70,9 +73,22 @@ describe("CaptureForm", () => {
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
     unmount();
     await act(async () => { finish(makeTask()); });
+    expect(bump).toHaveBeenCalledOnce();
     expect(onCaptured).not.toHaveBeenCalled();
     expect(onSavingChange).toHaveBeenCalledTimes(1);
     expect(onSavingChange).toHaveBeenCalledWith(true);
+  });
+
+  it("invalidates once on success and not on a rejected write", async () => {
+    const onCaptured = vi.fn();
+    mockedApi.createTask.mockRejectedValueOnce(new Error("offline"));
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={onCaptured} />);
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await screen.findByText("offline");
+    expect(bump).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(onCaptured).toHaveBeenCalledOnce());
+    expect(bump).toHaveBeenCalledOnce();
   });
 
   it("keeps the ordinary Capture deadline hidden and null", async () => {

@@ -247,7 +247,6 @@ function SharePageContent({
   );
 
   const completeShare = (option: ShareOption) => {
-    bump();
     setCompleted({
       kind: option.kind,
       id: option.id,
@@ -299,6 +298,7 @@ function SharePageContent({
       const resolvedBlock = await prepareNotes(shareContentText());
       if (!active.current) return;
       await appendSharedNotes(option, resolvedBlock, deadlineAction === "calendar" ? calendarDueDate : null);
+      void bump().catch(() => undefined);
       if (!active.current) return;
       rememberNoteTarget({ kind: option.kind, id: option.id });
       completeShare(option);
@@ -334,7 +334,6 @@ function SharePageContent({
   };
 
   const completeCapture = (result: CaptureResult) => {
-    bump();
     setCompleted({ kind: "task", id: result.task.id, title: result.task.title });
     clearPendingShare();
   };

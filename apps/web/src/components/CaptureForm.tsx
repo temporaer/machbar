@@ -11,6 +11,7 @@ import { PendingMaterialPreview } from "./PendingMaterialPreview";
 import { useLocale } from "../lib/locale";
 import { formatExactLocalDate } from "../lib/relativeDate";
 import { useAsync } from "../lib/useAsync";
+import { useRefresh } from "../lib/refresh";
 import {
   autoResolvedCaptureTokens,
   captureSyntaxSuggestions,
@@ -84,6 +85,7 @@ export function CaptureForm({
   thoughtDraft,
 }: CaptureFormProps) {
   const strings = useStrings();
+  const { bump } = useRefresh();
   const formId = useId();
   const isThought = mode === "thought";
   const { locale } = useLocale();
@@ -200,6 +202,7 @@ export function CaptureForm({
             projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
             scope: defaultScope, dueDate, priority, metadata: syntaxMetadata,
           }, intent);
+      void bump().catch(() => undefined);
       if (!active.current) return;
       creationIntents.current.delete(intentKey);
       onCaptured(result);

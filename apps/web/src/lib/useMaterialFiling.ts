@@ -103,10 +103,10 @@ export function useMaterialFiling({
       const task = await fileMaterial(selectedTarget, selectedProject, {
         ...draft, title: draft.title.trim(), ...(notes || source === "share" ? { notes } : {}),
       }, intent.current);
+      void bump().catch(() => undefined);
       if (!current.current) return null;
       rememberMaterialTarget({ kind: selectedTarget.kind, id: selectedTarget.id });
       intent.current = {};
-      bump();
       return task;
     } catch (cause) {
       if (!current.current) return null;

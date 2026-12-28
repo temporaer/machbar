@@ -1,5 +1,6 @@
 import { markdownValue, setMarkdownValue } from "../test/markdownEditor";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +93,24 @@ function renderPage() {
 function RefreshButton() {
   const { bump } = useRefresh();
   return <button onClick={() => void bump()}>Refresh test</button>;
+}
+
+function LifetimeShare() {
+  const [identity, setIdentity] = useState(1);
+  const [open, setOpen] = useState(true);
+  return <>
+    <button onClick={() => setOpen(false)}>Retire share</button>
+    <button onClick={() => { setOpen(false); setIdentity(2); }}>Replace identity</button>
+    <RefreshProvider key={identity}>
+      <RefreshVersion />
+      {open ? <SharePage /> : null}
+    </RefreshProvider>
+  </>;
+}
+
+function RefreshVersion() {
+  const { version } = useRefresh();
+  return <output data-testid="refresh-version">{version}</output>;
 }
 
 async function openMaterialSearch() {
@@ -1283,4 +1302,44 @@ describe("SharePage", () => {
     expect(mockedDeletePendingShareTarget).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(mode === "note" ? "machbar:recent-share-note-targets" : "machbar:recent-share-targets")).toBeNull();
   });
+
+  it.each(["note", "calendar", "material"] as const)(
+    "invalidates the original scope once for a %s write, but not a replacement identity",
+    async (mode) => {
+      for (const lifetime of ["mounted", "retired", "replacement"] as const) {
+        window.localStorage.clear();
+        const task = makeTask({ id: 8, title: "Belege", dueDate: null });
+        mockedApi.searchTasks.mockResolvedValue([task]);
+        mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Sammlung" })]);
+        let finish!: (result: typeof task) => void;
+        const pending = new Promise<typeof task>(resolve => { finish = resolve; });
+        if (mode === "note") mockedApi.appendTaskNotes.mockReturnValueOnce(pending);
+        else if (mode === "calendar") mockedApi.updateTask.mockReturnValueOnce(pending);
+        else mockedApi.createTask.mockReturnValueOnce(pending);
+        window.history.replaceState(null, "", mode === "calendar"
+          ? "/?title=Termin&text=15.%20September%202026%20%E2%80%A2%2019%3A00%0Ahttps%3A%2F%2Fcalendar.app.google%2Fabc123#/share"
+          : "/?title=Quelle#/share");
+        const router = createMemoryRouter([{ path: "*", element: <LifetimeShare /> }]);
+        const view = render(<RouterProvider router={router} />);
+        if (mode === "material") {
+          await userEvent.type(await openMaterialSearch(), "Sammlung");
+          await userEvent.click(screen.getByRole("button", { name: /Sammlung/ }));
+          await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+          await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalled());
+        } else {
+          await userEvent.type(await openNoteSearch(), "Belege");
+          await userEvent.click(screen.getByRole("button", { name: /Belege/ }));
+          await appendToSelectedTarget();
+          await waitFor(() => expect(mode === "note" ? mockedApi.appendTaskNotes : mockedApi.updateTask).toHaveBeenCalled());
+        }
+        if (lifetime !== "mounted") {
+          await userEvent.click(screen.getByRole("button", { name: lifetime === "replacement" ? "Replace identity" : "Retire share" }));
+        }
+        await act(async () => { finish(task); });
+        expect(screen.getByTestId("refresh-version")).toHaveTextContent(lifetime === "replacement" ? "0" : "1");
+        view.unmount();
+        vi.clearAllMocks();
+      }
+    },
+  );
 });

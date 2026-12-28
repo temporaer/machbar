@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
-import { useRefresh } from "../lib/refresh";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
 import { CaptureForm } from "./CaptureForm";
@@ -77,7 +76,6 @@ export function QuickAdd({
   const textModeRef = useRef<HTMLButtonElement>(null);
   const mediaAssistedRef = useRef<HTMLButtonElement>(null);
   const prepareMaterialNotes = useCaptureNotes(pendingFile ? [pendingFile] : []);
-  const { bump } = useRefresh();
   const openCapture = useCallback((intent?: "material") => {
     if (pendingRef.current) return;
     if (intent === "material") setMaterialOpened(true);
@@ -308,7 +306,6 @@ export function QuickAdd({
               {...(defaultScope ? { defaultScope } : {})}
               onCancel={() => requestClose("close")}
               onCaptured={(result) => {
-                bump();
                 setLatestCapture({ id: result.task.id, title: result.task.title, material: false });
                 clearFile();
                 setCaptureFormKey((current) => current + 1);
