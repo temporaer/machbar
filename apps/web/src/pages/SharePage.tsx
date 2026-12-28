@@ -1080,35 +1080,35 @@ function SharePageContent({
                 ) : null}
               </section>
           ) : null}
-            {captureVisited ? (
-              <section
-                hidden={!captureOpen}
-                className="section share-capture"
-                aria-labelledby="share-new-heading"
-              >
-                <h2 className="section-title" id="share-new-heading">{strings.shareCaptureTask}</h2>
-                <CaptureForm
-                  autoFocus={false}
-                  primaryActionContainer={captureOpen ? primaryActionContainer : null}
-                  onSavingChange={setCaptureSaving}
-                  initialTitle={titleDraft}
-                  initialNotes={sourceDraft}
-                  initialDueDate={calendarDueDate}
-                  showNotes
-                  showDueDate={calendarDueDate !== null}
-                  pendingFiles={incoming.files}
-                  prepareNotes={async (base) =>
-                    appendTextBlock(
-                      appendTextBlock(base, await resolveAttachmentBlock()),
-                      note.trim(),
-                    )
-                  }
-                  onCancel={() => { setCaptureOpen(false); setIntent(null); }}
-                  onCaptured={completeCapture}
-                />
-              </section>
-            ) : null}
         </>
+      ) : null}
+      {captureVisited ? (
+        <section
+          hidden={!captureOpen || pendingConflict !== null}
+          className="section share-capture"
+          aria-labelledby="share-new-heading"
+        >
+          <h2 className="section-title" id="share-new-heading">{strings.shareCaptureTask}</h2>
+          <CaptureForm
+            autoFocus={false}
+            primaryActionContainer={captureOpen && !pendingConflict ? primaryActionContainer : null}
+            onSavingChange={setCaptureSaving}
+            initialTitle={titleDraft}
+            initialNotes={sourceDraft}
+            initialDueDate={calendarDueDate}
+            showNotes
+            showDueDate={calendarDueDate !== null}
+            pendingFiles={incoming.files}
+            prepareNotes={async (base) =>
+              appendTextBlock(
+                appendTextBlock(base, await resolveAttachmentBlock()),
+                note.trim(),
+              )
+            }
+            onCancel={() => { setCaptureOpen(false); setIntent(null); }}
+            onCaptured={completeCapture}
+          />
+        </section>
       ) : null}
       {intakeError ? <p className="capture-error" role="alert">{intakeError}</p> : null}
 

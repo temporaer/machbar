@@ -21,7 +21,7 @@ async function createReference(
 async function stageShare(
   page: Page,
   memberId: number,
-  options: { title: string; url: string; recentTargetIds?: number[] },
+  options: { title: string; url: string; text?: string; recentTargetIds?: number[] },
 ) {
   const id = `share-${randomUUID()}`;
   await page.addInitScript(({ identity, recentTargetIds }) => {
@@ -37,7 +37,7 @@ async function stageShare(
   });
   await page.goto("/");
   await page.evaluate(
-    async ({ shareId, title, url }) =>
+    async ({ shareId, title, url, text }) =>
       new Promise<void>((resolve, reject) => {
         const request = indexedDB.open("machbar-share-targets", 1);
         request.onupgradeneeded = () => {
@@ -52,7 +52,7 @@ async function stageShare(
             id: shareId,
             createdAt: new Date().toISOString(),
             title,
-            text: "",
+            text,
             url,
             files: [],
           });
@@ -64,10 +64,51 @@ async function stageShare(
         };
         request.onerror = () => reject(request.error);
       }),
-    { shareId: id, title: options.title, url: options.url },
+    { shareId: id, title: options.title, url: options.url, text: options.text ?? "" },
   );
   await page.goto(`/?shareId=${id}#/share`);
 }
+
+test("keeps a task draft after a stale calendar conflict", async ({ page, request }) => {
+  const memberResponse = await request.post("/api/members", {
+    data: { name: `Calendar share ${randomUUID()}` },
+  });
+  expect(memberResponse.status()).toBe(201);
+  const member = await memberResponse.json();
+  const headers = { "x-machbar-actor-member-id": String(member.id) };
+  const taskTitle = `Kalenderziel ${randomUUID()}`;
+  const taskResponse = await request.post("/api/tasks", {
+    headers,
+    data: { title: taskTitle, dueDate: "2026-09-20" },
+  });
+  expect(taskResponse.status()).toBe(201);
+  const task = await taskResponse.json();
+  await stageShare(page, member.id, {
+    title: "Termin",
+    text: "21. September 2026 • 15:00\nhttps://calendar.app.google/birthday",
+    url: "",
+  });
+  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+  await page.getByLabel("Nur Titel reicht").fill("Mein Aufgabenentwurf");
+  await page.getByRole("textbox", { name: "Notizen" }).fill("Eigene Notizen");
+  await page.getByRole("button", { name: "An Notiz anhängen" }).click();
+  await page.getByRole("button", { name: "Notizziel suchen …" }).click();
+  await page.getByLabel("Notizziele durchsuchen").fill(taskTitle);
+  await page.getByRole("button", { name: new RegExp(taskTitle) }).click();
+  const update = await request.patch(`/api/tasks/${task.id}`, {
+    headers, data: { title: "Kalenderziel geändert", expectedRevision: task.revision },
+  });
+  expect(update.status()).toBe(200);
+  await page.getByRole("button", { name: "An Notizen anhängen" }).click();
+  await expect(page.getByRole("button", { name: "Erstellen" })).toHaveCount(0);
+  await page.getByRole("button", { name: "21.09.2026 übernehmen" }).click();
+  await expect(page.getByRole("alert")).toContainText("auf einem anderen Gerät geändert");
+  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+  await expect(page.getByLabel("Nur Titel reicht")).toHaveValue("Mein Aufgabenentwurf");
+  await expect(page.getByRole("textbox", { name: "Notizen" })).toHaveText("Eigene Notizen");
+  await page.getByRole("button", { name: "Erstellen" }).click();
+  await expect(page.getByRole("button", { name: "Ziel öffnen" })).toBeVisible();
+});
 
 test("a recent nested destination files in two actions from arrival", async ({ page, request }) => {
   const memberResponse = await request.post("/api/members", {

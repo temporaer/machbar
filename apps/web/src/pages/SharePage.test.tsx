@@ -1,4 +1,4 @@
-import { markdownValue } from "../test/markdownEditor";
+import { markdownValue, setMarkdownValue } from "../test/markdownEditor";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -820,6 +820,54 @@ describe("SharePage", () => {
     );
     expect(mockedApi.updateProject).not.toHaveBeenCalled();
     expect(mockedApi.appendProjectNotes).not.toHaveBeenCalled();
+  });
+
+  it("retains a failed task draft and creation identity through a stale Calendar conflict", async () => {
+    const task = makeTask({ id: 8, revision: 3, title: "Geschenk kaufen", dueDate: "2026-09-20" });
+    mockedApi.searchTasks.mockResolvedValue([task]);
+    mockedApi.createTask.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(makeTask());
+    mockedApi.updateTask.mockRejectedValueOnce(
+      Object.assign(new Error("stale"), { name: "ApiError", code: "stale_write_conflict" }),
+    );
+    window.history.replaceState(
+      null, "",
+      "/?title=Pauls%20Geburtstag&text=21.%20September%202026%20%E2%80%A2%2015%3A00%0Ahttps%3A%2F%2Fcalendar.app.google%2Fbirthday#/share",
+    );
+    renderPage();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Aufgabe erfassen" }));
+    await userEvent.clear(screen.getByLabelText("Nur Titel reicht"));
+    await userEvent.type(screen.getByLabelText("Nur Titel reicht"), "Eigener Entwurf");
+    setMarkdownValue(screen.getByLabelText("Notizen"), "Meine Notizen");
+    await userEvent.click(screen.getByRole("button", { name: "+ Person" }));
+    await userEvent.click(screen.getByRole("button", { name: "Mira" }));
+    const titleInput = screen.getByLabelText("Nur Titel reicht");
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(1));
+    const firstIntent = mockedApi.createTask.mock.calls[0]![1];
+    expect(await screen.findByRole("alert")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "An Notiz anhängen" }));
+    await userEvent.type(await openNoteSearch(), "Geschenk");
+    await userEvent.click(screen.getByRole("button", { name: /Geschenk kaufen/ }));
+    await appendToSelectedTarget();
+    expect(screen.queryByRole("button", { name: "Erstellen" })).not.toBeInTheDocument();
+    expect(titleInput.closest(".share-capture")).toHaveAttribute("hidden");
+    expect(mockedApi.createTask).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "21.09.2026 übernehmen" }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    await screen.findByText(/Dieser Eintrag wurde auf einem anderen Gerät geändert/);
+    await userEvent.click(screen.getByRole("button", { name: "Aufgabe erfassen" }));
+    expect(screen.getByLabelText("Nur Titel reicht")).toBe(titleInput);
+    expect(screen.getByLabelText("Nur Titel reicht")).toHaveValue("Eigener Entwurf");
+    expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Meine Notizen");
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.createTask.mock.calls[1]![1]).toBe(firstIntent);
+    expect(mockedApi.createTask.mock.calls[1]![0]).toEqual(expect.objectContaining({
+      title: "Eigener Entwurf", notes: "Meine Notizen", ownerMemberId: 1,
+      ownerInheritanceMode: "explicit",
+    }));
   });
 
   it("keeps an existing Task deadline after an inline Calendar conflict choice", async () => {
