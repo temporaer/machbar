@@ -20,11 +20,16 @@ type Context =
   | "schema-enum"
   | "schema-string-set";
 
-function hasPositionalReference(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasPositionalReference);
+function hasPositionalReference(value: unknown, context: Context): boolean {
+  if (Array.isArray(value)) {
+    return (context === "schema-set" || context === "schema-or-tuple")
+      && value.some((item) => hasPositionalReference(item, "schema"));
+  }
   if (value === null || typeof value !== "object") return false;
+  if (context === "schema-or-tuple" || context === "schema-dependency") context = "schema";
+  if (context === "value") return false;
   return Object.entries(value).some(([key, child]) => {
-    if (["$ref", "$dynamicRef", "$recursiveRef"].includes(key) && typeof child === "string" && child.includes("#")) {
+    if (context === "schema" && ["$ref", "$dynamicRef", "$recursiveRef"].includes(key) && typeof child === "string" && child.includes("#")) {
       try {
         const fragment = decodeURIComponent(child.slice(child.indexOf("#") + 1));
         if (fragment.startsWith("/") && fragment.split("/").some((part) => /^\d+$/.test(part))) return true;
@@ -32,7 +37,7 @@ function hasPositionalReference(value: unknown): boolean {
         return true;
       }
     }
-    return hasPositionalReference(child);
+    return hasPositionalReference(child, childContext(context, key));
   });
 }
 
@@ -99,7 +104,8 @@ function childContext(context: Context, key: string): Context {
 
 export function buildContract(profiles: Record<string, unknown[]>): Contract {
   const profileEntries: Array<[string, Tool[]]> = [];
-  const preserveSchemaOrder = hasPositionalReference(profiles);
+  const preserveSchemaOrder = Object.values(profiles).some((tools) =>
+    tools.some((tool) => hasPositionalReference(tool, "tool")));
   for (const profile of Object.keys(profiles).sort()) {
     const tools = profiles[profile]!.map((item) => canonical(item, "tool", preserveSchemaOrder) as Tool);
     if (tools.some((tool) => !tool || typeof tool.name !== "string")) throw new Error(`Invalid tool in ${profile}`);

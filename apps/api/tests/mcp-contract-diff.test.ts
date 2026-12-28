@@ -126,6 +126,71 @@ describe("MCP contract comparison", () => {
     }
   });
 
+  it("ignores reference-shaped literal data when normalizing schema sets", () => {
+    const literal = { $ref: "#/ordinary/0", $dynamicRef: "#/%invalid", $recursiveRef: "#/ordinary/1" };
+    const cases = [
+      { annotations: { metadata: literal } },
+      { inputSchema: { default: literal } },
+      { inputSchema: { examples: [literal] } },
+      { inputSchema: { const: literal } },
+      { inputSchema: { enum: [literal, { other: [literal] }] } },
+      { inputSchema: { properties: { nested: { examples: [literal] } } } },
+      { outputSchema: { default: literal } },
+    ];
+    for (const extra of cases) {
+      const contract = (values: string[]) => buildContract({ p: [
+        { name: "literal", inputSchema: {}, ...extra },
+        { name: "unordered", inputSchema: { properties: { kind: { enum: values } } } },
+      ] });
+      const before = contract(["a", "b"]);
+      const after = contract(["b", "a"]);
+      expect(before.sha256).toBe(after.sha256);
+      expect(compareContracts(before, after).refreshWarranted).toBe(false);
+    }
+
+    const contract = (value: object) => buildContract({ p: [{ name: "literal", inputSchema: { default: value } }] });
+    const before = contract(literal);
+    expect((before.profiles.p![0]!.inputSchema as { default: unknown }).default).toEqual(literal);
+    expect(compareContracts(before, contract({ ...literal, $ref: "#/ordinary/2" })).refreshWarranted).toBe(true);
+  });
+
+  it("detects real positional references inside schema containers", () => {
+    const wrappers: Array<(schema: object) => object> = [
+      (schema) => ({ properties: { nested: schema } }),
+      (schema) => ({ definitions: { nested: schema } }),
+      (schema) => ({ dependentSchemas: { nested: schema } }),
+      (schema) => ({ dependencies: { nested: schema } }),
+      (schema) => ({ items: [schema] }),
+      (schema) => ({ prefixItems: [schema] }),
+      (schema) => ({ anyOf: [schema] }),
+      (schema) => ({ additionalProperties: schema }),
+    ];
+    for (const wrap of wrappers) {
+      for (const keyword of ["$ref", "$dynamicRef", "$recursiveRef"]) {
+        for (const ref of ["#%2Fdefinitions%2Fchoice%2FanyOf%2F%30", "#/%invalid"]) {
+          const contract = (reverse: boolean) => buildContract({ p: [{
+            name: "nested",
+            inputSchema: {
+              definitions: { choice: { anyOf: reverse ? [{ type: "number" }, { type: "string" }] : [{ type: "string" }, { type: "number" }] } },
+              properties: { reference: wrap({ [keyword]: ref }) },
+            },
+          }] });
+          const before = contract(false);
+          const after = contract(true);
+          expect(before.sha256).not.toBe(after.sha256);
+          expect(compareContracts(before, after).refreshWarranted).toBe(true);
+        }
+      }
+    }
+
+    const contract = (values: string[]) => buildContract({ p: [{
+      name: "output",
+      inputSchema: { enum: values },
+      outputSchema: { properties: { value: { $ref: "#/properties/value/0" } } },
+    }] });
+    expect(contract(["a", "b"]).sha256).not.toBe(contract(["b", "a"]).sha256);
+  });
+
   it("retains own __proto__ keys in schema values, profile names and diffs", () => {
     const beforeInput = JSON.parse(`{"properties":{"ordinary":{"type":"string"},"__proto__":{"enum":["task","project"]}},"default":{"__proto__":{"sequence":[1,2]}}}`);
     const reorderedInput = JSON.parse(`{"default":{"__proto__":{"sequence":[1,2]}},"properties":{"__proto__":{"enum":["project","task"]},"ordinary":{"type":"string"}}}`);
