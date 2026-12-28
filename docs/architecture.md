@@ -229,11 +229,12 @@ system, or AI assistant. A person starts **Verarbeiten** from Quick Add or the
 share target. Machbar stores a short-lived intake job and asks the paired Home
 Assistant integration to run the configured AI Task entity:
 
-Quick Add opens the title composer immediately. Photo, file, and **Verarbeiten**
-remain secondary actions from that composer. Switching to AI intake keeps the
-task draft mounted; cancelling intake returns to the same draft. Successful
-task capture resets the composer and shows the created item with an **Öffnen**
-command routed through `useWorkItemCommands()`.
+Quick Add opens the title composer immediately. Its photo/file mode stages a
+source before the user chooses manual task capture or AI processing. The
+staged file and separate manual and assisted drafts survive mode switches;
+neither path submits automatically. Text intake retains its own draft.
+Successful task capture resets the composer and shows the created item with an
+**Öffnen** command routed through `useWorkItemCommands()`.
 
 ```text
 Quick Add / SharePage

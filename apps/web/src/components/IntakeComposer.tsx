@@ -12,6 +12,7 @@ export function IntakeComposer({
   active = true,
   primaryActionContainer,
   onPendingChange,
+  mediaSource = false,
 }: {
   initialFile?: File | null;
   defaultScope?: "work";
@@ -20,6 +21,7 @@ export function IntakeComposer({
   active?: boolean;
   primaryActionContainer?: HTMLElement | null;
   onPendingChange?: (pending: boolean) => void;
+  mediaSource?: boolean;
 }) {
   const strings = useStrings();
   const [text, setText] = useState("");
@@ -39,7 +41,9 @@ export function IntakeComposer({
     });
   }, [initialFile]);
   const { start, pending, error } = useStartIntake(onPendingChange);
-  const disabled = pending || (!text.trim() && files.length === 0);
+  const disabled = pending || (mediaSource
+    ? !initialFile || !files.includes(initialFile)
+    : !text.trim() && files.length === 0);
   if (!active) return null;
   const processAction = (
     <button
@@ -54,7 +58,7 @@ export function IntakeComposer({
   return (
     <div className="stack intake-composer">
       <label className="field">
-        <span>{strings.intakeTextLabel}</span>
+        <span>{mediaSource ? strings.captureMediaInstruction : strings.intakeTextLabel}</span>
         <textarea
           value={text}
           disabled={pending}
@@ -63,7 +67,7 @@ export function IntakeComposer({
           rows={6}
         />
       </label>
-      <label className="field">
+      {!mediaSource ? <label className="field">
         <span>{strings.chooseFile}</span>
         <input
           type="file"
@@ -75,8 +79,8 @@ export function IntakeComposer({
             event.target.value = "";
           }}
         />
-      </label>
-      <PendingMaterialPreview
+      </label> : null}
+      {!mediaSource ? <PendingMaterialPreview
         files={files}
         disabled={pending}
         onCrop={onCropPendingFile ? (file, index) => {
@@ -88,7 +92,7 @@ export function IntakeComposer({
             ));
           }, seeded);
         } : undefined}
-      />
+      /> : null}
       {error ? <p className="capture-error" role="alert">{error}</p> : null}
       <div className="row">
         {primaryActionContainer ? createPortal(processAction, primaryActionContainer) : processAction}

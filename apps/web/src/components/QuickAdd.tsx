@@ -12,6 +12,7 @@ import { ImageCropSheet } from "./ImageCropSheet";
 import { CameraCaptureSheet } from "./CameraCaptureSheet";
 import { useOptionalInteractionScope } from "../lib/interactionScope";
 import { IntakeComposer } from "./IntakeComposer";
+import { PendingMaterialPreview } from "./PendingMaterialPreview";
 import { useWorkItemCommands } from "../lib/useWorkItemCommands";
 import { rememberMaterialTarget } from "../lib/recentShareTargets";
 
@@ -47,6 +48,7 @@ export function QuickAdd({
     scope?.captureTarget.kind === "story" ? scope.captureTarget.storyId : null;
   const [open, setOpen] = useState(autoOpen);
   const [captureStep, setCaptureStep] = useState<"form" | "intake" | "media">("form");
+  const [mediaIntent, setMediaIntent] = useState<"manual" | "assisted" | null>(null);
   const [captureFormKey, setCaptureFormKey] = useState(0);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
@@ -75,6 +77,7 @@ export function QuickAdd({
   const openCapture = useCallback(() => {
     if (pendingRef.current) return;
     setCaptureStep("form");
+    setMediaIntent(null);
     setOpen(true);
   }, []);
 
@@ -142,7 +145,7 @@ export function QuickAdd({
       </button>
       {open ? (
         <BottomSheet
-          title={strings.quickAdd}
+          title={captureStep === "media" ? `${strings.quickAdd} · ${strings.captureModeMedia}` : strings.quickAdd}
           onClose={close}
           closeDisabled={pending}
           labelledBy="quick-add-title"
@@ -230,34 +233,42 @@ export function QuickAdd({
               requestAnimationFrame(() => textModeRef.current?.focus());
             }}
           />
-          <div hidden={captureStep === "intake"}>
-            {captureStep === "media" ? <p className="text-muted">{strings.captureMediaHint}</p> : null}
+          {captureStep === "media" ? (
+            <div className="stack">
+              <p className="text-muted">{strings.captureMediaHint}</p>
+              <div className="row">
+                <button type="button" className="btn" disabled={pending} onClick={() => setCameraOpen(true)}>{strings.capturePhoto}</button>
+                <button type="button" className="btn" disabled={pending} onClick={() => fileRef.current?.click()}>{strings.captureFile}</button>
+              </div>
+              <PendingMaterialPreview files={pendingFile ? [pendingFile] : []} disabled={pending} onCrop={(file) => setCropTarget({ file })} />
+              <div className="choice-group" role="group" aria-label={strings.captureMediaHint}>
+                <button type="button" className="choice-chip" aria-pressed={mediaIntent === "manual"} disabled={pending} onClick={() => setMediaIntent("manual")}>{strings.captureMediaManual}</button>
+                <button type="button" className="choice-chip" aria-pressed={mediaIntent === "assisted"} disabled={pending} onClick={() => setMediaIntent("assisted")}>{strings.captureMediaAssisted}</button>
+              </div>
+            </div>
+          ) : null}
+          <IntakeComposer
+            active={captureStep === "media" && mediaIntent === "assisted"}
+            mediaSource
+            initialFile={pendingFile}
+            onPendingChange={updatePending}
+            primaryActionContainer={headerActionContainer}
+            {...(defaultScope ? { defaultScope } : {})}
+            onCancel={() => setMediaIntent(null)}
+          />
+          <div hidden={captureStep === "intake" || (captureStep === "media" && mediaIntent !== "manual")}>
             <CaptureForm
               key={captureFormKey}
               onSavingChange={updatePending}
-              primaryActionContainer={captureStep !== "intake" ? headerActionContainer : null}
+              primaryActionContainer={captureStep === "form" || (captureStep === "media" && mediaIntent === "manual") ? headerActionContainer : null}
               projectId={projectId}
               parentTaskId={null}
               showNotes
-              pendingFiles={captureStep !== "intake" && pendingFile ? [pendingFile] : []}
+              pendingFiles={captureStep === "form" && pendingFile ? [pendingFile] : []}
               materialActionLabel={strings.saveAsMaterial}
               onCropPendingFile={(file) => setCropTarget({ file })}
               {...(captureStep !== "intake" && pendingFile
                 ? { prepareNotes: prepareMaterialNotes }
-                : {})}
-              {...(captureStep === "media"
-                ? {
-                    secondaryAction: {
-                      label: strings.intakeProcess,
-                      onClick: () => setCaptureStep("intake"),
-                    },
-                    captureActions: {
-                      photoLabel: strings.capturePhoto,
-                      fileLabel: strings.captureFile,
-                      onPhoto: () => setCameraOpen(true),
-                      onFile: () => fileRef.current?.click(),
-                    },
-                  }
                 : {})}
               {...(defaultScope ? { defaultScope } : {})}
               onCancel={close}

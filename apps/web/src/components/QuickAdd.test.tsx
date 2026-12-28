@@ -126,6 +126,26 @@ describe("QuickAdd", () => {
     }
   });
 
+  it("processes a staged media source from the header without creating a task", async () => {
+    mockedApi.createIntake.mockResolvedValue({ id: "media-intake" } as never);
+    const user = userEvent.setup();
+    const file = new File(["source"], "source.pdf", { type: "application/pdf" });
+    renderWithProviders(<QuickAdd />);
+    await user.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
+    await user.click(screen.getByRole("button", { name: "Foto / Datei" }));
+    expect(screen.queryByPlaceholderText("Was ist zu tun?")).not.toBeVisible();
+    await user.upload(screen.getByLabelText("Datei auswählen"), file);
+    await user.click(screen.getByRole("button", { name: "Mit KI verarbeiten" }));
+    await user.type(screen.getByLabelText("Anweisung zur Quelle (optional)"), "Summarize");
+    const header = screen.getByRole("dialog").querySelector(".sheet-header")!;
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
+    await user.click(within(header as HTMLElement).getByRole("button", { name: "Verarbeiten" }));
+    await waitFor(() => expect(mockedApi.createIntake).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Summarize", files: [file] }),
+    ));
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+  });
+
   it("erfasst Enter als später zu klärende Aufgabe ohne generisches Speichern", async () => {
     mockedApi.createTask.mockResolvedValue(makeTask({ id: 11, title: "Milch kaufen" }));
     renderWithProviders(<QuickAdd />);
@@ -279,6 +299,7 @@ describe("QuickAdd", () => {
       screen.getByLabelText("Datei auswählen"),
       new File(["draft"], "draft.pdf", { type: "application/pdf" }),
     );
+    await user.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Inbox task");
     await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
@@ -303,6 +324,7 @@ describe("QuickAdd", () => {
       screen.getByLabelText("Datei auswählen"),
       new File(["draft"], "draft.pdf", { type: "application/pdf" }),
     );
+    await user.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Stale project");
     await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
@@ -320,6 +342,7 @@ describe("QuickAdd", () => {
     const notes = screen.getByLabelText("Notizen");
     setMarkdownValue(notes, "Entwurf");
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf", { type: "application/pdf" }));
+    await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
@@ -355,6 +378,7 @@ describe("QuickAdd", () => {
     const notes = screen.getByLabelText("Notizen");
     setMarkdownValue(notes, "Entwurf");
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf", { type: "application/pdf" }));
+    await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     fireEvent.click(screen.getByText("Refresh"));
     await screen.findByRole("button", { name: "Erneut versuchen" });
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
@@ -441,6 +465,7 @@ describe("QuickAdd", () => {
         screen.getByLabelText("Datei auswählen"),
         new File(["material"], "material.pdf", { type: "application/pdf" }),
       );
+      await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
       const title = screen.getByPlaceholderText("Was ist zu tun?");
       await userEvent.type(title, "Material bestellen !15.11");
       await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
@@ -488,6 +513,7 @@ describe("QuickAdd", () => {
         screen.getByLabelText("Datei auswählen"),
         new File(["material"], "material.pdf", { type: "application/pdf" }),
       );
+      await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
       const title = screen.getByPlaceholderText("Was ist zu tun?");
       await userEvent.type(title, "Material bestellen !15.11");
       await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
@@ -617,6 +643,7 @@ describe("QuickAdd", () => {
 
     expect(screen.getByText("receipt.jpg")).toBeInTheDocument();
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Receipt");
     await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Create failed");
@@ -688,6 +715,7 @@ describe("QuickAdd", () => {
     await userEvent.click(screen.getByRole("button", { name: "Ausschnitt verwenden" }));
     expect(await screen.findByText("photo-cropped.jpg")).toBeInTheDocument();
 
+    await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Photo");
     await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
     await waitFor(() => expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalled());
@@ -705,7 +733,7 @@ describe("QuickAdd", () => {
       screen.getByLabelText("Datei auswählen"),
       original,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Mit KI verarbeiten" }));
     await cropCapturedPhoto();
     await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
 
@@ -728,7 +756,7 @@ describe("QuickAdd", () => {
       original,
     );
     await cropCapturedPhoto();
-    await userEvent.click(await screen.findByRole("button", { name: "Verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Mit KI verarbeiten" }));
     expect(await screen.findByText("photo-cropped.jpg")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
 
@@ -747,7 +775,7 @@ describe("QuickAdd", () => {
     renderWithProviders(<QuickAdd />);
     await userEvent.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), seeded);
-    await userEvent.click(await screen.findByRole("button", { name: "Verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Text / KI" }));
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), [local, other]);
     await cropCapturedPhoto(1, "extra-cropped.jpg");
     await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
@@ -766,7 +794,7 @@ describe("QuickAdd", () => {
     renderWithProviders(<QuickAdd />);
     await userEvent.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), seeded);
-    await userEvent.click(await screen.findByRole("button", { name: "Verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Text / KI" }));
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), extra);
     await cropCapturedPhoto();
     await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
@@ -937,10 +965,11 @@ describe("QuickAdd", () => {
     renderWithProviders(<QuickAdd />);
     await openCapture();
     await user.upload(screen.getByLabelText("Datei auswählen"), new File(["photo"], "draft.jpg", { type: "image/jpeg" }));
+    await user.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Retained");
     await user.click(screen.getByRole("button", { name: "+ Projekt" }));
     await user.click(screen.getByRole("button", { name: "Erstellen" }));
-    for (const name of ["Schließen", "Direkt", "Text / KI", "Foto / Datei", "Verarbeiten", "Foto erfassen", "Datei erfassen", "Foto zuschneiden", "+ Projekt", "Eingang"]) {
+    for (const name of ["Schließen", "Direkt", "Text / KI", "Foto / Datei", "Mit KI verarbeiten", "Foto erfassen", "Datei erfassen", "Foto zuschneiden", "+ Projekt", "Eingang"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     await user.keyboard("{Escape}");
@@ -952,7 +981,7 @@ describe("QuickAdd", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Create failed");
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Retained");
     expect(screen.getByText("draft.jpg")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Verarbeiten" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Mit KI verarbeiten" })).toBeEnabled();
     expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce();
   });
 
@@ -1050,6 +1079,7 @@ describe("QuickAdd", () => {
     await userEvent.upload(input, new File(["material"], "material.jpg", { type: "image/jpeg" }));
 
     expect(screen.getByText("material.jpg")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     expect(screen.getByRole("button", { name: "Erstellen" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Foto zuschneiden" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
