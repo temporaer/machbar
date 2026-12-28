@@ -223,9 +223,9 @@ export function CaptureForm({
             projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
             scope: defaultScope, dueDate, priority, metadata: syntaxMetadata,
           }, intent);
-      rememberDestination("project", effectiveProjectId);
       void bump().catch(() => undefined);
       if (!active.current) return;
+      rememberDestination("project", effectiveProjectId);
       creationIntents.current.delete(intentKey);
       onCaptured(result);
       if (isThought && activeDraftKey.current === thoughtDraft?.key) {

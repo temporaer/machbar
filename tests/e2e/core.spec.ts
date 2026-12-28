@@ -2143,14 +2143,46 @@ test("Quick Add searches duplicate project names by breadcrumb and files to the 
   const second = await (await page.request.post("/api/projects", {
     data: { title: "Planning", parentId: secondParent.id },
   })).json();
+  const catalogTerm = `Catalog ${randomUUID()}`;
+  const catalog = await Promise.all(Array.from({ length: 30 }, (_, index) =>
+    page.request.post("/api/projects", {
+      data: { title: `${catalogTerm} ${index}` },
+    }),
+  ));
+  expect(catalog.every(response => response.status() === 201)).toBe(true);
 
-  await page.goto("/#/inbox");
+  await page.goto(`/#/projects/${second.id}`);
+  await page.evaluate(id => {
+    localStorage.setItem("machbar:recent-destinations:project", JSON.stringify([id]));
+  }, first.id);
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
   const dialog = page.getByRole("dialog").last();
   const title = `Exact project capture ${randomUUID()}`;
+  let taskWrites = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/tasks") && request.method() === "POST") taskWrites++;
+  });
   await dialog.locator("#capture-title").fill(title);
+  await expect(dialog.locator(".capture-destination")).toContainText(`${secondParent.title} › ${second.title}`);
   await dialog.getByRole("button", { name: "+ Projekt" }).click();
   const search = dialog.getByRole("searchbox", { name: "Projekte suchen" });
+  await expect(dialog.getByRole("button", { name: "Eingang", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: `${second.title} ${secondParent.title}` })).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByRole("button", { name: `${first.title} ${firstParent.title}` })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Eingang", exact: true }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText("Eingang");
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  await dialog.getByRole("button", { name: `${first.title} ${firstParent.title}` }).click();
+  await expect(dialog.locator(".capture-destination")).toContainText(`${firstParent.title} › ${first.title}`);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+
+  await search.fill(catalogTerm);
+  await expect(dialog.locator(".destination-row").filter({ hasText: catalogTerm })).toHaveCount(30);
+  await search.press("Enter");
+  expect(taskWrites).toBe(0);
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+
   await search.fill(secondParent.title);
   await expect(dialog.getByRole("button", { name: `${second.title} ${secondParent.title}` })).toBeVisible();
   await expect(dialog.getByRole("button", { name: `${first.title} ${firstParent.title}` })).toHaveCount(0);
@@ -2172,6 +2204,64 @@ test("Quick Add searches duplicate project names by breadcrumb and files to the 
   } finally {
     expect((await page.request.delete(`/api/tasks/${saved.id}`)).ok()).toBe(true);
   }
+});
+
+test("Quick Add retains a project capture draft when its destination disappears during attachment upload", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `Temporary destination ${randomUUID()}` },
+  })).json();
+  let releaseUpload!: () => void;
+  let markUploadStarted!: () => void;
+  const uploadHeld = new Promise<void>(resolve => { releaseUpload = resolve; });
+  const uploadStarted = new Promise<void>(resolve => { markUploadStarted = resolve; });
+  await page.route("**/api/integrations/paperless/documents", async route => {
+    markUploadStarted();
+    await uploadHeld;
+    await route.fulfill({
+      json: { id: 501, title: "source", originalFileName: "source.pdf", mimeType: "application/pdf" },
+    });
+  });
+  let taskWrites = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/tasks") && request.method() === "POST") taskWrites++;
+  });
+
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Retained capture ${randomUUID()}`;
+  await dialog.locator("#capture-title").fill(title);
+  await dialog.getByRole("button", { name: "+ Projekt" }).click();
+  await dialog.getByRole("searchbox", { name: "Projekte suchen" }).fill(project.title);
+  await dialog.getByRole("button", { name: project.title, exact: true }).click();
+  await page.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  ));
+  const notes = dialog.locator("#capture-notes");
+  await notes.click();
+  await page.keyboard.insertText("Keep these notes");
+  await dialog.getByRole("button", { name: "Foto / Datei", exact: true }).click();
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "source.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample source"),
+  });
+  await dialog.getByRole("button", { name: "Direkt", exact: true }).click();
+  await dialog.locator(".sheet-header").getByRole("button", { name: "Erstellen", exact: true }).click();
+  await uploadStarted;
+
+  const deletion = await page.request.delete(`/api/projects/${project.id}?deleteTasks=true`);
+  expect(deletion.ok()).toBe(true);
+  releaseUpload();
+
+  await expect(dialog.locator(".capture-error").first()).toHaveText(
+    "Das ausgewählte Projekt ist nicht mehr verfügbar. Wähle ein anderes Ziel.",
+  );
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  await expect(notes).toContainText("Keep these notes");
+  await expect(dialog.getByText("source.pdf")).toBeVisible();
+  await expect(dialog.locator(".capture-destination")).toContainText(
+    "Das ausgewählte Projekt ist nicht mehr verfügbar",
+  );
+  expect(taskWrites).toBe(0);
 });
 
 test("Quick Add brings manual and assisted drafts back from review and protects dirty exits", async ({ page }) => {
