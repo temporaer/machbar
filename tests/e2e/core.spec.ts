@@ -410,12 +410,19 @@ test("material cards keep mixed content and independent actions in both views", 
     await page.goto(route);
     if (route.includes("/more/all")) {
       await page.getByRole("button", { name: "Filter", exact: true }).click();
-      await page.getByRole("textbox", { name: "Suchen" }).fill(title);
       const status = page.getByRole("combobox", { name: "Status" });
       await status.selectOption("captured");
       await page.getByRole("button", { name: "Material", exact: true }).click();
       await expect(status).toBeDisabled();
       await expect(status).toHaveValue("");
+      // The unfiltered card can be replaced mid-Tab when the debounced search lands.
+      const filtered = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/search" && url.searchParams.get("text") === title &&
+          url.searchParams.get("kinds") === "reference";
+      });
+      await page.getByRole("textbox", { name: "Suchen" }).fill(title);
+      expect((await filtered).ok()).toBe(true);
     }
     const card = page.locator(".material-card").filter({ hasText: title });
     await expect(card).toBeVisible();

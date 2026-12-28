@@ -83,31 +83,47 @@ test("keeps a task draft after a stale calendar conflict", async ({ page, reques
   });
   expect(taskResponse.status()).toBe(201);
   const task = await taskResponse.json();
-  await stageShare(page, member.id, {
-    title: "Termin",
-    text: "21. September 2026 • 15:00\nhttps://calendar.app.google/birthday",
-    url: "",
-  });
-  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
-  await page.getByLabel("Nur Titel reicht").fill("Mein Aufgabenentwurf");
-  await page.getByRole("textbox", { name: "Notizen" }).fill("Eigene Notizen");
-  await page.getByRole("button", { name: "An Notiz anhängen" }).click();
-  await page.getByRole("button", { name: "Notizziel suchen …" }).click();
-  await page.getByLabel("Notizziele durchsuchen").fill(taskTitle);
-  await page.getByRole("button", { name: new RegExp(taskTitle) }).click();
-  const update = await request.patch(`/api/tasks/${task.id}`, {
-    headers, data: { title: "Kalenderziel geändert", expectedRevision: task.revision },
-  });
-  expect(update.status()).toBe(200);
-  await page.getByRole("button", { name: "An Notizen anhängen" }).click();
-  await expect(page.getByRole("button", { name: "Erstellen" })).toHaveCount(0);
-  await page.getByRole("button", { name: "21.09.2026 übernehmen" }).click();
-  await expect(page.getByRole("alert")).toContainText("auf einem anderen Gerät geändert");
-  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
-  await expect(page.getByLabel("Nur Titel reicht")).toHaveValue("Mein Aufgabenentwurf");
-  await expect(page.getByRole("textbox", { name: "Notizen" })).toHaveText("Eigene Notizen");
-  await page.getByRole("button", { name: "Erstellen" }).click();
-  await expect(page.getByRole("button", { name: "Ziel öffnen" })).toBeVisible();
+  const taskIds = [task.id];
+  try {
+    await stageShare(page, member.id, {
+      title: "Termin",
+      text: "21. September 2026 • 15:00\nhttps://calendar.app.google/birthday",
+      url: "",
+    });
+    await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+    await page.getByLabel("Nur Titel reicht").fill("Mein Aufgabenentwurf");
+    const notes = page.getByRole("textbox", { name: "Notizen" });
+    await notes.press("ControlOrMeta+A");
+    await page.keyboard.insertText("Eigene Notizen");
+    await expect(notes).toHaveText("Eigene Notizen");
+    await page.getByRole("button", { name: "An Notiz anhängen" }).click();
+    await page.getByRole("button", { name: "Notizziel suchen …" }).click();
+    await page.getByLabel("Notizziele durchsuchen").fill(taskTitle);
+    await page.getByRole("button", { name: new RegExp(taskTitle) }).click();
+    const update = await request.patch(`/api/tasks/${task.id}`, {
+      headers, data: { title: "Kalenderziel geändert", expectedRevision: task.revision },
+    });
+    expect(update.status()).toBe(200);
+    await page.getByRole("button", { name: "An Notizen anhängen" }).click();
+    await expect(page.getByRole("button", { name: "Erstellen" })).toHaveCount(0);
+    await page.getByRole("button", { name: "21.09.2026 übernehmen" }).click();
+    await expect(page.getByRole("alert")).toContainText("auf einem anderen Gerät geändert");
+    await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+    await expect(page.getByLabel("Nur Titel reicht")).toHaveValue("Mein Aufgabenentwurf");
+    await expect(notes).toHaveText("Eigene Notizen");
+    const created = page.waitForResponse(response =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === "/api/tasks",
+    );
+    await page.getByRole("button", { name: "Erstellen" }).click();
+    const saved = await (await created).json();
+    taskIds.push(saved.id);
+    expect(saved.notes).toBe("Eigene Notizen");
+    await expect(page.getByRole("button", { name: "Ziel öffnen" })).toBeVisible();
+  } finally {
+    for (const id of taskIds) {
+      expect((await request.delete(`/api/tasks/${id}`, { headers })).ok()).toBe(true);
+    }
+  }
 });
 
 test("a recent nested destination files in two actions from arrival", async ({ page, request }) => {
