@@ -1880,6 +1880,10 @@ SharePage presents material filing, task capture, note append, and AI intake as
 separate intents. Its persistent action header and independently scrolling body
 follow visual viewport resize and pan, so keyboard-reduced space does not hide
 the current confirmation. Switching intents retains the shared and capture drafts.
+`useMaterialDestination` derives material targets, recents and search from the
+caller's project/task projections. It retains the chosen project identity during
+refresh, suspends unavailable reads, and requires reselection after a confirmed
+move or removal; the page owns focus, picker presentation and filing.
 Nested Share material creation supplies the selected parent's expected project
 to the existing task-create command. Its transaction rejects a parent that is no
 longer reference material in that project, before any write or notification;

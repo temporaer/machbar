@@ -14,7 +14,6 @@ import {
 } from "../lib/shareTarget";
 import {
   readRecentNoteTargets,
-  readRecentMaterialTargets,
   rememberMaterialTarget,
   rememberNoteTarget,
   type RecentShareTarget,
@@ -41,20 +40,8 @@ import {
   uploadPaperlessFile,
   type UploadedPaperlessAttachment,
 } from "../lib/paperlessAttachments";
-
-interface ShareOption {
-  key: string;
-  kind: "task" | "project";
-  taskKind?: "action" | "reference";
-  id: number;
-  title: string;
-  subtitle: string;
-  notes: string;
-  path: string;
-  dueDate: string | null;
-  revision: number;
-  projectId: number | null;
-}
+import { foldShareSearch, type ShareOption } from "../lib/shareDestination";
+import { useMaterialDestination } from "../lib/useMaterialDestination";
 
 interface CompletedShare {
   kind: "task" | "project";
@@ -145,13 +132,6 @@ function projectPath(
       : parent.parentId;
   }
   return [...ancestors, project.title].join(" › ");
-}
-
-function fold(value: string, locale: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLocaleLowerCase(locale);
 }
 
 function uniqueOptions(options: ShareOption[]): ShareOption[] {
@@ -357,8 +337,6 @@ function SharePageContent({
   const [pendingConflict, setPendingConflict] = useState<ShareOption | null>(null);
   const [note, setNote] = useState("");
   const [noteEditDraft, setNoteEditDraft] = useState("");
-  const [materialSelection, setMaterialSelection] = useState<{ key: string; projectId: number; invalid: boolean } | null>(null);
-  const selectedMaterialKey = materialSelection?.key ?? null;
   const [selectedNoteKey, setSelectedNoteKey] = useState<string | null>(null);
   const attachmentUploads = useRef(
     new Map<number, Promise<UploadedPaperlessAttachment>>(),
@@ -428,51 +406,24 @@ function SharePageContent({
     () => new Map(allOptions.map((option) => [option.key, option])),
     [allOptions],
   );
-  const materialOptions = useMemo(
-    () =>
-      allOptions.filter((option) =>
-        !projectsState.refreshing && !projectsState.refreshError &&
-        (option.kind === "project" ||
-          (!tasksState.refreshing && !tasksState.refreshError &&
-            option.taskKind === "reference" && option.projectId !== null &&
-            projectsById.has(option.projectId))),
-      ),
-    [allOptions, projectsById, projectsState.refreshing, projectsState.refreshError,
-      tasksState.refreshing, tasksState.refreshError],
-  );
-  const materialOptionByKey = useMemo(
-    () => new Map(materialOptions.map((option) => [option.key, option])),
-    [materialOptions],
-  );
-  const currentMaterialTarget = selectedMaterialKey
-    ? materialOptionByKey.get(selectedMaterialKey) ?? null
-    : null;
-  const currentMaterialProjectId = currentMaterialTarget?.kind === "project"
-    ? currentMaterialTarget.id
-    : currentMaterialTarget?.projectId ?? null;
-  const selectedMaterialTarget = materialSelection && !materialSelection.invalid &&
-    currentMaterialProjectId === materialSelection.projectId ? currentMaterialTarget : null;
-  useEffect(() => {
-    if (materialSelection && !materialSelection.invalid &&
-        !projectsState.refreshing && !projectsState.refreshError &&
-        !tasksState.refreshing && !tasksState.refreshError &&
-        currentMaterialProjectId !== materialSelection.projectId) {
-      setMaterialSelection({ ...materialSelection, invalid: true });
-    }
-  }, [materialSelection, currentMaterialProjectId, projectsState.refreshing, projectsState.refreshError,
-    tasksState.refreshing, tasksState.refreshError]);
-  const materialProjectId =
-    selectedMaterialTarget?.kind === "project"
-      ? selectedMaterialTarget.id
-      : selectedMaterialTarget?.projectId ?? null;
-  const recentMaterialOptions = useMemo(
-    () =>
-      readRecentMaterialTargets()
-        .map((target) => materialOptionByKey.get(`${target.kind}:${target.id}`))
-        .filter((option): option is ShareOption => option !== undefined)
-        .slice(0, 3),
-    [materialOptionByKey],
-  );
+  const {
+    selectedKey: selectedMaterialKey,
+    selectedTarget: selectedMaterialTarget,
+    projectId: materialProjectId,
+    recentOptions: recentMaterialOptions,
+    searchOptions: materialSearchOptions,
+    choose: selectMaterialTarget,
+    clear: clearMaterialSelection,
+  } = useMaterialDestination({
+    options: allOptions,
+    projectsById,
+    projectsRefreshing: projectsState.refreshing,
+    projectsRefreshError: projectsState.refreshError,
+    tasksRefreshing: tasksState.refreshing,
+    tasksRefreshError: tasksState.refreshError,
+    query: materialQuery,
+    locale,
+  });
   const recentNoteOptions = useMemo(
     () =>
       readRecentNoteTargets()
@@ -483,18 +434,11 @@ function SharePageContent({
   const selectedNoteTarget = selectedNoteKey
     ? optionByKey.get(selectedNoteKey) ?? null
     : null;
-  const materialSearchOptions = useMemo(() => {
-    const needle = fold(materialQuery.trim(), locale);
-    if (!needle) return [];
-    return materialOptions.filter((option) =>
-      fold(`${option.title} ${option.path}`, locale).includes(needle),
-    );
-  }, [locale, materialOptions, materialQuery]);
   const noteSearchOptions = useMemo(() => {
-    const needle = fold(noteQuery.trim(), locale);
+    const needle = foldShareSearch(noteQuery.trim(), locale);
     if (!needle) return [];
     return allOptions.filter((option) =>
-      fold(`${option.title} ${option.path}`, locale).includes(needle),
+      foldShareSearch(`${option.title} ${option.path}`, locale).includes(needle),
     );
   }, [allOptions, locale, noteQuery]);
 
@@ -605,7 +549,7 @@ function SharePageContent({
       clearPendingShare();
     } catch (cause) {
       if (isStaleWriteConflict(cause) || isReadAccessError(cause)) {
-        setMaterialSelection(null);
+        clearMaterialSelection();
         bump();
       }
       setError(localizedErrorMessage(cause, strings));
@@ -690,9 +634,7 @@ function SharePageContent({
   };
 
   const chooseMaterialTarget = (option: ShareOption) => {
-    const projectId = option.kind === "project" ? option.id : option.projectId;
-    if (projectId === null) return;
-    setMaterialSelection({ key: option.key, projectId, invalid: false });
+    if (!selectMaterialTarget(option)) return;
     setMaterialQuery("");
     setMaterialSearchOpen(false);
     materialSearchToggle.current?.focus();
