@@ -3,11 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "./api";
 import { localizedErrorMessage } from "./errorMessage";
 import { useStrings } from "./strings";
-import { IntakeSourceContext, IntakeSourceSuspended } from "./intakeSource";
-
-export function useIntakeSourceSuspended() {
-  return useContext(IntakeSourceSuspended);
-}
+import { IntakeSourceContext } from "./intakeSource";
 
 export function useStartIntake(onPendingChange?: (pending: boolean) => void) {
   const navigate = useNavigate();
@@ -46,7 +42,7 @@ export function useStartIntake(onPendingChange?: (pending: boolean) => void) {
         return true;
       } catch (cause) {
         if (active.current) setError(localizedErrorMessage(cause, strings));
-        throw cause;
+        return false;
       } finally {
         inFlight.current = false;
         if (active.current) {

@@ -10,7 +10,7 @@ import { useTaskDetail } from "../lib/taskDetailContext";
 import { InteractionScopeProvider } from "../lib/interactionScope";
 import { readRecentMaterialTargets } from "../lib/recentShareTargets";
 import { useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useRefresh } from "../lib/refresh";
 import { markdownValue, setMarkdownValue } from "../test/markdownEditor";
 
@@ -1119,6 +1119,34 @@ describe("QuickAdd", () => {
     expect(screen.getByText("draft.jpg")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Mit KI verarbeiten" })).toBeEnabled();
     expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce();
+  });
+
+  it("discards text and files before Back reuses the capture owner for another project", async () => {
+    let back!: () => void;
+    function ProjectCapture() {
+      const navigate = useNavigate();
+      const { pathname } = useLocation();
+      back = () => navigate(-1);
+      return (
+        <InteractionScopeProvider captureTarget={{ kind: "story", storyId: Number(pathname.split("/").at(-1)) }}>
+          <span>{pathname}</span>
+          <QuickAdd />
+        </InteractionScopeProvider>
+      );
+    }
+    renderWithProviders(<ProjectCapture />, { initialEntries: ["/projects/4", "/projects/7"] });
+    await openCapture();
+    await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Project seven");
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "seven.pdf", { type: "application/pdf" }));
+    await act(async () => back());
+    await userEvent.click(await screen.findByRole("button", { name: "Verwerfen" }));
+    await screen.findByText("/projects/4");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await openCapture();
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("");
+    expect(screen.queryByText("seven.pdf")).not.toBeInTheDocument();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
   });
 
   it("does not open a previous capture while the next capture is pending", async () => {

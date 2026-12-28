@@ -1,6 +1,7 @@
 import { useContext, useId, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useVisualViewport } from "../lib/useVisualViewport";
 import { useStrings } from "../lib/strings";
 import { IntakeSourceSuspended } from "../lib/intakeSource";
 import { IconActionButton } from "./IconActionButton";
@@ -295,31 +296,7 @@ export function BottomSheet({
     };
   }, [suspended]);
 
-  // Keep the scroll container inside the visible viewport, including browsers
-  // whose soft keyboard resizes only the visual (not layout) viewport.
-  useLayoutEffect(() => {
-    if (suspended) return;
-    const backdrop = backdropRef.current;
-    const viewport = window.visualViewport;
-    if (!backdrop || !viewport) return;
-
-    const updateViewport = () => {
-      backdrop.style.setProperty("--sheet-viewport-top", `${viewport.offsetTop}px`);
-      backdrop.style.setProperty("--sheet-viewport-left", `${viewport.offsetLeft}px`);
-      backdrop.style.setProperty("--sheet-viewport-height", `${viewport.height}px`);
-      backdrop.style.setProperty("--sheet-viewport-width", `${viewport.width}px`);
-    };
-    updateViewport();
-    viewport.addEventListener("resize", updateViewport);
-    viewport.addEventListener("scroll", updateViewport);
-    return () => {
-      viewport.removeEventListener("resize", updateViewport);
-      viewport.removeEventListener("scroll", updateViewport);
-      for (const dimension of ["top", "left", "height", "width"]) {
-        backdrop.style.removeProperty(`--sheet-viewport-${dimension}`);
-      }
-    };
-  }, [suspended]);
+  useVisualViewport(backdropRef, "sheet", !suspended);
 
   useLayoutEffect(() => {
     if (suspended) return;

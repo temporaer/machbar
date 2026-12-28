@@ -1,7 +1,9 @@
 import type { Project, Task } from "@machbar/shared";
 import { api, type ProjectWithActions, type CreationIntent, type CreateTaskInput } from "./api";
 import type { Strings } from "./strings";
-import { rememberMaterialTarget } from "./recentShareTargets";
+import { rememberMaterialTarget, rememberNoteTarget } from "./recentShareTargets";
+import { appendTextBlock } from "./shareTarget";
+import { updateTask } from "./taskMutations";
 
 export interface ShareOption {
   key: string;
@@ -17,11 +19,17 @@ export interface ShareOption {
   projectId: number | null;
 }
 
-export function foldShareSearch(value: string, locale: string): string {
+function foldShareSearch(value: string, locale: string): string {
   return value
     .normalize("NFD")
     .replace(/\p{Diacritic}/gu, "")
     .toLocaleLowerCase(locale);
+}
+
+export function searchDestinations(options: ShareOption[], query: string, locale: string) {
+  const needle = foldShareSearch(query.trim(), locale);
+  if (!needle) return [];
+  return options.filter(option => foldShareSearch(`${option.title} ${option.path}`, locale).includes(needle));
 }
 
 export function optionForTask(
@@ -112,10 +120,12 @@ export function uniqueOptions(options: ShareOption[]): ShareOption[] {
   return [...new Map(options.map((option) => [option.key, option])).values()];
 }
 
+export type MaterialDraft = Pick<CreateTaskInput, "title" | "notes" | "createdByMemberId" | "scope">;
+
 export async function fileMaterial(
   target: ShareOption,
   projectId: number,
-  draft: Pick<CreateTaskInput, "title" | "notes" | "createdByMemberId" | "scope">,
+  draft: MaterialDraft,
   intent: CreationIntent,
 ) {
   const task = await api.createTask({
@@ -127,4 +137,22 @@ export async function fileMaterial(
   }, intent);
   rememberMaterialTarget({ kind: target.kind, id: target.id });
   return task;
+}
+
+export function shareNoteAction(target: ShareOption, deadline: string | null) {
+  if (!deadline || target.kind === "project" || target.taskKind === "reference" || target.dueDate === deadline) {
+    return "append";
+  }
+  return target.dueDate === null ? "calendar" : "confirm";
+}
+
+export async function appendSharedNotes(target: ShareOption, block: string, deadline: string | null) {
+  if (target.kind === "project") {
+    await api.appendProjectNotes(target.id, block);
+  } else if (deadline && target.taskKind !== "reference") {
+    await updateTask(target, { notes: appendTextBlock(target.notes, block), dueDate: deadline });
+  } else {
+    await api.appendTaskNotes(target.id, block);
+  }
+  rememberNoteTarget({ kind: target.kind, id: target.id });
 }

@@ -3,11 +3,7 @@ import { useRefresh } from "../lib/refresh";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
 import { CaptureForm } from "./CaptureForm";
-import { appendTextBlock } from "../lib/shareTarget";
-import {
-  uploadPaperlessFile,
-  type UploadedPaperlessAttachment,
-} from "../lib/paperlessAttachments";
+import { useCaptureNotes } from "../lib/useCaptureNotes";
 import { ImageCropSheet } from "./ImageCropSheet";
 import { CameraCaptureSheet } from "./CameraCaptureSheet";
 import { useOptionalInteractionScope } from "../lib/interactionScope";
@@ -80,8 +76,7 @@ export function QuickAdd({
   const fileRef = useRef<HTMLInputElement>(null);
   const textModeRef = useRef<HTMLButtonElement>(null);
   const mediaAssistedRef = useRef<HTMLButtonElement>(null);
-  const uploadedAttachmentRef =
-    useRef<Promise<UploadedPaperlessAttachment> | null>(null);
+  const prepareMaterialNotes = useCaptureNotes(pendingFile ? [pendingFile] : []);
   const { bump } = useRefresh();
   const openCapture = useCallback((intent?: "material") => {
     if (pendingRef.current) return;
@@ -132,34 +127,16 @@ export function QuickAdd({
     event.target.value = "";
     if (!file) return;
     setPendingFile(file);
-    uploadedAttachmentRef.current = null;
     setCaptureStep("media");
   };
 
   const clearFile = () => {
     setPendingFile(null);
-    uploadedAttachmentRef.current = null;
   };
   const preview = pendingFile ? (
     <PendingMaterialPreview files={[pendingFile]} disabled={pending}
       onCrop={(file) => setCropTarget({ file })} onRemove={clearFile} />
   ) : null;
-
-  const prepareMaterialNotes = async (notes: string) => {
-    if (!pendingFile) return notes;
-    if (!uploadedAttachmentRef.current) {
-      const upload = uploadPaperlessFile(pendingFile);
-      uploadedAttachmentRef.current = upload;
-      void upload.catch(() => {
-        if (uploadedAttachmentRef.current === upload) {
-          uploadedAttachmentRef.current = null;
-        }
-      });
-    }
-    const attachment = await uploadedAttachmentRef.current;
-    if (!attachment) return notes;
-    return appendTextBlock(notes, attachment.markdown);
-  };
 
   return (
     <>
@@ -262,7 +239,6 @@ export function QuickAdd({
                 onApply(croppedFile);
                 if (seeded) {
                   setPendingFile(croppedFile);
-                  uploadedAttachmentRef.current = null;
                 }
               },
             })}
@@ -312,7 +288,6 @@ export function QuickAdd({
                 onSaved={(task) => {
                   setLatestCapture({ id: task.id, title: task.title, material: true });
                   clearFile();
-                  bump();
                 }}
               />
             </div>
@@ -345,6 +320,7 @@ export function QuickAdd({
       {open && (dirty || pending || exit) ? (
         <CaptureExitGuard
           pending={pending}
+          onNavigationDiscard={() => close("close")}
           onStay={() => setExit(null)}
           {...(exit ? { onDiscard: () => close(exit) } : {})}
         />
@@ -358,7 +334,6 @@ export function QuickAdd({
             if (cropTarget.onApply) cropTarget.onApply(croppedFile);
             else {
               setPendingFile(croppedFile);
-              uploadedAttachmentRef.current = null;
             }
             setCropTarget(null);
           }}
@@ -374,7 +349,6 @@ export function QuickAdd({
           onCapture={(file) => {
             setCameraOpen(false);
             setPendingFile(file);
-            uploadedAttachmentRef.current = null;
             setCaptureStep("media");
           }}
         />

@@ -2094,6 +2094,7 @@ test("Quick Add keeps Create in its header and preserves capture alternatives", 
 });
 
 test("Quick Add brings manual and assisted drafts back from review and protects dirty exits", async ({ page }) => {
+  const inboxTask = await task(page, { status: "captured" });
   const id = randomUUID();
   const title = `Manual ${randomUUID()}`;
   const text = "Review this\nwithout creating anything\n".repeat(40);
@@ -2111,6 +2112,7 @@ test("Quick Add brings manual and assisted drafts back from review and protects 
     homeAssistant: { workerOnline: true }, paperlessAvailable: false,
   } }));
   await page.goto("/#/inbox");
+  await expect(page.locator(`[data-workitem-id="${inboxTask.id}"]`).first()).toBeVisible();
   await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
   const dialog = page.getByRole("dialog").last();
   await dialog.locator("#capture-title").fill(title);
@@ -2130,6 +2132,10 @@ test("Quick Add brings manual and assisted drafts back from review and protects 
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toContain("notes.pdf");
+  await page.getByRole("button", { name: "Zurück zur Quelle" }).focus();
+  await page.keyboard.press("j");
+  await page.keyboard.press("s");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "Zurück zur Quelle" }).click();
   await expect(source).toHaveValue(text);
   await expect(dialog.getByText("notes.pdf")).toBeVisible();

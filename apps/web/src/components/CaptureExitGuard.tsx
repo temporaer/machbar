@@ -6,6 +6,7 @@ import { BottomSheet } from "./BottomSheet";
 
 interface ExitRequest {
   pending: boolean;
+  onNavigationDiscard?: () => void;
   onDiscard?: () => void;
   onStay?: () => void;
 }
@@ -15,7 +16,7 @@ export function CaptureExitGuard(props: ExitRequest) {
   return suspended ? null : <ActiveCaptureExitGuard {...props} />;
 }
 
-function ActiveCaptureExitGuard({ pending, onDiscard, onStay }: ExitRequest) {
+function ActiveCaptureExitGuard({ pending, onNavigationDiscard, onDiscard, onStay }: ExitRequest) {
   const strings = useStrings();
   const blocker = useBlocker(({ nextLocation, historyAction }) =>
     historyAction !== "PUSH" || nextLocation.state?.intakeReviewPath !== nextLocation.pathname,
@@ -36,8 +37,10 @@ function ActiveCaptureExitGuard({ pending, onDiscard, onStay }: ExitRequest) {
         <div className="row">
           <button type="button" className="btn" onClick={stay}>{strings.projectAiPromptKeepEditing}</button>
           <button type="button" className="btn" onClick={() => {
-            if (blocker.state === "blocked") blocker.proceed();
-            else onDiscard?.();
+            if (blocker.state === "blocked") {
+              onNavigationDiscard?.();
+              blocker.proceed();
+            } else onDiscard?.();
           }}>{strings.discard}</button>
         </div>
       </div>

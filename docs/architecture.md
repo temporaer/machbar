@@ -1525,9 +1525,9 @@ consumer sheet closes. Provider retirement isolates that owner from a new
 identity; local callbacks and state still require their own lifetime guards.
 
 Presentation components call those paths instead of rebuilding revision,
-refresh, and error handling. Unique workflows such as SharePage's append/date
-conflict behavior stay local because they do not duplicate an established
-action contract.
+refresh, and error handling. SharePage presents the append/date conflict;
+`shareNoteAction` decides whether confirmation is needed and `appendSharedNotes`
+uses the existing revision-aware task mutation or append endpoint.
 
 ### Server-confirmed interactions
 
@@ -1890,22 +1890,34 @@ the current confirmation. Switching intents retains the shared and capture draft
 caller's project/task projections. It retains the chosen project identity during
 refresh, suspends unavailable reads, and requires reselection after a confirmed
 move or removal. `MaterialDestination` shares search, recents and breadcrumbs
-between Share and Quick Add. Both use `fileMaterial` with their own creation
-intent and upload lifetime. Nested filing supplies the selected parent's expected project
+between Share and Quick Add. `useMaterialFiling` owns the reads, pending guard,
+retry identity and invalidation for both. Quick Add rechecks the live selection
+after upload; Share submits its original selection for the server to verify,
+never a replacement derived from a newer read. `fileMaterial` supplies the selected parent's expected project
 to the existing task-create command. Its transaction rejects a parent that is no
 longer reference material in that project, before any write or notification;
 the user must choose a destination again after a conflict. Ordinary child
 creation remains unchanged.
 
+`useCaptureNotes` prepares notes only at manual submission. It retains successful
+uploads while the same files are staged across task, material and append retries.
+Removing or cropping a file retires its upload. `useStartIntake` instead sends
+the source files to the existing intake endpoint without a Paperless upload.
+The task editor passes resolved fields to `createCapturedTask`; ownership,
+context inheritance and Inbox classification are independent of form layout.
+
 `IntakeRoutes` retains the initiating route in memory only while its own
 intake is being reviewed. The identity gate owns this lifetime. The original
 forms stay mounted, including local files, crop results, modifiers and creation
 intents. Suspended sheets leave the modal stack, focus trap and viewport
-listeners. Returning restores the source without applying the proposal.
+listeners. The source also releases its work-item keyboard shortcuts until
+returning. Returning restores the source without applying the proposal.
 Leaving the flow or consuming the result releases the source; drafts are not
 copied into URLs, browser history or storage and cannot survive a reload.
 `CaptureExitGuard` protects edited drafts from accidental close, navigation
-and unload. Discard never creates a task, uploads a file or starts processing.
+and unload. Discard explicitly closes Quick Add before navigation, even if
+the next project reuses the same component. It never creates a task, uploads
+a file or starts processing.
 
 ---
 
@@ -2442,8 +2454,9 @@ handoff, preview and privacy-consent semantics are unchanged.
 
 ### Keyboard-visible bottom sheets (#244)
 
-`BottomSheet` constrains its fixed backdrop to `visualViewport` height/width
-and offsets, updating on resize and scroll while registered or resumed. Its
+`useVisualViewport` publishes height, width and offsets on resize and scroll
+for the Share page and the `BottomSheet` backdrop, removing listeners while
+suspended. Each surface owns its own CSS layout. The sheet's
 border-box sheet is capped at 92% of that visible area. Its header stays visible
 while the content scrolls independently and retains safe-area padding. Long
 headings are visually limited to two lines without shortening the accessible
@@ -2600,7 +2613,7 @@ supplying the provider. The page now owns the same scope as other list pages.
 The browser suite tests the real mount tree, not the convenient test wrapper.
 
 Review hardening for creation/activation boundaries: CaptureForm, ProjectsPage
-and SharePage own an explicit CreationIntent passed to the API transport. The
+and each `useMaterialFiling` instance own an explicit CreationIntent passed to the API transport. The
 transport holds only that caller's key/fingerprint, rotates it when the draft
 or actor changes, and clears it after success or a definitive client error.
 Independent forms with identical payloads can fail together and retry in any

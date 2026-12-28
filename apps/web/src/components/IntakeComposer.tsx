@@ -56,7 +56,7 @@ export function IntakeComposer({
       type="button"
       className="btn btn-primary"
       disabled={disabled}
-      onClick={() => void start({ text, files, ...(defaultScope ? { scope: defaultScope } : {}) }).catch(() => undefined)}
+      onClick={() => void start({ text, files, ...(defaultScope ? { scope: defaultScope } : {}) })}
     >
       {pending ? strings.intakeStarting : strings.intakeProcess}
     </button>

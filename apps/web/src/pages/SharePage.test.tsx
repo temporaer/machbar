@@ -1191,6 +1191,31 @@ describe("SharePage", () => {
     );
   });
 
+  it("retries only the failed file when switching from note append to task capture", async () => {
+    const files = ["one.pdf", "two.pdf"].map(name => new File([name], name, { type: "application/pdf" }));
+    mockedReadPendingShareTarget.mockResolvedValue({ title: "Beleg", text: "", url: "", files });
+    mockedApi.searchTasks.mockResolvedValue([makeTask({ id: 8, title: "Belege" })]);
+    mockedApi.uploadPaperlessDocument
+      .mockResolvedValueOnce({ id: 1, title: "one", originalFileName: "one.pdf", mimeType: "application/pdf" })
+      .mockRejectedValueOnce(new Error("Upload interrupted"))
+      .mockResolvedValueOnce({ id: 2, title: "two", originalFileName: "two.pdf", mimeType: "application/pdf" });
+    mockedApi.createTask.mockResolvedValue(makeTask({ title: "Beleg" }));
+    window.history.replaceState(null, "", "/?shareId=partial-upload#/share");
+    renderPage();
+    await userEvent.type(await openNoteSearch(), "Belege");
+    await userEvent.click(screen.getByRole("button", { name: /Belege/ }));
+    await appendToSelectedTarget();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Upload interrupted");
+    expect(mockedApi.appendTaskNotes).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Aufgabe erfassen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ notes: "[one.pdf](paperless:1)\n\n[two.pdf](paperless:2)" }), expect.any(Object),
+    ));
+    expect(mockedApi.uploadPaperlessDocument.mock.calls.map(([file]) => file.name))
+      .toEqual(["one.pdf", "two.pdf", "two.pdf"]);
+  });
+
   it("reuses successful uploads when appending is retried", async () => {
     const task = makeTask({ id: 8, title: "Belege" });
     const file = new File(["pdf"], "receipt.pdf", {

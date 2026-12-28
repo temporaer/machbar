@@ -1,11 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CreateTaskInput, CreationIntent } from "../lib/api";
-import { api } from "../lib/api";
+import { api, type CreationIntent } from "../lib/api";
 import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
 import { localizedErrorMessage } from "../lib/errorMessage";
-import { ownerAssignmentPatch } from "../lib/taskMutations";
+import { createCapturedTask } from "../lib/taskCapture";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { HumanDateInput } from "./HumanDateInput";
 import { PendingMaterialPreview } from "./PendingMaterialPreview";
@@ -25,12 +24,7 @@ import { MemberChoiceGroup } from "./MemberChoiceGroup";
 import { PriorityChoiceGroup } from "./PriorityChoiceGroup";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
 
-export type CaptureResult =
-  | {
-      kind: "task";
-      task: Awaited<ReturnType<typeof api.createTask>>;
-      needsClarification: boolean;
-    };
+export type CaptureResult = Awaited<ReturnType<typeof createCapturedTask>>;
 
 export type CaptureFormProps = {
   onSavingChange?: (saving: boolean) => void;
@@ -182,39 +176,6 @@ export function CaptureForm({
       }),
     [isThought, homeAssistant?.contexts, locale, members, projects, tags, title, titleCursor],
   );
-  const taskInput = (
-    needsClarification: boolean,
-    preparedNotes: string,
-  ): CreateTaskInput => isThought ? ({
-    title: title.trim(),
-    createdByMemberId: currentMemberId,
-    status: "captured",
-    ...ownerAssignmentPatch(null),
-  }) : ({
-    title: capturedTitle,
-    ...(preparedNotes ? { notes: preparedNotes } : {}),
-    projectId: effectiveProjectId,
-    parentTaskId: parentTaskId ?? null,
-    createdByMemberId: currentMemberId,
-    status: needsClarification ? "captured" : "actionable",
-    ...(defaultScope ? { scope: defaultScope } : {}),
-    dueDate: syntaxMetadata.dueDate ?? dueDate,
-    scheduledDate: syntaxMetadata.scheduledDate ?? null,
-    ...(priority !== null ? { priority } : {}),
-    ...(syntaxMetadata.size !== undefined ? { size: syntaxMetadata.size } : {}),
-    ...(syntaxMetadata.tagIds.length ? { tagIds: syntaxMetadata.tagIds } : {}),
-    ...(syntaxMetadata.contextIds.length
-      ? { contextIds: syntaxMetadata.contextIds, contextInheritanceMode: "explicit" }
-      : {}),
-    ...(syntaxMetadata.ownerMemberId !== undefined
-      ? ownerAssignmentPatch(syntaxMetadata.ownerMemberId)
-      : currentMemberId === null
-        ? {}
-        : ownerAssignmentPatch(currentMemberId)),
-  });
-
-  const needsClarification =
-    isThought || (effectiveProjectId === null && (parentTaskId ?? null) === null);
   const createTask = async () => {
     if (!capturedTitle || saving || !dueDateValid) return;
     const intentKey = thoughtDraft?.key;
@@ -224,10 +185,16 @@ export function CaptureForm({
     onSavingChange?.(true);
     setError(null);
     try {
-      const preparedNotes = prepareNotes ? await prepareNotes(notes) : notes;
-      const task = await api.createTask(taskInput(needsClarification, preparedNotes), intent);
+      const result = await createCapturedTask(isThought
+        ? { mode, title: capturedTitle, currentMemberId }
+        : {
+            mode, title: capturedTitle, currentMemberId,
+            notes: prepareNotes ? await prepareNotes(notes) : notes,
+            projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
+            scope: defaultScope, dueDate, priority, metadata: syntaxMetadata,
+          }, intent);
       creationIntents.current.delete(intentKey);
-      onCaptured({ kind: "task", task, needsClarification });
+      onCaptured(result);
       if (isThought && activeDraftKey.current === thoughtDraft?.key) {
         focusAfterSave.current = thoughtDraft?.key;
       }

@@ -1,53 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
-import { useAsync } from "../lib/useAsync";
-import { useLocale } from "../lib/locale";
+import { useEffect, useRef, useState } from "react";
 import { useStrings } from "../lib/strings";
-import { useMaterialDestination } from "../lib/useMaterialDestination";
-import { optionForProject, optionForTask, uniqueOptions, type ShareOption } from "../lib/shareDestination";
-
-export function useFilingTargets() {
-  const strings = useStrings();
-  const { locale } = useLocale();
-  const [materialQuery, setMaterialQuery] = useState("");
-  const projectsState = useAsync(() => api.getProjects(), []);
-  const tasksState = useAsync(
-    () => api.searchTasks({ kinds: ["action", "reference"] }),
-    [],
-  );
-  const tasksById = useMemo(
-    () => new Map((tasksState.data ?? []).map((task) => [task.id, task])),
-    [tasksState.data],
-  );
-  const projectsById = useMemo(
-    () => new Map((projectsState.data ?? []).map((project) => [project.id, project])),
-    [projectsState.data],
-  );
-
-  const allOptions = useMemo(
-    () =>
-      uniqueOptions([
-        ...(projectsState.data ?? []).map((project) =>
-          optionForProject(project, strings, projectsById, tasksById),
-        ),
-        ...(tasksState.data ?? []).map((task) =>
-          optionForTask(task, strings, tasksById, projectsById),
-        ),
-      ]),
-    [projectsState.data, projectsById, strings, tasksById, tasksState.data],
-  );
-  const destination = useMaterialDestination({
-    options: allOptions,
-    projectsById,
-    projectsRefreshing: projectsState.refreshing,
-    projectsRefreshError: projectsState.refreshError,
-    tasksRefreshing: tasksState.refreshing,
-    tasksRefreshError: tasksState.refreshError,
-    query: materialQuery,
-    locale,
-  });
-  return { projectsState, tasksState, allOptions, destination, materialQuery, setMaterialQuery };
-}
+import type { ShareOption } from "../lib/shareDestination";
+import type { useMaterialFiling } from "../lib/useMaterialFiling";
 
 export function TargetRows({
   options,
@@ -85,12 +39,11 @@ export function TargetRows({
 }
 
 export function MaterialDestination({
-  targets: { destination, materialQuery, setMaterialQuery },
-  disabled, loading, focusOnMount = false, onChoose,
+  targets: { destination, materialQuery, setMaterialQuery, loading },
+  disabled, focusOnMount = false, onChoose,
 }: {
-  targets: ReturnType<typeof useFilingTargets>;
+  targets: Pick<ReturnType<typeof useMaterialFiling>, "destination" | "materialQuery" | "setMaterialQuery" | "loading">;
   disabled: boolean;
-  loading: boolean;
   focusOnMount?: boolean;
   onChoose?: () => void;
 }) {

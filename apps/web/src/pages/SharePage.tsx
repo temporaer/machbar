@@ -1,21 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, type CreationIntent } from "../lib/api";
 import { useRefresh } from "../lib/refresh";
 import { useIdentity } from "../lib/identity";
 import {
   appendTextBlock,
   parseWebShareTarget,
+  shareDraftBlock,
   shareTargetToCaptureDraft,
   shareTargetToSource,
   shareTargetToTextBlock,
   type WebShareTarget,
 } from "../lib/shareTarget";
-import {
-  readRecentNoteTargets,
-  rememberNoteTarget,
-  type RecentShareTarget,
-} from "../lib/recentShareTargets";
+import { readRecentNoteTargets } from "../lib/recentShareTargets";
 import { useStrings } from "../lib/strings";
 import type { Strings } from "../lib/strings";
 import { CaptureForm, type CaptureResult } from "../components/CaptureForm";
@@ -23,46 +19,28 @@ import { CaptureExitGuard } from "../components/CaptureExitGuard";
 import { ErrorState, LoadingState } from "../components/AsyncStates";
 import { useLocale } from "../lib/locale";
 import {
-  isReadAccessError,
   isStaleWriteConflict,
   localizedErrorMessage,
 } from "../lib/errorMessage";
 import { parseGoogleCalendarShare } from "../lib/googleCalendarShare";
-import { useIntakeSourceSuspended, useStartIntake } from "../lib/useStartIntake";
+import { IntakeSourceSuspended } from "../lib/intakeSource";
+import { useStartIntake } from "../lib/useStartIntake";
 import { formatExactLocalDate } from "../lib/relativeDate";
 import {
   deletePendingShareTarget,
   readPendingShareTarget,
 } from "../lib/pendingShareTarget";
-import {
-  paperlessAttachmentBlock,
-  uploadPaperlessFile,
-  type UploadedPaperlessAttachment,
-} from "../lib/paperlessAttachments";
-import { MaterialDestination, TargetRows, useFilingTargets } from "../components/MaterialDestination";
-import { fileMaterial, foldShareSearch, type ShareOption } from "../lib/shareDestination";
+import { useCaptureNotes } from "../lib/useCaptureNotes";
+import { useMaterialFiling } from "../lib/useMaterialFiling";
+import { useVisualViewport } from "../lib/useVisualViewport";
+import { MaterialDestination, TargetRows } from "../components/MaterialDestination";
+import { appendSharedNotes, searchDestinations, shareNoteAction, type ShareOption } from "../lib/shareDestination";
 
 interface CompletedShare {
   kind: "task" | "project";
   id: number;
   title: string;
   material?: boolean;
-}
-
-function shareDraftBlock(title: string, source: string): string {
-  return appendTextBlock(title, shareSourceWithoutTitle(title, source));
-}
-
-function shareSourceWithoutTitle(title: string, source: string): string {
-  const cleanTitle = title.trim();
-  const cleanSource = source.trim();
-  if (!cleanTitle) return cleanSource;
-  if (cleanSource === cleanTitle) return "";
-  const lineBreak = cleanSource.indexOf("\n");
-  if (lineBreak >= 0 && cleanSource.slice(0, lineBreak).trim() === cleanTitle) {
-    return cleanSource.slice(lineBreak + 1).trim();
-  }
-  return cleanSource;
 }
 
 function shareSourcePreview(source: string, strings: Strings): string {
@@ -173,7 +151,7 @@ function SharePageContent({
   const navigate = useNavigate();
   const { bump } = useRefresh();
   const { start: startIntake, pending: intakePending, error: intakeError } = useStartIntake();
-  const suspended = useIntakeSourceSuspended();
+  const suspended = useContext(IntakeSourceSuspended);
   const processButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!suspended) processButton.current?.focus();
@@ -184,8 +162,6 @@ function SharePageContent({
   );
   const [titleDraft, setTitleDraft] = useState(captureDraft.title);
   const [sourceDraft, setSourceDraft] = useState(() => shareTargetToSource(incoming));
-  const [titleEditDraft, setTitleEditDraft] = useState(captureDraft.title);
-  const [sourceEditDraft, setSourceEditDraft] = useState(() => shareTargetToSource(incoming));
   const calendarMetadata = useMemo(
     () => parseGoogleCalendarShare(incoming, { locale }),
     [incoming, locale],
@@ -194,15 +170,18 @@ function SharePageContent({
   const formattedCalendarDueDate = calendarDueDate
     ? formatExactLocalDate(calendarDueDate, locale)
     : null;
-  const [captureOpen, setCaptureOpen] = useState(false);
   const [captureVisited, setCaptureVisited] = useState(false);
   const [intent, setIntent] = useState<"material" | "task" | "note" | "ai" | null>(null);
+  const captureOpen = intent === "task";
   const [captureSaving, setCaptureSaving] = useState(false);
   const [taskDirty, setTaskDirty] = useState(false);
   const [primaryActionContainer, setPrimaryActionContainer] = useState<HTMLDivElement | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
-  const [noteEditing, setNoteEditing] = useState(false);
-  const [contentEditing, setContentEditing] = useState(false);
+  const [editor, setEditor] = useState<
+    { kind: "note"; note: string } | { kind: "content"; title: string; source: string } | null
+  >(null);
+  const noteEditing = editor?.kind === "note";
+  const contentEditing = editor?.kind === "content";
   const [noteSearchOpen, setNoteSearchOpen] = useState(false);
   const noteSearchInput = useRef<HTMLInputElement>(null);
   const noteSearchToggle = useRef<HTMLButtonElement>(null);
@@ -218,30 +197,9 @@ function SharePageContent({
   const [completed, setCompleted] = useState<CompletedShare | null>(null);
   const [pendingConflict, setPendingConflict] = useState<ShareOption | null>(null);
   const [note, setNote] = useState("");
-  const [noteEditDraft, setNoteEditDraft] = useState("");
   const [selectedNoteKey, setSelectedNoteKey] = useState<string | null>(null);
-  const attachmentUploads = useRef(
-    new Map<number, Promise<UploadedPaperlessAttachment>>(),
-  );
-
-  useLayoutEffect(() => {
-    const page = pageRef.current;
-    const viewport = window.visualViewport;
-    if (!page || !viewport) return;
-    const updateViewport = () => {
-      page.style.setProperty("--share-viewport-top", `${viewport.offsetTop}px`);
-      page.style.setProperty("--share-viewport-left", `${viewport.offsetLeft}px`);
-      page.style.setProperty("--share-viewport-width", `${viewport.width}px`);
-      page.style.setProperty("--share-viewport-height", `${viewport.height}px`);
-    };
-    updateViewport();
-    viewport.addEventListener("resize", updateViewport);
-    viewport.addEventListener("scroll", updateViewport);
-    return () => {
-      viewport.removeEventListener("resize", updateViewport);
-      viewport.removeEventListener("scroll", updateViewport);
-    };
-  }, [completed]);
+  const prepareNotes = useCaptureNotes(incoming.files, note);
+  useVisualViewport(pageRef, "share", !completed && !suspended);
 
   useEffect(() => {
     if (noteSearchOpen) noteSearchInput.current?.focus();
@@ -256,13 +214,13 @@ function SharePageContent({
     else if (wasNoteEditing.current) annotationEditButton.current?.focus();
     wasNoteEditing.current = noteEditing;
   }, [noteEditing]);
-  const targets = useFilingTargets();
-  const { projectsState, tasksState, allOptions, destination } = targets;
-  const {
-    selectedKey: selectedMaterialKey, selectedTarget: selectedMaterialTarget,
-    projectId: materialProjectId, recentOptions: recentMaterialOptions,
-    clear: clearMaterialSelection,
-  } = destination;
+  const targets = useMaterialFiling({
+    source: "share",
+    onPendingChange: pending => setBusyKey(pending ? "material" : null),
+    onError: setError,
+  });
+  const { allOptions, destination, loading, loadError, reload } = targets;
+  const { selectedTarget: selectedMaterialTarget, recentOptions: recentMaterialOptions } = destination;
   const [fromRecent, setFromRecent] = useState(false);
   const optionByKey = useMemo(
     () => new Map(allOptions.map((option) => [option.key, option])),
@@ -278,19 +236,12 @@ function SharePageContent({
   const selectedNoteTarget = selectedNoteKey
     ? optionByKey.get(selectedNoteKey) ?? null
     : null;
-  const noteSearchOptions = useMemo(() => {
-    const needle = foldShareSearch(noteQuery.trim(), locale);
-    if (!needle) return [];
-    return allOptions.filter((option) =>
-      foldShareSearch(`${option.title} ${option.path}`, locale).includes(needle),
-    );
-  }, [allOptions, locale, noteQuery]);
+  const noteSearchOptions = useMemo(
+    () => searchDestinations(allOptions, noteQuery, locale),
+    [allOptions, locale, noteQuery],
+  );
 
   const completeShare = (option: ShareOption) => {
-    rememberNoteTarget({
-      kind: option.kind,
-      id: option.id,
-    } satisfies RecentShareTarget);
     bump();
     setCompleted({
       kind: option.kind,
@@ -315,23 +266,6 @@ function SharePageContent({
     });
   };
 
-  const resolveAttachmentBlock = async () => {
-    const uploads = await Promise.all(
-      incoming.files.map((file, index) => {
-        let upload = attachmentUploads.current.get(index);
-        if (!upload) {
-          upload = uploadPaperlessFile(file).catch((cause: unknown) => {
-            attachmentUploads.current.delete(index);
-            throw cause;
-          });
-          attachmentUploads.current.set(index, upload);
-        }
-        return upload;
-      }),
-    );
-    return paperlessAttachmentBlock(uploads);
-  };
-
   const shareContentText = () =>
     shareDraftBlock(
       incoming.title || incoming.text || titleDraft.trim() !== captureDraft.title
@@ -340,46 +274,13 @@ function SharePageContent({
       sourceDraft,
     );
 
-  const resolveContentBlock = async (includeTitle: boolean) => {
-    const text = includeTitle ? shareContentText() : sourceDraft;
-    const withAttachments = appendTextBlock(
-      text,
-      await resolveAttachmentBlock(),
-    );
-    return appendTextBlock(withAttachments, note.trim());
-  };
-
-  const creationIntent = useRef<CreationIntent>({});
   const saveAsMaterial = async () => {
     if (busyKey || intakePending) return;
-    if (!selectedMaterialTarget || materialProjectId === null) {
-      setError(selectedMaterialKey === null ? strings.selectProject : strings.shareDestinationUnavailable);
-      return;
-    }
-    setBusyKey("material");
-    setError(null);
-    try {
-      const task = await fileMaterial(selectedMaterialTarget, materialProjectId, {
-        title: titleDraft.trim(), notes: await resolveContentBlock(false),
-      }, creationIntent.current);
-      bump();
-      setCompleted({
-        kind: "task",
-        id: task.id,
-        title: task.title,
-        material: true,
-      });
-      setPendingConflict(null);
-      clearPendingShare();
-    } catch (cause) {
-      if (isStaleWriteConflict(cause) || isReadAccessError(cause)) {
-        clearMaterialSelection();
-        bump();
-      }
-      setError(localizedErrorMessage(cause, strings));
-    } finally {
-      setBusyKey(null);
-    }
+    const task = await targets.saveMaterial({ title: titleDraft }, () => prepareNotes(sourceDraft));
+    if (!task) return;
+    setCompleted({ kind: "task", id: task.id, title: task.title, material: true });
+    setPendingConflict(null);
+    clearPendingShare();
   };
 
   const applyTo = async (
@@ -390,23 +291,8 @@ function SharePageContent({
     setBusyKey(option.key);
     setError(null);
     try {
-      const resolvedBlock = await resolveContentBlock(true);
-      if (
-        deadlineAction === "calendar" &&
-        calendarDueDate &&
-        option.kind === "task" &&
-        option.taskKind !== "reference"
-      ) {
-        await api.updateTask(option.id, {
-          notes: appendTextBlock(option.notes, resolvedBlock),
-          dueDate: calendarDueDate,
-          expectedRevision: option.revision,
-        });
-      } else if (option.kind === "project") {
-        await api.appendProjectNotes(option.id, resolvedBlock);
-      } else {
-        await api.appendTaskNotes(option.id, resolvedBlock);
-      }
+      const resolvedBlock = await prepareNotes(shareContentText());
+      await appendSharedNotes(option, resolvedBlock, deadlineAction === "calendar" ? calendarDueDate : null);
       completeShare(option);
     } catch (cause) {
       if (isStaleWriteConflict(cause)) {
@@ -420,17 +306,9 @@ function SharePageContent({
   };
 
   const appendTo = (option: ShareOption) => {
-    if (
-      option.kind === "project" ||
-      option.taskKind === "reference" ||
-      !calendarDueDate ||
-      option.dueDate === calendarDueDate
-    ) {
-      void applyTo(option, "append");
-      return;
-    }
-    if (option.dueDate === null) {
-      void applyTo(option, "calendar");
+    const action = shareNoteAction(option, calendarDueDate);
+    if (action !== "confirm") {
+      void applyTo(option, action);
       return;
     }
     setError(null);
@@ -443,14 +321,12 @@ function SharePageContent({
       shareContentText(),
       note.trim(),
     );
-    void startIntake({ text, files: incoming.files }, clearPendingShare)
-      .catch(() => undefined);
+    void startIntake({ text, files: incoming.files }, clearPendingShare);
   };
 
   const completeCapture = (result: CaptureResult) => {
     bump();
     setCompleted({ kind: "task", id: result.task.id, title: result.task.title });
-    setCaptureOpen(false);
     clearPendingShare();
   };
 
@@ -492,16 +368,12 @@ function SharePageContent({
     );
   }
 
-  const loading = projectsState.loading || tasksState.loading;
-  const loadError = projectsState.error || tasksState.error || projectsState.refreshError || tasksState.refreshError;
   const interactionsBusy = busyKey !== null || intakePending || captureSaving;
   const captureControlsDisabled = interactionsBusy || captureOpen;
-  const editing = contentEditing || noteEditing;
+  const editing = editor !== null;
   const dirty = taskDirty || titleDraft !== captureDraft.title || sourceDraft !== shareTargetToSource(incoming) ||
-    note !== "" || (contentEditing && (titleEditDraft !== titleDraft || sourceEditDraft !== sourceDraft)) ||
-    (noteEditing && noteEditDraft !== note);
-  const materialTargetUnavailable =
-    selectedMaterialKey !== null && selectedMaterialTarget === null;
+    note !== "" || (contentEditing && (editor.title !== titleDraft || editor.source !== sourceDraft)) ||
+    (noteEditing && editor.note !== note);
   const noteTargetUnavailable = selectedNoteKey !== null && selectedNoteTarget === null;
   const sourcePreview = shareSourcePreview(sourceDraft, strings);
 
@@ -527,28 +399,24 @@ function SharePageContent({
               <button type="button" className="btn btn-primary" disabled={captureControlsDisabled}
                 onClick={() => {
                   if (contentEditing) {
-                    setTitleDraft(titleEditDraft);
-                    setSourceDraft(sourceEditDraft);
-                    setContentEditing(false);
+                    setTitleDraft(editor.title);
+                    setSourceDraft(editor.source);
                   } else {
-                    setNote(noteEditDraft);
-                    setNoteEditing(false);
+                    setNote(editor.note);
                   }
+                  setEditor(null);
                 }}>
                 {strings.shareSaveEdits}
               </button>
               <button type="button" className="btn" disabled={captureControlsDisabled}
-                onClick={() => {
-                  if (contentEditing) setContentEditing(false);
-                  else setNoteEditing(false);
-                }}>
+                onClick={() => setEditor(null)}>
                 {strings.shareCancelEdits}
               </button>
             </div>
           ) : null}
           {!pendingConflict && !editing && intent === "material" ? (
             <button type="button" className="btn btn-primary" disabled={
-              interactionsBusy || loading || editing || !titleDraft.trim() || !selectedMaterialTarget || materialTargetUnavailable
+              interactionsBusy || loading || editing || !titleDraft.trim() || !selectedMaterialTarget
             } onClick={() => void saveAsMaterial()}>
               {busyKey === "material" ? strings.shareSavingMaterial : strings.shareSaveAsMaterial}
             </button>
@@ -594,9 +462,7 @@ function SharePageContent({
             if (contentEditing) {
               titleEditInput.current?.focus();
             } else {
-              setTitleEditDraft(titleDraft);
-              setSourceEditDraft(sourceDraft);
-              setContentEditing(true);
+              setEditor({ kind: "content", title: titleDraft, source: sourceDraft });
             }
           }}
         >
@@ -609,19 +475,19 @@ function SharePageContent({
               <input
                 ref={titleEditInput}
                 type="text"
-                value={titleEditDraft}
+                value={editor.title}
                 disabled={captureControlsDisabled}
-                onChange={(event) => setTitleEditDraft(event.target.value)}
+                onChange={(event) => setEditor({ ...editor, title: event.target.value })}
               />
             </label>
             <label className="field">
               <span>{strings.shareSourceLabel}</span>
               <textarea
                 rows={4}
-                value={sourceEditDraft}
+                value={editor.source}
                 placeholder={strings.shareSourcePlaceholder}
                 disabled={captureControlsDisabled}
-                onChange={(event) => setSourceEditDraft(event.target.value)}
+                onChange={(event) => setEditor({ ...editor, source: event.target.value })}
               />
             </label>
           </div>
@@ -637,8 +503,7 @@ function SharePageContent({
             if (noteEditing) {
               annotationEditInput.current?.focus();
             } else {
-              setNoteEditDraft(note);
-              setNoteEditing(true);
+              setEditor({ kind: "note", note });
             }
           }}
         >
@@ -651,10 +516,10 @@ function SharePageContent({
               <textarea
                 ref={annotationEditInput}
                 rows={2}
-                value={noteEditDraft}
+                value={editor.note}
                 placeholder={strings.shareNotePlaceholder}
                 disabled={captureControlsDisabled}
-                onChange={(event) => setNoteEditDraft(event.target.value)}
+                onChange={(event) => setEditor({ ...editor, note: event.target.value })}
               />
             </label>
           </div>
@@ -682,7 +547,6 @@ function SharePageContent({
                 onClick={() => {
                   setFromRecent(false);
                   setIntent(value);
-                  setCaptureOpen(value === "task");
                   if (value === "task") setCaptureVisited(true);
                 }}
               >
@@ -710,7 +574,7 @@ function SharePageContent({
           ) : null}
           {intent === "material" ? (
             <MaterialDestination targets={targets} disabled={captureControlsDisabled || editing}
-              loading={loading} focusOnMount={fromRecent} />
+              focusOnMount={fromRecent} />
           ) : null}
           {intent === "note" ? (
               <section className="stack share-note-destination" aria-labelledby="share-note-heading">
@@ -801,13 +665,8 @@ function SharePageContent({
             showNotes
             showDueDate={calendarDueDate !== null}
             pendingFiles={incoming.files}
-            prepareNotes={async (base) =>
-              appendTextBlock(
-                appendTextBlock(base, await resolveAttachmentBlock()),
-                note.trim(),
-              )
-            }
-            onCancel={() => { setCaptureOpen(false); setIntent(null); }}
+            prepareNotes={prepareNotes}
+            onCancel={() => setIntent(null)}
             onCaptured={completeCapture}
           />
         </section>
@@ -832,10 +691,7 @@ function SharePageContent({
       {!pendingConflict && loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            projectsState.reload();
-            tasksState.reload();
-          }}
+          onRetry={reload}
         />
       ) : null}
       </div>

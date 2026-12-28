@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { readRecentMaterialTargets } from "./recentShareTargets";
-import { foldShareSearch, type ShareOption } from "./shareDestination";
+import { searchDestinations, type ShareOption } from "./shareDestination";
 
 export function useMaterialDestination({
   options,
@@ -60,13 +60,10 @@ export function useMaterialDestination({
       .slice(0, 3),
     [optionByKey],
   );
-  const searchOptions = useMemo(() => {
-    const needle = foldShareSearch(query.trim(), locale);
-    if (!needle) return [];
-    return materialOptions.filter((option) =>
-      foldShareSearch(`${option.title} ${option.path}`, locale).includes(needle),
-    );
-  }, [locale, materialOptions, query]);
+  const searchOptions = useMemo(
+    () => searchDestinations(materialOptions, query, locale),
+    [locale, materialOptions, query],
+  );
 
   const choose = (option: ShareOption) => {
     const current = optionByKey.get(option.key);
