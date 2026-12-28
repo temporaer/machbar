@@ -69,6 +69,35 @@ async function stageShare(
   await page.goto(`/?shareId=${id}#/share`);
 }
 
+test("Share persists an explicitly cleared calendar deadline despite title syntax", async ({ page, request }) => {
+  const member = await (await request.post("/api/members", {
+    data: { name: `Share cleared deadline ${randomUUID()}` },
+  })).json();
+  await stageShare(page, member.id, {
+    title: `Deadline ${randomUUID()} !2027-01-01`,
+    text: "21. September 2026 • 15:00\nhttps://calendar.app.google/birthday",
+    url: "",
+  });
+  await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
+  const deadline = page.getByLabel("Fällig");
+  await expect(deadline).toHaveValue("21.09.2026");
+  await deadline.clear();
+  await deadline.press("Tab");
+  await expect(page.getByRole("button", { name: "Inbox", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const write = page.waitForResponse(response => response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Erstellen", exact: true }).click();
+  const response = await write;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  try {
+    expect(await (await page.request.get(`/api/tasks/${saved.id}`)).json()).toMatchObject({
+      dueDate: null, status: "captured", needsClarification: true,
+    });
+  } finally {
+    await page.request.delete(`/api/tasks/${saved.id}`);
+  }
+});
+
 test("Share manual task keeps an explicit readiness choice across intents", async ({ page, request }) => {
   const member = await (await request.post("/api/members", {
     data: { name: `Share readiness ${randomUUID()}` },
