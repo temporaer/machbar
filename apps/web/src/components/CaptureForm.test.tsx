@@ -80,6 +80,64 @@ describe("CaptureForm", () => {
     });
   });
 
+  it("suggests active for a deliberately entered deadline but preserves an explicit inbox choice", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Prüfen" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    await user.type(screen.getByLabelText("Fällig"), "15.09.2027");
+    await user.tab();
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.click(inbox);
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "captured", dueDate: "2027-09-15" }), expect.any(Object),
+    ));
+  });
+
+  it("does not treat a prefilled deadline as a deliberate planning decision", () => {
+    render(<CaptureForm initialTitle="Termin" initialDueDate="2027-09-15" showDueDate onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Inbox" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("recalculates when a deadline is cleared and keeps an early explicit choice", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    const inbox = screen.getByRole("button", { name: "Inbox" });
+    const active = screen.getByRole("button", { name: "Aktiv" });
+    await user.click(screen.getByRole("button", { name: "Zusätzliche Angaben" }));
+    const date = screen.getByLabelText("Fällig");
+    await user.type(date, "15.09.2027");
+    await user.tab();
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    await user.clear(date);
+    await user.tab();
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+    await user.click(inbox);
+    await user.type(date, "15.09.2027");
+    await user.tab();
+    expect(inbox).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("retains an explicit standalone choice while switching project destinations", async () => {
+    const user = userEvent.setup();
+    render(<CaptureForm initialTitle="Entwurf" onCancel={vi.fn()} onCaptured={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Aktiv" }));
+    await user.click(screen.getByRole("button", { name: "+ Projekt" }));
+    await user.type(screen.getByRole("searchbox", { name: "Projekte suchen" }), "Testprojekt");
+    await user.click(screen.getByRole("button", { name: "Testprojekt" }));
+    expect(screen.queryByRole("button", { name: "Aktiv" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "+ Projekt" }));
+    await user.click(screen.getByRole("button", { name: "Eingang" }));
+    expect(screen.getByRole("button", { name: "Aktiv" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "actionable", projectId: null }), expect.any(Object),
+    ));
+  });
+
   it("does not deliver a confirmed creation to a retired owner", async () => {
     let finish!: (task: ReturnType<typeof makeTask>) => void;
     mockedApi.createTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
