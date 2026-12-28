@@ -1,5 +1,5 @@
 import { markdownValue } from "../test/markdownEditor";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -322,6 +322,7 @@ describe("SharePage reference destinations", () => {
         title: "Ferienwohnung Beatenberg",
         notes: "https://booking.example/fw",
         projectId: 4,
+        expectedParentProjectId: 4,
         parentTaskId: 12,
       }, expect.any(Object)),
     );
@@ -391,6 +392,7 @@ describe("SharePage reference destinations", () => {
     const file = new File(["receipt"], "receipt.pdf", {
       type: "application/pdf",
     });
+
     mockedReadPendingShareTarget.mockResolvedValue({
       title: "Beleg",
       text: "Rechnung prüfen",
@@ -439,6 +441,44 @@ describe("SharePage reference destinations", () => {
     );
     expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce();
     expect(mockedDeletePendingShareTarget).toHaveBeenCalledWith("material-retry");
+  });
+
+  it.each([null, 8])("requires reselection after the parent moves to project %s during upload", async (movedProjectId) => {
+    let finishUpload!: (result: Awaited<ReturnType<typeof api.uploadPaperlessDocument>>) => void;
+    mockedReadPendingShareTarget.mockResolvedValue({
+      title: "Beleg", text: "", url: "", files: [new File(["receipt"], "receipt.pdf", { type: "application/pdf" })],
+    });
+    mockedApi.getProjects.mockResolvedValue([
+      makeProject({ id: 4, title: "Original" }), makeProject({ id: 8, title: "Other" }),
+    ]);
+    mockedApi.searchTasks
+      .mockResolvedValueOnce([makeTask({ id: 12, kind: "reference", title: "Folder", projectId: 4 })])
+      .mockResolvedValue([makeTask({ id: 12, kind: "reference", title: "Folder", projectId: movedProjectId })]);
+    mockedApi.uploadPaperlessDocument.mockImplementationOnce(() => new Promise(resolve => { finishUpload = resolve; }));
+    mockedApi.createTask
+      .mockRejectedValueOnce(Object.assign(new Error("Moved"), { name: "ApiError", code: "stale_write_conflict" }))
+      .mockResolvedValueOnce(makeTask({ id: 93, kind: "reference", projectId: 4 }));
+    window.history.replaceState(null, "", "/?shareId=moved-parent#/share");
+    renderPage();
+    await screen.findByRole("heading", { name: "Beleg" });
+    await userEvent.type(await openMaterialSearch(), "Folder");
+    await userEvent.click((await screen.findAllByRole("button", { name: /Folder/ })).at(-1)!);
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    await act(async () => finishUpload({ id: 93, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
+    expect(mockedApi.createTask.mock.calls[0]?.[0]).toMatchObject({
+      projectId: 4, parentTaskId: 12, expectedParentProjectId: 4,
+    });
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
+    expect(mockedDeletePendingShareTarget).not.toHaveBeenCalled();
+    await userEvent.type(await openMaterialSearch(), "Original");
+    await userEvent.click((await screen.findAllByRole("button", { name: /Original/ })).at(-1)!);
+    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce();
+    expect(mockedApi.createTask.mock.calls[0]?.[1]).toBe(mockedApi.createTask.mock.calls[1]?.[1]);
   });
 
   it("does not apply a Calendar deadline when sharing to a Reference destination", async () => {

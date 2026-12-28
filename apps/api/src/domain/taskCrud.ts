@@ -84,6 +84,7 @@ export function listDescendants(db: Db, rootId: number) {
 export interface CreateTaskInput {
   projectId?: number | null;
   parentTaskId?: number | null;
+  expectedParentProjectId?: number;
   title: string;
   notes?: string;
   /** "action" (default) = actionable work; "reference" = non-actionable
@@ -547,6 +548,10 @@ export function createTaskInTransaction(
   input: CreateTaskInput,
   context?: MutationContext,
 ) {
+    if (input.expectedParentProjectId !== undefined &&
+        (input.parentTaskId == null || input.kind !== "reference")) {
+      throw AppError.badRequest("malformed_request", "A material parent is required for this precondition.");
+    }
     // A parentTaskId supplied through the general create contract is the same
     // structural mutation as POST /children. Route it through the canonical
     // child implementation so behavior cannot depend on the transport.
@@ -644,6 +649,10 @@ export function createChildTaskInTransaction(
 ): ReturnType<typeof getTaskOrThrow> | TaskCreationFacts {
     const batchState = options.batchState;
     const parent = batchState?.parent ?? getTaskOrThrow(txDb, parentTaskId);
+    if (input.expectedParentProjectId !== undefined &&
+        (parent.kind !== "reference" || parent.projectId !== input.expectedParentProjectId)) {
+      throw AppError.conflict("stale_write_conflict", "The material destination changed. Choose a destination again.");
+    }
     assertParentAcceptsChildren(txDb, parentTaskId, batchState ? parent : undefined);
     const actionChildAlreadyExists = batchState
       ? batchState.hasActionChild

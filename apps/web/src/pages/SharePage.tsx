@@ -25,6 +25,7 @@ import { CaptureForm, type CaptureResult } from "../components/CaptureForm";
 import { ErrorState, LoadingState } from "../components/AsyncStates";
 import { useLocale } from "../lib/locale";
 import {
+  isReadAccessError,
   isStaleWriteConflict,
   localizedErrorMessage,
 } from "../lib/errorMessage";
@@ -539,6 +540,9 @@ function SharePageContent({
           title: titleDraft.trim(),
           notes: await resolveContentBlock(false),
           projectId: materialProjectId,
+          ...(selectedMaterialTarget.kind === "task"
+            ? { expectedParentProjectId: materialProjectId }
+            : {}),
           parentTaskId:
             selectedMaterialTarget?.kind === "task" &&
             selectedMaterialTarget.taskKind === "reference"
@@ -563,7 +567,10 @@ function SharePageContent({
       setPendingConflict(null);
       clearPendingShare();
     } catch (cause) {
-      if (isStaleWriteConflict(cause)) bump();
+      if (isStaleWriteConflict(cause) || isReadAccessError(cause)) {
+        setSelectedMaterialKey(null);
+        bump();
+      }
       setError(localizedErrorMessage(cause, strings));
     } finally {
       setBusyKey(null);

@@ -522,6 +522,7 @@ describe("SharePage", () => {
           title: "Bestätigung",
           notes: "https://example.test",
           projectId: 4,
+          expectedParentProjectId: 4,
           parentTaskId: 12,
         },
         expect.any(Object),
@@ -586,8 +587,7 @@ describe("SharePage", () => {
           name: "ApiError",
           code: "stale_write_conflict",
         }),
-      )
-      .mockResolvedValueOnce(makeTask({ id: 94, kind: "reference", title: "Link" }));
+      );
     window.localStorage.setItem(
       "machbar:recent-share-targets",
       JSON.stringify([{ kind: "task", id: 17 }]),
@@ -602,10 +602,11 @@ describe("SharePage", () => {
       screen.getByText(
         (_, element) => element?.classList.contains("share-current-destination") ?? false,
       ),
-    ).toHaveTextContent("Dieses Ziel ist nicht mehr verfügbar");
+    ).toHaveTextContent("Projekt wählen");
     expect(screen.getByRole("button", { name: "Als Material speichern" })).toBeDisabled();
     expect(mockedApi.createTask).toHaveBeenCalledOnce();
 
+    mockedApi.createTask.mockResolvedValueOnce(makeTask({ id: 94, kind: "reference", title: "Link" }));
     await userEvent.type(await openMaterialSearch(), "Sommerurlaub");
     await userEvent.click(await screen.findByRole("button", { name: /Sommerurlaub/ }));
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));

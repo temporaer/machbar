@@ -17,6 +17,47 @@ describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
     return res.json();
   }
 
+  it("checks a material parent project precondition atomically without changing ordinary child creation", async () => {
+    const project = (await ctx.app.inject({ method: "POST", url: "/api/projects", payload: { title: "Original" } })).json();
+    const other = (await ctx.app.inject({ method: "POST", url: "/api/projects", payload: { title: "Other" } })).json();
+    for (const projectId of [null, other.id]) {
+      const parent = await createTask({ title: "Moved", kind: "reference", projectId });
+      const before = ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM work_items").get();
+      const beforeActivity = ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM activity_events").get();
+      const beforeNotifications = ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM notification_events").get();
+      const response = await ctx.app.inject({
+        method: "POST", url: "/api/tasks",
+        payload: { title: "Must not file", kind: "reference", projectId: project.id, parentTaskId: parent.id, expectedParentProjectId: project.id },
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.code).toBe("stale_write_conflict");
+      expect(ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM work_items").get()).toEqual(before);
+      expect(ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM activity_events").get()).toEqual(beforeActivity);
+      expect(ctx.handle.sqlite.prepare("SELECT COUNT(*) AS count FROM notification_events").get()).toEqual(beforeNotifications);
+    }
+    const parent = await createTask({ title: "Matching", kind: "reference", projectId: project.id });
+    const matching = await ctx.app.inject({
+      method: "POST", url: "/api/tasks",
+      payload: { title: "Filed", kind: "reference", projectId: project.id, parentTaskId: parent.id, expectedParentProjectId: project.id },
+    });
+    expect(matching.statusCode).toBe(201);
+    expect(matching.json()).toMatchObject({ projectId: project.id, parentTaskId: parent.id });
+    const action = await createTask({ title: "Not material", projectId: project.id });
+    const converted = await ctx.app.inject({
+      method: "POST", url: "/api/tasks",
+      payload: { title: "Must not file", kind: "reference", projectId: project.id, parentTaskId: action.id, expectedParentProjectId: project.id },
+    });
+    expect(converted.statusCode).toBe(409);
+    expect(converted.json().error.code).toBe("stale_write_conflict");
+    const standalone = await createTask({ title: "Standalone", kind: "reference" });
+    const ordinary = await ctx.app.inject({
+      method: "POST", url: "/api/tasks",
+      payload: { title: "Ordinary child", kind: "reference", parentTaskId: standalone.id },
+    });
+    expect(ordinary.statusCode).toBe(201);
+    expect(ordinary.json()).toMatchObject({ projectId: null, parentTaskId: standalone.id });
+  });
+
   it("clears an ordinary scheduled date when only a revisit is supplied", async () => {
     const created = await createTask({
       title: "Geplante Aufgabe",

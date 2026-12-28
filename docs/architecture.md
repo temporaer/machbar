@@ -1875,6 +1875,11 @@ opens the existing `SharePage` with an opaque pending ID. The ID remains in the
 OIDC `returnTo` URL, and `pendingShareTarget.ts` removes the staged payload only
 after SharePage has created or updated its selected destination. The service
 worker never forwards the operating-system POST or bypasses API authentication.
+Nested Share material creation supplies the selected parent's expected project
+to the existing task-create command. Its transaction rejects a parent that is no
+longer reference material in that project, before any write or notification;
+the user must choose a destination again after a conflict. Ordinary child
+creation remains unchanged.
 
 ---
 
