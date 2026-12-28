@@ -94,6 +94,7 @@ export function MarkdownAttachmentSheet({
 
   const search = async (event: FormEvent) => {
     event.preventDefault();
+    event.stopPropagation();
     const normalized = query.trim();
     if (!normalized || busy) return;
     setSearching(true);

@@ -37,6 +37,7 @@ vi.mock("../lib/api", () => ({
     addCriterion: vi.fn(),
     updateProject: vi.fn(),
     uploadPaperlessDocument: vi.fn(),
+    searchPaperlessDocuments: vi.fn(),
     preparePaperlessImageForCrop: vi.fn(),
     createIntake: vi.fn(),
   },
@@ -337,6 +338,36 @@ describe("QuickAdd", () => {
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /Archiv/ })).toBeEnabled();
+  });
+
+  it("does not create a task when Paperless search is submitted from Capture notes", async () => {
+    mockedApi.searchPaperlessDocuments.mockResolvedValue([]);
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Task draft");
+    await userEvent.click(screen.getByRole("button", { name: "Anhang einfügen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Aus Paperless …" }));
+    await userEvent.type(screen.getByRole("searchbox"), "Invoice");
+    await userEvent.click(screen.getByRole("button", { name: "Suchen" }));
+
+    await waitFor(() => expect(mockedApi.searchPaperlessDocuments).toHaveBeenCalledWith("Invoice"));
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+  });
+
+  it("does not file material when Enter submits Paperless search from Material notes", async () => {
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Reise" })]);
+    mockedApi.searchPaperlessDocuments.mockResolvedValue([]);
+    renderQuickAddInStory(7);
+    await openCapture();
+    await userEvent.type(await openMaterial(), "Material draft");
+    await userEvent.click(screen.getByRole("button", { name: "Anhang einfügen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Aus Paperless …" }));
+    await userEvent.type(screen.getByRole("searchbox"), "Invoice{Enter}");
+
+    await waitFor(() => expect(mockedApi.searchPaperlessDocuments).toHaveBeenCalledWith("Invoice"));
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
   });
 
   it("keeps task modifiers separate and requires reselection after a nested target moves", async () => {

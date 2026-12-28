@@ -46,7 +46,11 @@ export function MaterialCapture({
   };
 
   return (
-    <form id={formId} className="stack" onSubmit={event => { event.preventDefault(); void save(); }}>
+    <form id={formId} className="stack" onSubmit={event => {
+      event.preventDefault();
+      if (event.target !== event.currentTarget) return;
+      void save();
+    }}>
       {header && createPortal(
         <button type="submit" form={formId} className="btn btn-primary" disabled={!title.trim() || pending || loading}>
           {pending ? strings.shareSavingMaterial : strings.saveAsMaterial}

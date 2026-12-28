@@ -287,6 +287,7 @@ export function CaptureForm({
       aria-busy={saving}
       onSubmit={(event) => {
         event.preventDefault();
+        if (event.target !== event.currentTarget) return;
         void createTask();
       }}
     >
