@@ -136,8 +136,9 @@ export function TaskRow({
 
   const task = taskProp;
   const isReference = task.kind === "reference";
+  const displayedStatus = attentionTone && inlineCompletionAcknowledged ? "done" : task.status;
   const classifiedEmphasis = !isReference && attentionTone &&
-    task.status !== "done" && task.status !== "cancelled"
+    displayedStatus !== "done" && displayedStatus !== "cancelled"
     ? todayTaskEmphasis(task, attentionDate)
     : null;
   const todayEmphasis = classifiedEmphasis === "low" &&
@@ -230,7 +231,7 @@ export function TaskRow({
   const [showHiddenTerminal, setShowHiddenTerminal] = useState(false);
   const isDone = task.status === "done" || inlineCompletionAcknowledged;
   const isCancelled = task.status === "cancelled";
-  const overdue = isOverdue(task.dueDate, task.status);
+  const overdue = isOverdue(task.dueDate, displayedStatus);
   const ownerMember =
     task.effectiveOwnerId === null
       ? null
@@ -356,7 +357,7 @@ export function TaskRow({
   return (
     <>
     <li
-      className={`task-row${isReference ? " task-row-reference" : ` task-row-surface-${task.status}${todayEmphasis ? ` task-row-attention-${todayEmphasis}` : ""}`}`}
+      className={`task-row${isReference ? " task-row-reference" : ` task-row-surface-${displayedStatus}${todayEmphasis ? ` task-row-attention-${todayEmphasis}` : ""}`}`}
       style={{ listStyle: "none" }}
       data-workitem-id={taskProp.id}
       data-workitem-role="task"

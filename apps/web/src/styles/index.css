@@ -4363,15 +4363,15 @@ details[open] > .disclosure-summary::after {
   font-weight: 600;
 }
 
-.task-row-attention-important .task-row-state-someday,
-.task-row-attention-important-urgent .task-row-state-someday,
-.task-row-attention-urgent .task-row-state-someday {
+.task-row-attention-important > .task-row-content .task-row-state-someday,
+.task-row-attention-important-urgent > .task-row-content .task-row-state-someday,
+.task-row-attention-urgent > .task-row-content .task-row-state-someday {
   color: var(--color-info);
 }
 
-.task-row-attention-important .task-row-waiting,
-.task-row-attention-important-urgent .task-row-waiting,
-.task-row-attention-urgent .task-row-waiting {
+.task-row-attention-important > .task-row-content .task-row-waiting,
+.task-row-attention-important-urgent > .task-row-content .task-row-waiting,
+.task-row-attention-urgent > .task-row-content .task-row-waiting {
   color: var(--color-warning);
 }
 
