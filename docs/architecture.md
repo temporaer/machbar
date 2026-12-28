@@ -1843,10 +1843,12 @@ keeps those Machbar routes as the primary action and adds a secondary direct
 Paperless-ngx document-detail link for metadata/archive editing.
 
 Global material capture starts in `QuickAdd` but keeps the selected browser
-`File` local. `CaptureForm.prepareNotes` uploads immediately before its task
-create call, so abandoning capture before commit creates no Paperless document.
-Successful uploads are retained across create retries. Capture always creates
-a task; project promotion remains the separate `task.convertToProject`
+`File` local. The task and Material forms keep independent drafts and share
+Quick Add's deferred upload, so abandoning capture before commit creates no
+Paperless document. Successful uploads are retained across create retries.
+`MaterialCapture` takes literal title and notes and preselects the launching
+project only once, after a successful read. It never parses task modifiers or
+falls back to standalone material. Project promotion remains the separate `task.convertToProject`
 workflow. `CaptureForm` is also the sole frontend application point for Machbar short
 syntax and its compact metadata modifiers. `apps/web/src/lib/captureSyntax.ts`
 owns React-free lexical detection,
@@ -1883,8 +1885,9 @@ the current confirmation. Switching intents retains the shared and capture draft
 `useMaterialDestination` derives material targets, recents and search from the
 caller's project/task projections. It retains the chosen project identity during
 refresh, suspends unavailable reads, and requires reselection after a confirmed
-move or removal; the page owns focus, picker presentation and filing.
-Nested Share material creation supplies the selected parent's expected project
+move or removal. `MaterialDestination` shares search, recents and breadcrumbs
+between Share and Quick Add. Both use `fileMaterial` with their own creation
+intent and upload lifetime. Nested filing supplies the selected parent's expected project
 to the existing task-create command. Its transaction rejects a parent that is no
 longer reference material in that project, before any write or notification;
 the user must choose a destination again after a conflict. Ordinary child

@@ -195,6 +195,30 @@ AI output quality. Ordinary creation replay covers task/project root POSTs and
 retry within the current client runtime; batch endpoints and capture recovery
 across a page reload are not claimed as covered retry contracts.
 
+### Android capture and Share device checklist
+
+Run separately in Android Chrome and the installed PWA on a test account.
+Record device, Android/Chrome and keyboard versions, build, locale, theme and
+results. A Chromium viewport resize is **not** physical keyboard evidence.
+
+1. Open Quick Add from Inbox and from a project. Focus the title, enter long
+   multiline notes, expand member, context and planning controls, rotate and
+   scroll. Keep the keyboard open. Check the cursor, mode buttons, Close and
+   Create remain reachable. Confirm once and check the destination.
+2. Keep a task draft with modifiers, switch to Material, focus destination
+   search, select a nested result and check the breadcrumb. Return to Direct
+   and back. Verify both drafts, then save with the keyboard visible. Check
+   that only a reference appears. Repeat with a removed or moved folder:
+   require a new choice, with no upload or fallback.
+3. Paste multiple paragraphs in Text / AI. Open Photo / file, crop a photo,
+   close the nested sheet and check focus. Remove or replace the attachment.
+   Compare manual attachment with explicit processing; verify no inferred task
+   is created before review. Interrupt connectivity and retry once.
+4. Share a link, text and file from Android. Check no keyboard opens on
+   arrival or recent selection. Open search, edit source and annotation, and
+   verify the current header action stays visible. Exercise note append and
+   a calendar conflict. Repeat with DE/EN, light/dark and TalkBack.
+
 Review follow-up contracts also cover caller-owned retry identity (including
 reverse-order retries and a new identical form while another result is unknown),
 role-converted receipt results, and migration snapshot drift. The creation APIs require an explicit

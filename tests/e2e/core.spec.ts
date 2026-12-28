@@ -1957,6 +1957,7 @@ test("capture Create stays usable while content scrolls in a reduced viewport", 
   expect(Math.abs(after.y - before.y)).toBeLessThan(1);
   expect(after.y).toBeGreaterThanOrEqual(0);
   expect(after.y + after.height).toBeLessThanOrEqual(350);
+  await expect(dialog.getByRole("button", { name: "Material ablegen" })).toBeInViewport({ ratio: 1 });
   await create.click();
   await expect(title).toHaveValue("");
   const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
@@ -1993,11 +1994,42 @@ test("Quick Add rejects material without a project before uploading", async ({ p
   await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
     name: "attachment.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample"),
   });
-  await dialog.getByRole("button", { name: "An Aufgabe anhängen", exact: true }).click();
+  await dialog.getByRole("button", { name: "Material ablegen", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "Titel", exact: true }).fill("Separate material");
   await dialog.getByRole("button", { name: "Als Material speichern", exact: true }).click();
   await expect(dialog.getByRole("alert")).toHaveText("Wähle ein verfügbares Projekt für Material.");
   await expect(dialog.locator("#capture-title")).toHaveValue("Material without project");
   expect(writes).toBe(0);
+});
+
+test("Quick Add files literal material under the exact nested target without replacing a task draft", async ({ page }) => {
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `Project ${randomUUID()}` },
+  })).json();
+  const folder = await task(page, { title: `Folder ${randomUUID()}`, kind: "reference", projectId: project.id, status: undefined });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.locator("#capture-title").fill("Task draft");
+  await dialog.getByRole("button", { name: "Material ablegen" }).click();
+  const title = `Literal morgen ${randomUUID()}`;
+  await dialog.getByRole("textbox", { name: "Titel", exact: true }).fill(title);
+  await dialog.getByRole("button", { name: "Ziel suchen …" }).click();
+  await page.setViewportSize({ width: 360, height: 350 });
+  await dialog.getByRole("searchbox").fill(folder.title);
+  await dialog.getByRole("button", { name: new RegExp(folder.title) }).click();
+  await expect(dialog.locator(".share-current-destination")).toContainText(`${project.title} › ${folder.title}`);
+  const save = dialog.locator(".sheet-header").getByRole("button", { name: "Als Material speichern" });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  const created = page.waitForResponse(r => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
+  await save.click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  const persisted = await page.request.get(`/api/tasks/${saved.id}`);
+  expect(await persisted.json()).toMatchObject({ kind: "reference", title, projectId: project.id, parentTaskId: folder.id });
+  await dialog.getByRole("button", { name: "Direkt" }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue("Task draft");
 });
 
 test("Quick Add keeps Create in its header and preserves capture alternatives", async ({ page }, testInfo) => {
@@ -2008,7 +2040,7 @@ test("Quick Add keeps Create in its header and preserves capture alternatives", 
   const input = dialog.locator("#capture-title");
   await input.fill(title);
   const create = dialog.getByRole("button", { name: "Erstellen", exact: true });
-  const material = dialog.getByRole("button", { name: "Als Material speichern", exact: true });
+  const material = dialog.getByRole("button", { name: "Material ablegen", exact: true });
   const cancel = dialog.getByRole("button", { name: "Abbrechen", exact: true });
   const direct = dialog.getByRole("button", { name: "Direkt", exact: true });
   const text = dialog.getByRole("button", { name: "Text / KI", exact: true });

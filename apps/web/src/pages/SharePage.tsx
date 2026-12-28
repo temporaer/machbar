@@ -1,8 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Project, Task } from "@machbar/shared";
 import { useNavigate } from "react-router-dom";
-import { api, type ProjectWithActions, type CreationIntent } from "../lib/api";
-import { useAsync } from "../lib/useAsync";
+import { api, type CreationIntent } from "../lib/api";
 import { useRefresh } from "../lib/refresh";
 import {
   appendTextBlock,
@@ -14,7 +12,6 @@ import {
 } from "../lib/shareTarget";
 import {
   readRecentNoteTargets,
-  rememberMaterialTarget,
   rememberNoteTarget,
   type RecentShareTarget,
 } from "../lib/recentShareTargets";
@@ -40,102 +37,14 @@ import {
   uploadPaperlessFile,
   type UploadedPaperlessAttachment,
 } from "../lib/paperlessAttachments";
-import { foldShareSearch, type ShareOption } from "../lib/shareDestination";
-import { useMaterialDestination } from "../lib/useMaterialDestination";
+import { MaterialDestination, TargetRows, useFilingTargets } from "../components/MaterialDestination";
+import { fileMaterial, foldShareSearch, type ShareOption } from "../lib/shareDestination";
 
 interface CompletedShare {
   kind: "task" | "project";
   id: number;
   title: string;
   material?: boolean;
-}
-
-function optionForTask(
-  task: Task,
-  strings: Strings,
-  tasksById: Map<number, Task>,
-  projectsById: Map<number, Project | ProjectWithActions>,
-): ShareOption {
-  const isReference = task.kind === "reference";
-  const ancestors: string[] = [];
-  const seen = new Set([task.id]);
-  let parentId = task.parentTaskId;
-  while (parentId !== null && !seen.has(parentId)) {
-    seen.add(parentId);
-    const parent = tasksById.get(parentId);
-    if (!parent) break;
-    ancestors.unshift(parent.title);
-    parentId = parent.parentTaskId;
-  }
-  const project = task.projectId === null ? undefined : projectsById.get(task.projectId);
-  const projectTitle = project
-    ? projectPath(project, projectsById, tasksById)
-    : task.projectTitle ?? null;
-  const path = [projectTitle, ...ancestors, task.title]
-    .filter((part): part is string => Boolean(part))
-    .join(" › ");
-  return {
-    key: `task:${task.id}`,
-    kind: "task",
-    taskKind: task.kind,
-    id: task.id,
-    title: task.title,
-    subtitle: isReference
-      ? path
-      : projectTitle
-        ? `${strings.task} · ${projectTitle}`
-        : strings.task,
-    notes: task.notes,
-    path,
-    dueDate: task.dueDate,
-    revision: task.revision,
-    projectId: task.projectId,
-  };
-}
-
-function optionForProject(
-  project: Project | ProjectWithActions,
-  strings: Strings,
-  projectsById: Map<number, Project | ProjectWithActions>,
-  tasksById: Map<number, Task>,
-): ShareOption {
-  const path = projectPath(project, projectsById, tasksById);
-  return {
-    key: `project:${project.id}`,
-    kind: "project",
-    id: project.id,
-    title: project.title,
-    subtitle: path === project.title ? strings.project : path,
-    notes: project.notes,
-    path,
-    dueDate: project.dueDate,
-    revision: project.revision,
-    projectId: project.id,
-  };
-}
-
-function projectPath(
-  project: Project | ProjectWithActions,
-  projectsById: Map<number, Project | ProjectWithActions>,
-  tasksById: Map<number, Task>,
-): string {
-  const ancestors: string[] = [];
-  const seen = new Set([project.id]);
-  let parentId = project.parentId;
-  while (parentId !== null && !seen.has(parentId)) {
-    seen.add(parentId);
-    const parent = projectsById.get(parentId) ?? tasksById.get(parentId);
-    if (!parent) break;
-    ancestors.unshift(parent.title);
-    parentId = "parentTaskId" in parent
-      ? parent.parentTaskId ?? parent.projectId
-      : parent.parentId;
-  }
-  return [...ancestors, project.title].join(" › ");
-}
-
-function uniqueOptions(options: ShareOption[]): ShareOption[] {
-  return [...new Map(options.map((option) => [option.key, option])).values()];
 }
 
 function shareDraftBlock(title: string, source: string): string {
@@ -166,41 +75,6 @@ function shareSourcePreview(source: string, strings: Strings): string {
   const compact = source.replace(/\s+/g, " ").trim();
   return compact.length > 120 ? `${compact.slice(0, 119).trimEnd()}…` : compact ||
     strings.sharedContent;
-}
-
-function TargetRows({
-  options,
-  busyKey,
-  selectedKey,
-  compact = false,
-  onChoose,
-}: {
-  options: ShareOption[];
-  busyKey: string | null;
-  selectedKey: string | null;
-  compact?: boolean;
-  onChoose: (option: ShareOption) => void;
-}) {
-  const strings = useStrings();
-  return (
-    <div className={`share-target-list${compact ? " share-target-list-compact" : ""}`}>
-      {options.map((option) => (
-        <button
-          key={option.key}
-          type="button"
-          className="destination-row"
-          aria-pressed={selectedKey === option.key}
-          disabled={busyKey !== null}
-          onClick={() => onChoose(option)}
-        >
-          <span className="destination-row-title">{option.title}</span>
-          <span className="destination-row-subtitle">
-            {busyKey === option.key ? strings.sharing : option.subtitle}
-          </span>
-        </button>
-      ))}
-    </div>
-  );
 }
 
 export function SharePage() {
@@ -317,11 +191,8 @@ function SharePageContent({
   const pageRef = useRef<HTMLDivElement>(null);
   const [noteEditing, setNoteEditing] = useState(false);
   const [contentEditing, setContentEditing] = useState(false);
-  const [materialSearchOpen, setMaterialSearchOpen] = useState(false);
   const [noteSearchOpen, setNoteSearchOpen] = useState(false);
-  const materialSearchInput = useRef<HTMLInputElement>(null);
   const noteSearchInput = useRef<HTMLInputElement>(null);
-  const materialSearchToggle = useRef<HTMLButtonElement>(null);
   const noteSearchToggle = useRef<HTMLButtonElement>(null);
   const contentEditButton = useRef<HTMLButtonElement>(null);
   const titleEditInput = useRef<HTMLInputElement>(null);
@@ -329,7 +200,6 @@ function SharePageContent({
   const annotationEditInput = useRef<HTMLTextAreaElement>(null);
   const wasContentEditing = useRef(false);
   const wasNoteEditing = useRef(false);
-  const [materialQuery, setMaterialQuery] = useState("");
   const [noteQuery, setNoteQuery] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -342,11 +212,6 @@ function SharePageContent({
     new Map<number, Promise<UploadedPaperlessAttachment>>(),
   );
 
-  const projectsState = useAsync(() => api.getProjects(), []);
-  const tasksState = useAsync(
-    () => api.searchTasks({ kinds: ["action", "reference"] }),
-    [],
-  );
   useLayoutEffect(() => {
     const page = pageRef.current;
     const viewport = window.visualViewport;
@@ -365,9 +230,7 @@ function SharePageContent({
       viewport.removeEventListener("scroll", updateViewport);
     };
   }, [completed]);
-  useEffect(() => {
-    if (materialSearchOpen) materialSearchInput.current?.focus();
-  }, [materialSearchOpen]);
+
   useEffect(() => {
     if (noteSearchOpen) noteSearchInput.current?.focus();
   }, [noteSearchOpen]);
@@ -381,49 +244,18 @@ function SharePageContent({
     else if (wasNoteEditing.current) annotationEditButton.current?.focus();
     wasNoteEditing.current = noteEditing;
   }, [noteEditing]);
-  const tasksById = useMemo(
-    () => new Map((tasksState.data ?? []).map((task) => [task.id, task])),
-    [tasksState.data],
-  );
-  const projectsById = useMemo(
-    () => new Map((projectsState.data ?? []).map((project) => [project.id, project])),
-    [projectsState.data],
-  );
-
-  const allOptions = useMemo(
-    () =>
-      uniqueOptions([
-        ...(projectsState.data ?? []).map((project) =>
-          optionForProject(project, strings, projectsById, tasksById),
-        ),
-        ...(tasksState.data ?? []).map((task) =>
-          optionForTask(task, strings, tasksById, projectsById),
-        ),
-      ]),
-    [projectsState.data, projectsById, strings, tasksById, tasksState.data],
-  );
+  const targets = useFilingTargets();
+  const { projectsState, tasksState, allOptions, destination } = targets;
+  const {
+    selectedKey: selectedMaterialKey, selectedTarget: selectedMaterialTarget,
+    projectId: materialProjectId, recentOptions: recentMaterialOptions,
+    clear: clearMaterialSelection,
+  } = destination;
+  const [fromRecent, setFromRecent] = useState(false);
   const optionByKey = useMemo(
     () => new Map(allOptions.map((option) => [option.key, option])),
     [allOptions],
   );
-  const {
-    selectedKey: selectedMaterialKey,
-    selectedTarget: selectedMaterialTarget,
-    projectId: materialProjectId,
-    recentOptions: recentMaterialOptions,
-    searchOptions: materialSearchOptions,
-    choose: selectMaterialTarget,
-    clear: clearMaterialSelection,
-  } = useMaterialDestination({
-    options: allOptions,
-    projectsById,
-    projectsRefreshing: projectsState.refreshing,
-    projectsRefreshError: projectsState.refreshError,
-    tasksRefreshing: tasksState.refreshing,
-    tasksRefreshError: tasksState.refreshError,
-    query: materialQuery,
-    locale,
-  });
   const recentNoteOptions = useMemo(
     () =>
       readRecentNoteTargets()
@@ -515,29 +347,9 @@ function SharePageContent({
     setBusyKey("material");
     setError(null);
     try {
-      const task = await api.createTask(
-        {
-          kind: "reference",
-          title: titleDraft.trim(),
-          notes: await resolveContentBlock(false),
-          projectId: materialProjectId,
-          ...(selectedMaterialTarget.kind === "task"
-            ? { expectedParentProjectId: materialProjectId }
-            : {}),
-          parentTaskId:
-            selectedMaterialTarget?.kind === "task" &&
-            selectedMaterialTarget.taskKind === "reference"
-              ? selectedMaterialTarget.id
-              : null,
-        },
-        creationIntent.current,
-      );
-      if (selectedMaterialTarget) {
-        rememberMaterialTarget({
-          kind: selectedMaterialTarget.kind,
-          id: selectedMaterialTarget.id,
-        });
-      }
+      const task = await fileMaterial(selectedMaterialTarget, materialProjectId, {
+        title: titleDraft.trim(), notes: await resolveContentBlock(false),
+      }, creationIntent.current);
       bump();
       setCompleted({
         kind: "task",
@@ -631,13 +443,6 @@ function SharePageContent({
     setCompleted({ kind: "task", id: result.task.id, title: result.task.title });
     setCaptureOpen(false);
     clearPendingShare();
-  };
-
-  const chooseMaterialTarget = (option: ShareOption) => {
-    if (!selectMaterialTarget(option)) return;
-    setMaterialQuery("");
-    setMaterialSearchOpen(false);
-    materialSearchToggle.current?.focus();
   };
 
   const chooseNoteTarget = (option: ShareOption) => {
@@ -862,6 +667,7 @@ function SharePageContent({
                 aria-pressed={intent === value}
                 disabled={interactionsBusy || editing}
                 onClick={() => {
+                  setFromRecent(false);
                   setIntent(value);
                   setCaptureOpen(value === "task");
                   if (value === "task") setCaptureVisited(true);
@@ -882,85 +688,16 @@ function SharePageContent({
                 busyKey={captureControlsDisabled || editing || loading ? "busy" : null}
                 selectedKey={null}
                 onChoose={(option) => {
-                  chooseMaterialTarget(option);
+                  if (!destination.choose(option)) return;
+                  setFromRecent(true);
                   setIntent("material");
                 }}
               />
             </section>
           ) : null}
           {intent === "material" ? (
-          <section
-            className="section stack share-material-destination"
-            aria-labelledby="share-destinations-heading"
-          >
-            <h2 className="section-title" id="share-destinations-heading">
-              {strings.shareMaterialDestinationHeading}
-            </h2>
-            <p className="share-current-destination">
-              {strings.shareCurrentDestination}:{" "}
-              <strong>
-                {materialTargetUnavailable
-                  ? strings.shareDestinationUnavailable
-                  : selectedMaterialTarget?.path ?? strings.selectProject}
-              </strong>
-            </p>
-            {materialTargetUnavailable ? (
-              <p className="capture-error" role="alert">
-                {strings.shareDestinationUnavailable}
-              </p>
-            ) : null}
-            {recentMaterialOptions.length > 0 ? (
-              <section className="share-recent-section" aria-labelledby="share-recent-heading">
-                <h3 className="section-title" id="share-recent-heading">
-                  {strings.recentDestinations}
-                </h3>
-                <TargetRows
-                  options={recentMaterialOptions}
-                  compact
-                  busyKey={captureControlsDisabled || editing || loading ? "busy" : null}
-                  selectedKey={selectedMaterialKey}
-                  onChoose={chooseMaterialTarget}
-                />
-              </section>
-            ) : null}
-            <button
-              ref={materialSearchToggle}
-              type="button"
-              className="btn share-search-toggle"
-              aria-expanded={materialSearchOpen}
-              aria-controls="share-material-search"
-              disabled={captureControlsDisabled || editing || loading}
-              onClick={() => setMaterialSearchOpen((open) => !open)}
-            >
-              {strings.shareSearchDestination}
-            </button>
-            {materialSearchOpen ? (
-              <div id="share-material-search" className="stack share-search-panel">
-                <label className="field">
-                  <span>{strings.searchShareTargets}</span>
-                  <input
-                    ref={materialSearchInput}
-                    type="search"
-                    value={materialQuery}
-                    placeholder={strings.searchDestinationPlaceholder}
-                    disabled={captureControlsDisabled || editing}
-                    onChange={(event) => setMaterialQuery(event.target.value)}
-                  />
-                </label>
-                {materialQuery.trim() && materialSearchOptions.length === 0 ? (
-                  <p className="text-muted">{strings.destinationSearchEmpty}</p>
-                ) : null}
-                {materialSearchOptions.length > 0 ? (
-                  <TargetRows
-                    options={materialSearchOptions}
-                    busyKey={captureControlsDisabled || editing ? "busy" : null}
-                    selectedKey={selectedMaterialKey}
-                    onChoose={chooseMaterialTarget}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-          </section>
+            <MaterialDestination targets={targets} disabled={captureControlsDisabled || editing}
+              loading={loading} focusOnMount={fromRecent} />
           ) : null}
           {intent === "note" ? (
               <section className="stack share-note-destination" aria-labelledby="share-note-heading">

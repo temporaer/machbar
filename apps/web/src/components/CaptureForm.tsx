@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { TaskKind } from "@machbar/shared";
 import type { CreateTaskInput, CreationIntent } from "../lib/api";
 import { api } from "../lib/api";
 import { useIdentity } from "../lib/identity";
@@ -23,7 +22,6 @@ import {
 } from "../lib/captureSyntax";
 import { MemberChoiceGroup } from "./MemberChoiceGroup";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
-import { ErrorState } from "./AsyncStates";
 
 export type CaptureResult =
   | {
@@ -44,11 +42,9 @@ export type CaptureFormProps = {
   autoFocus?: boolean;
   prepareNotes?: (notes: string) => Promise<string>;
   pendingFiles?: readonly File[];
-  onCropPendingFile?: ((file: File, index: number) => void) | undefined;
   onCaptured: (result: CaptureResult) => void;
   primaryActionContainer?: HTMLElement | null;
   secondaryAction?: { label: string; onClick: () => void };
-  materialActionLabel?: string;
   captureActions?: {
     photoLabel: string;
     fileLabel: string;
@@ -81,12 +77,10 @@ export function CaptureForm({
   autoFocus = true,
   prepareNotes,
   pendingFiles = [],
-  onCropPendingFile,
   onCancel,
   onCaptured,
   primaryActionContainer,
   secondaryAction,
-  materialActionLabel,
   captureActions,
   defaultScope,
   thoughtDraft,
@@ -96,7 +90,6 @@ export function CaptureForm({
   const isThought = mode === "thought";
   const { locale } = useLocale();
   const creationIntents = useRef(new Map<number | undefined, CreationIntent>());
-  const materialCreationIntent = useRef<CreationIntent | null>(null);
   const [localTitle, setTitle] = useState(initialTitle);
   const title = thoughtDraft?.title ?? localTitle;
   const previousInitialTitle = useRef(initialTitle);
@@ -140,9 +133,7 @@ export function CaptureForm({
   }, [saving]);
   const { currentMemberId, members } = useIdentity();
   const { data: tags } = useAsync(() => isThought ? Promise.resolve([]) : api.getTags(), [isThought]);
-  const projectsState = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
-  const projects = projectsState.data;
-  const projectsError = projectsState.error || projectsState.refreshError;
+  const { data: projects } = useAsync(() => isThought ? Promise.resolve([]) : api.getProjects(), [isThought]);
   const { data: homeAssistant } = useAsync(() => isThought ? Promise.resolve(null) : api.getHomeAssistantStatus(), [isThought]);
   const automaticTokens = useMemo(
     () => isThought ? [] : autoResolvedCaptureTokens(title, locale),
@@ -161,14 +152,6 @@ export function CaptureForm({
     [resolvedTokens],
   );
   const capturedTitle = isThought ? title.trim() : stripResolvedTokens(title, resolvedTokens);
-  const referenceHasUnsupportedModifiers =
-    syntaxMetadata.ownerMemberId !== undefined ||
-    syntaxMetadata.tagIds.length > 0 ||
-    syntaxMetadata.contextIds.length > 0 ||
-    syntaxMetadata.size !== undefined ||
-    syntaxMetadata.dueDate !== undefined ||
-    syntaxMetadata.scheduledDate !== undefined ||
-    dueDate !== null;
   const effectiveProjectId =
     syntaxMetadata.projectId ??
     (projectDestinationOverride !== undefined
@@ -191,7 +174,6 @@ export function CaptureForm({
     [isThought, homeAssistant?.contexts, locale, members, projects, tags, title, titleCursor],
   );
   const taskInput = (
-    kind: TaskKind,
     needsClarification: boolean,
     preparedNotes: string,
   ): CreateTaskInput => isThought ? ({
@@ -199,14 +181,6 @@ export function CaptureForm({
     createdByMemberId: currentMemberId,
     status: "captured",
     ...ownerAssignmentPatch(null),
-  }) : kind === "reference" ? ({
-    kind,
-    title: capturedTitle,
-    ...(preparedNotes ? { notes: preparedNotes } : {}),
-    projectId: effectiveProjectId,
-    parentTaskId: parentTaskId ?? null,
-    createdByMemberId: currentMemberId,
-    ...(defaultScope ? { scope: defaultScope } : {}),
   }) : ({
     title: capturedTitle,
     ...(preparedNotes ? { notes: preparedNotes } : {}),
@@ -231,41 +205,18 @@ export function CaptureForm({
 
   const needsClarification =
     isThought || (effectiveProjectId === null && (parentTaskId ?? null) === null);
-  const createTask = async (kind: TaskKind = "action") => {
+  const createTask = async () => {
     if (!capturedTitle || saving) return;
-    if (kind === "reference" && referenceHasUnsupportedModifiers) {
-      setError({
-        message: strings.captureReferenceModifiersUnsupported,
-        draftKey: thoughtDraft?.key,
-      });
-      return;
-    }
-    if (kind === "reference" && (!effectiveProject || projectsState.refreshing || projectsState.refreshError)) {
-      setError({
-        message: strings.captureMaterialProjectRequired,
-        draftKey: thoughtDraft?.key,
-      });
-      return;
-    }
     const intentKey = thoughtDraft?.key;
-    const intent =
-      kind === "reference"
-        ? (materialCreationIntent.current ??= {})
-        : (creationIntents.current.get(intentKey) ?? {});
-    if (kind !== "reference") creationIntents.current.set(intentKey, intent);
+    const intent = creationIntents.current.get(intentKey) ?? {};
+    creationIntents.current.set(intentKey, intent);
     setSaving(true);
     onSavingChange?.(true);
     setError(null);
     try {
       const preparedNotes = prepareNotes ? await prepareNotes(notes) : notes;
-      const input = taskInput(
-          kind,
-          needsClarification,
-          preparedNotes,
-        );
-      const task = await api.createTask(input, intent);
-      if (kind === "reference") materialCreationIntent.current = null;
-      else creationIntents.current.delete(intentKey);
+      const task = await api.createTask(taskInput(needsClarification, preparedNotes), intent);
+      creationIntents.current.delete(intentKey);
       onCaptured({ kind: "task", task, needsClarification });
       if (isThought && activeDraftKey.current === thoughtDraft?.key) {
         focusAfterSave.current = thoughtDraft?.key;
@@ -349,7 +300,7 @@ export function CaptureForm({
         void createTask();
       }}
     >
-      <PendingMaterialPreview files={pendingFiles} onCrop={onCropPendingFile} disabled={saving} />
+      <PendingMaterialPreview files={pendingFiles} disabled={saving} />
       <div className="field">
         <label htmlFor="capture-title" className={isThought ? "visually-hidden" : undefined}>{isThought ? strings.guidedCaptureInput : strings.titleEnough}</label>
         <input
@@ -591,25 +542,9 @@ export function CaptureForm({
           />
         </div>
       ) : null}
-      {materialActionLabel && projectsError ? (
-        <ErrorState message={projectsError} onRetry={() => {
-          setError(null);
-          projectsState.reload();
-        }} />
-      ) : null}
       {error && error.draftKey === thoughtDraft?.key ? <p className="capture-error" role="alert">{error.message}</p> : null}
       <div className={`capture-actions${primaryActionFirst ? " capture-actions-quick-add" : ""}`}>
         {primaryActionContainer ? createPortal(createAction, primaryActionContainer) : primaryActionFirst ? createAction : null}
-        {materialActionLabel ? (
-          <button
-            type="button"
-            className="btn capture-material-action"
-            disabled={saving || !capturedTitle}
-            onClick={() => void createTask("reference")}
-          >
-            {materialActionLabel}
-          </button>
-        ) : null}
         {!isThought ? <button type="button" className="btn" onClick={onCancel} disabled={saving}>
           {strings.cancel}
         </button> : null}

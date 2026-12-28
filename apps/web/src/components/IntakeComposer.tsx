@@ -8,6 +8,7 @@ export function IntakeComposer({
   initialFile = null,
   defaultScope,
   onCropPendingFile,
+  onRemovePendingFile,
   onCancel,
   active = true,
   primaryActionContainer,
@@ -17,6 +18,7 @@ export function IntakeComposer({
   initialFile?: File | null;
   defaultScope?: "work";
   onCropPendingFile?: (file: File, onApply: (croppedFile: File) => void, seeded: boolean) => void;
+  onRemovePendingFile?: () => void;
   onCancel: () => void;
   active?: boolean;
   primaryActionContainer?: HTMLElement | null;
@@ -83,6 +85,10 @@ export function IntakeComposer({
       {!mediaSource ? <PendingMaterialPreview
         files={files}
         disabled={pending}
+        onRemove={(file, index) => {
+          if (file === seededFile.current && index === files.indexOf(file)) onRemovePendingFile?.();
+          setFiles(current => current.filter((_, position) => position !== index));
+        }}
         onCrop={onCropPendingFile ? (file, index) => {
           const seeded = file === seededFile.current && index === files.indexOf(seededFile.current);
           onCropPendingFile(file, (croppedFile) => {

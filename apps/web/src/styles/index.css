@@ -2759,10 +2759,6 @@ details[open] > .disclosure-summary::after {
   grid-column: 1 / -1;
 }
 
-.capture-actions-quick-add > .capture-material-action {
-  grid-column: 1 / -1;
-}
-
 .capture-modifiers {
   display: flex;
   flex-wrap: wrap;
@@ -3387,6 +3383,23 @@ details[open] > .disclosure-summary::after {
   min-height: 0;
   margin: -4px 0 10px;
   text-align: right;
+}
+
+.sheet-header-status:has(.capture-mode-selector) {
+  flex-shrink: 0;
+}
+
+.capture-mode-selector {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.capture-mode-selector .choice-chip {
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px;
+  overflow-wrap: anywhere;
 }
 
 .human-date-field {

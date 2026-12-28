@@ -98,23 +98,19 @@ describe("CaptureForm", () => {
     );
   });
 
-  it("rejects material capture when a selected task modifier cannot be preserved", async () => {
+  it("does not offer to reinterpret a modified task draft as material", async () => {
     render(
       <CaptureForm
         initialTitle="Artikel @Mira"
         initialDueDate="2026-09-15"
         showDueDate
-        materialActionLabel="Als Material speichern"
         onCancel={vi.fn()}
         onCaptured={vi.fn()}
       />,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Material unterstützt keine Zuständigkeit, Tags, Kontexte oder Termine.",
-    );
+    expect(screen.queryByRole("button", { name: "Als Material speichern" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Fällig")).toHaveValue("15.09.2026");
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Nur Titel reicht")).toHaveValue("Artikel @Mira");
   });

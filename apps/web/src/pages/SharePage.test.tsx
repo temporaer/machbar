@@ -598,7 +598,9 @@ describe("SharePage", () => {
     expect(recent).toHaveTextContent("Sommerurlaub › Unterkunft › Unterkunft B");
     expect(screen.getByRole("heading", { name: "Zuletzt verwendet · Material ablegen" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Als Material speichern" })).not.toBeInTheDocument();
-    await userEvent.click(recent);
+    recent.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Ziel suchen …" })).toHaveFocus();
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Material ablegen" })).toHaveAttribute("aria-pressed", "true");
     expect(

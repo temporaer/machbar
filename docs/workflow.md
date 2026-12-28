@@ -117,8 +117,12 @@ the same transaction as its first child; **Als Projekt behandeln** is an
 optional branch through the existing guarded conversion. Unsupported
 conversions leave the original task and the whole step batch intact.
 
-Quick Add's **Als Material speichern** requires a project available in the
-current project list; an Inbox task can still be captured without a project.
+In Quick Add, **Material ablegen** opens a separate title and notes draft.
+Choose a recent destination or search for a project or nested material by
+breadcrumb. A project opened from its own page is preselected if available.
+**Als Material speichern** files the literal text and any staged attachment;
+it does not interpret task shortcuts. Return to **Direkt** to resume the
+unchanged task draft. An Inbox task can still be captured without a project.
 Existing standalone material remains accessible and editable.
 
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an

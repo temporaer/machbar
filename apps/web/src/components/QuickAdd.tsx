@@ -14,7 +14,7 @@ import { useOptionalInteractionScope } from "../lib/interactionScope";
 import { IntakeComposer } from "./IntakeComposer";
 import { PendingMaterialPreview } from "./PendingMaterialPreview";
 import { useWorkItemCommands } from "../lib/useWorkItemCommands";
-import { rememberMaterialTarget } from "../lib/recentShareTargets";
+import { MaterialCapture } from "./MaterialCapture";
 
 /**
  * Global quick-add: a single always-reachable floating button. Essential
@@ -47,7 +47,8 @@ export function QuickAdd({
   const projectId =
     scope?.captureTarget.kind === "story" ? scope.captureTarget.storyId : null;
   const [open, setOpen] = useState(autoOpen);
-  const [captureStep, setCaptureStep] = useState<"form" | "intake" | "media">("form");
+  const [captureStep, setCaptureStep] = useState<"form" | "intake" | "media" | "material">("form");
+  const [materialOpened, setMaterialOpened] = useState(false);
   const [mediaIntent, setMediaIntent] = useState<"manual" | "assisted" | null>(null);
   const [captureFormKey, setCaptureFormKey] = useState(0);
   const [pending, setPending] = useState(false);
@@ -98,12 +99,12 @@ export function QuickAdd({
   const close = (captured = false) => {
     if (pendingRef.current) return;
     setOpen(false);
+    setMaterialOpened(false);
     setLatestCapture(null);
     setCaptureStep("form");
-    setPendingFile(null);
+    clearFile();
     setCropTarget(null);
     setCameraOpen(false);
-    uploadedAttachmentRef.current = null;
     if (autoOpen) onAutoOpenClose?.(captured);
   };
 
@@ -115,6 +116,15 @@ export function QuickAdd({
     uploadedAttachmentRef.current = null;
     setCaptureStep("media");
   };
+
+  const clearFile = () => {
+    setPendingFile(null);
+    uploadedAttachmentRef.current = null;
+  };
+  const preview = pendingFile ? (
+    <PendingMaterialPreview files={[pendingFile]} disabled={pending}
+      onCrop={(file) => setCropTarget({ file })} onRemove={clearFile} />
+  ) : null;
 
   const prepareMaterialNotes = async (notes: string) => {
     if (!pendingFile) return notes;
@@ -146,11 +156,41 @@ export function QuickAdd({
       </button>
       {open ? (
         <BottomSheet
-          title={captureStep === "media" ? `${strings.quickAdd} · ${strings.captureModeMedia}` : strings.quickAdd}
+          title={captureStep === "material" ? strings.shareIntentMaterial : strings.captureTask}
           onClose={close}
           closeDisabled={pending}
           labelledBy="quick-add-title"
           headerActions={<span ref={setHeaderActionContainer} />}
+          headerStatus={
+            <div className="choice-group capture-mode-selector" role="group" aria-label={strings.captureMode}>
+              {([
+                ["form", strings.captureModeDirect],
+                ["intake", strings.captureModeText],
+                ["media", strings.captureModeMedia],
+                ["material", strings.shareIntentMaterial],
+              ] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  ref={mode === "intake" ? textModeRef : undefined}
+                  className="choice-chip"
+                  aria-pressed={captureStep === mode}
+                  disabled={pending}
+                  onClick={() => {
+                    if (pendingRef.current) return;
+                    if (captureStep !== mode) {
+                      const body = fileRef.current?.closest<HTMLElement>(".sheet-body");
+                      if (body) body.scrollTop = 0;
+                    }
+                    if (mode === "material") setMaterialOpened(true);
+                    setCaptureStep(mode);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          }
         >
           <input
             ref={cameraRef}
@@ -194,30 +234,12 @@ export function QuickAdd({
               </button>
             </div>
           ) : null}
-          <div className="choice-group capture-mode-selector" role="group" aria-label={strings.captureMode}>
-            {([
-              ["form", strings.captureModeDirect],
-              ["intake", strings.captureModeText],
-              ["media", strings.captureModeMedia],
-            ] as const).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                ref={mode === "intake" ? textModeRef : undefined}
-                className="choice-chip"
-                aria-pressed={captureStep === mode}
-                disabled={pending}
-                onClick={() => { if (!pendingRef.current) setCaptureStep(mode); }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           <IntakeComposer
             active={captureStep === "intake"}
             onPendingChange={updatePending}
             primaryActionContainer={headerActionContainer}
             initialFile={pendingFile}
+            onRemovePendingFile={clearFile}
             {...(defaultScope ? { defaultScope } : {})}
             onCropPendingFile={(file, onApply, seeded) => setCropTarget({
               file,
@@ -241,7 +263,7 @@ export function QuickAdd({
                 <button type="button" className="btn" disabled={pending} onClick={() => setCameraOpen(true)}>{strings.capturePhoto}</button>
                 <button type="button" className="btn" disabled={pending} onClick={() => fileRef.current?.click()}>{strings.captureFile}</button>
               </div>
-              <PendingMaterialPreview files={pendingFile ? [pendingFile] : []} disabled={pending} onCrop={(file) => setCropTarget({ file })} />
+              {preview}
               <div className="choice-group" role="group" aria-label={strings.captureMediaHint}>
                 <button type="button" className="choice-chip" aria-pressed={mediaIntent === "manual"} disabled={pending} onClick={() => setMediaIntent("manual")}>{strings.captureMediaManual}</button>
                 <button type="button" ref={mediaAssistedRef} className="choice-chip" aria-pressed={mediaIntent === "assisted"} disabled={pending} onClick={() => setMediaIntent("assisted")}>{strings.captureMediaAssisted}</button>
@@ -260,7 +282,25 @@ export function QuickAdd({
               requestAnimationFrame(() => mediaAssistedRef.current?.focus());
             }}
           />
-          <div hidden={captureStep === "intake" || (captureStep === "media" && mediaIntent !== "manual")}>
+          {captureStep === "form" || captureStep === "material" ? preview : null}
+          {materialOpened ? (
+            <div hidden={captureStep !== "material"}>
+              <MaterialCapture
+                projectId={projectId}
+                defaultScope={defaultScope}
+                pending={pending}
+                onPendingChange={updatePending}
+                header={captureStep === "material" ? headerActionContainer : null}
+                prepareNotes={prepareMaterialNotes}
+                onSaved={(task) => {
+                  setLatestCapture({ id: task.id, title: task.title, material: true });
+                  clearFile();
+                  bump();
+                }}
+              />
+            </div>
+          ) : null}
+          <div hidden={captureStep === "material" || captureStep === "intake" || (captureStep === "media" && mediaIntent !== "manual")}>
             <CaptureForm
               key={captureFormKey}
               onSavingChange={updatePending}
@@ -268,9 +308,6 @@ export function QuickAdd({
               projectId={projectId}
               parentTaskId={null}
               showNotes
-              pendingFiles={captureStep === "form" && pendingFile ? [pendingFile] : []}
-              materialActionLabel={strings.saveAsMaterial}
-              onCropPendingFile={(file) => setCropTarget({ file })}
               {...(captureStep !== "intake" && pendingFile
                 ? { prepareNotes: prepareMaterialNotes }
                 : {})}
@@ -278,27 +315,8 @@ export function QuickAdd({
               onCancel={close}
               onCaptured={(result) => {
                 bump();
-                const material = result.task.kind === "reference";
-                setLatestCapture({
-                  id: result.task.id,
-                  title: result.task.title,
-                  material,
-                });
-                if (material) {
-                  if (result.task.parentTaskId !== null) {
-                    rememberMaterialTarget({
-                      kind: "task",
-                      id: result.task.parentTaskId,
-                    });
-                  } else if (result.task.projectId !== null) {
-                    rememberMaterialTarget({
-                      kind: "project",
-                      id: result.task.projectId,
-                    });
-                  }
-                }
-                setPendingFile(null);
-                uploadedAttachmentRef.current = null;
+                setLatestCapture({ id: result.task.id, title: result.task.title, material: false });
+                clearFile();
                 setCaptureFormKey((current) => current + 1);
               }}
             />

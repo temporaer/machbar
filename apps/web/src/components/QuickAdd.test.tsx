@@ -30,6 +30,7 @@ vi.mock("../lib/api", () => ({
     createProject: vi.fn(),
     getTags: vi.fn(),
     getProjects: vi.fn(),
+    searchTasks: vi.fn(),
     getHomeAssistantStatus: vi.fn(),
     moveTask: vi.fn(),
     updateTask: vi.fn(),
@@ -54,6 +55,11 @@ const originalRevokeObjectUrl = Object.getOwnPropertyDescriptor(
 async function openCapture() {
   await userEvent.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
   expect(screen.getByText("Nur Titel reicht")).toBeInTheDocument();
+}
+
+async function openMaterial() {
+  await userEvent.click(screen.getByRole("button", { name: "Material ablegen" }));
+  return screen.getByRole("textbox", { name: "Titel" });
 }
 
 async function cropCapturedPhoto(index = 0, croppedName = "photo-cropped.jpg") {
@@ -93,6 +99,7 @@ describe("QuickAdd", () => {
     mockedApi.getMembers.mockResolvedValue([makeMember({ id: 1, name: "Mira" })]);
     mockedApi.getTags.mockResolvedValue([]);
     mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([]);
     mockedApi.getHomeAssistantStatus.mockResolvedValue({
       connected: false,
       instanceId: null,
@@ -294,7 +301,7 @@ describe("QuickAdd", () => {
     );
     renderQuickAddInStory(7, <><QuickAdd /><OpenTaskProbe /></>);
     await openCapture();
-    await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Reiseplan");
+    await userEvent.type(await openMaterial(), "Reiseplan");
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
 
     await waitFor(() =>
@@ -315,6 +322,62 @@ describe("QuickAdd", () => {
     expect(screen.getByTestId("open-task-id")).toHaveTextContent("77");
   });
 
+  it("keeps task modifiers separate and requires reselection after a nested target moves", async () => {
+    const user = userEvent.setup();
+    const folder = makeTask({ id: 21, title: "Belege", projectId: 7, kind: "reference" });
+    mockedApi.getProjects.mockResolvedValue([
+      makeProject({ id: 7, title: "Reise" }), makeProject({ id: 8, title: "Archiv" }),
+    ]);
+    mockedApi.searchTasks.mockResolvedValue([folder]);
+    mockedApi.createTask.mockResolvedValue(makeTask({ id: 88, kind: "reference", projectId: 8 }));
+    function RefreshButton() {
+      const { bump } = useRefresh();
+      return <button onClick={() => void bump()}>Refresh</button>;
+    }
+    renderQuickAddInStory(7, <><QuickAdd /><RefreshButton /></>);
+    await openCapture();
+    const manual = screen.getByPlaceholderText("Was ist zu tun?");
+    await user.type(manual, "Rechnung :S");
+    await user.type(await openMaterial(), "Archiv :M");
+    const chooseFolder = async () => {
+      await user.click(screen.getByRole("button", { name: "Ziel suchen …" }));
+      await user.type(screen.getByRole("searchbox"), "Belege");
+      await user.click(screen.getByRole("button", { name: /Belege/ }));
+    };
+    await chooseFolder();
+    mockedApi.searchTasks.mockResolvedValue([{ ...folder, projectId: 8 }]);
+    fireEvent.click(screen.getByText("Refresh"));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    await chooseFolder();
+    await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith({
+      kind: "reference", title: "Archiv :M", projectId: 8, parentTaskId: 21,
+      expectedParentProjectId: 8, createdByMemberId: 1,
+    }, expect.any(Object)));
+    await user.click(screen.getByRole("button", { name: "Direkt" }));
+    expect(manual).toHaveValue("Rechnung :S");
+    expect(screen.getByRole("button", { name: /: S$/ })).toBeVisible();
+  });
+
+  it("removes a staged file across modes without uploading or clearing the drafts", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf"));
+    await user.type(await openMaterial(), "Material draft");
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
+    await user.click(screen.getByRole("button", { name: "Entfernen: draft.pdf" }));
+    expect(await openMaterial()).toHaveValue("Material draft");
+    expect(screen.queryByText("draft.pdf")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Foto / Datei" }));
+    await user.click(screen.getByRole("button", { name: "Mit KI verarbeiten" }));
+    expect(screen.getByRole("button", { name: "Verarbeiten" })).toBeDisabled();
+    expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
+  });
+
   it("keeps a failed material draft and retries with the same creation intent", async () => {
     mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
     mockedApi.createTask
@@ -324,7 +387,7 @@ describe("QuickAdd", () => {
       );
     renderQuickAddInStory(7);
     await openCapture();
-    const title = screen.getByPlaceholderText("Was ist zu tun?");
+    const title = await openMaterial();
     await userEvent.type(title, "Notiz");
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
 
@@ -350,6 +413,7 @@ describe("QuickAdd", () => {
     );
     await user.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Inbox task");
+    await user.type(await openMaterial(), "Material");
     await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
@@ -357,6 +421,8 @@ describe("QuickAdd", () => {
     mockedApi.uploadPaperlessDocument.mockResolvedValue({
       id: 1, title: "draft", originalFileName: "draft.pdf", mimeType: "application/pdf",
     });
+    await user.click(screen.getByRole("button", { name: "Direkt" }));
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Inbox task");
     await user.click(screen.getByRole("button", { name: "Erstellen" }));
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: null, status: "captured" }),
@@ -373,8 +439,7 @@ describe("QuickAdd", () => {
       screen.getByLabelText("Datei auswählen"),
       new File(["draft"], "draft.pdf", { type: "application/pdf" }),
     );
-    await user.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
-    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Stale project");
+    await user.type(await openMaterial(), "Stale project");
     await user.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Wähle ein verfügbares Projekt für Material.");
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
@@ -383,21 +448,23 @@ describe("QuickAdd", () => {
 
   it("retries an initial project load failure without losing a material draft", async () => {
     mockedApi.getProjects
+      .mockResolvedValueOnce([])
       .mockRejectedValueOnce(new Error("Project load failed"))
       .mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
     renderQuickAddInStory(7);
     await openCapture();
-    await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Material");
-    const notes = screen.getByLabelText("Notizen");
+    const title = await openMaterial();
+    await userEvent.type(title, "Material");
+    const notes = within(title.closest("form")!).getByLabelText("Notizen");
     setMarkdownValue(notes, "Entwurf");
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf", { type: "application/pdf" }));
-    await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
+    await openMaterial();
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
     await userEvent.click(await screen.findByRole("button", { name: "Erneut versuchen" }));
-    expect(await screen.findByText("Ziel: Projekt Reise")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Material");
+    expect(await screen.findByText("Projekt Reise", { selector: ".share-current-destination strong" })).toBeInTheDocument();
+    expect(title).toHaveValue("Material");
     expect(markdownValue(notes)).toBe("Entwurf");
     expect(screen.getByText("draft.pdf")).toBeInTheDocument();
     mockedApi.uploadPaperlessDocument.mockResolvedValue({
@@ -412,10 +479,7 @@ describe("QuickAdd", () => {
   });
 
   it("does not use a retained project after a failed refresh", async () => {
-    mockedApi.getProjects
-      .mockResolvedValueOnce([makeProject({ id: 7, title: "Projekt Reise" })])
-      .mockRejectedValueOnce(new Error("Project refresh failed"))
-      .mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
     function RefreshButton() {
       const { bump } = useRefresh();
       return <button onClick={() => void bump()}>Refresh</button>;
@@ -423,19 +487,22 @@ describe("QuickAdd", () => {
     renderQuickAddInStory(7, <><QuickAdd /><RefreshButton /></>);
     await openCapture();
     expect(await screen.findByText("Ziel: Projekt Reise")).toBeInTheDocument();
-    await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Material");
-    const notes = screen.getByLabelText("Notizen");
+    const title = await openMaterial();
+    await userEvent.type(title, "Material");
+    const notes = within(title.closest("form")!).getByLabelText("Notizen");
     setMarkdownValue(notes, "Entwurf");
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["draft"], "draft.pdf", { type: "application/pdf" }));
-    await userEvent.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
+    await openMaterial();
+    mockedApi.getProjects.mockRejectedValue(new Error("Project refresh failed"));
     fireEvent.click(screen.getByText("Refresh"));
     await screen.findByRole("button", { name: "Erneut versuchen" });
     await userEvent.click(screen.getByRole("button", { name: "Als Material speichern" }));
     expect(mockedApi.createTask).not.toHaveBeenCalled();
     expect(mockedApi.uploadPaperlessDocument).not.toHaveBeenCalled();
+    mockedApi.getProjects.mockResolvedValue([makeProject({ id: 7, title: "Projekt Reise" })]);
     await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Erneut versuchen" })).not.toBeInTheDocument());
-    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Material");
+    expect(title).toHaveValue("Material");
     expect(markdownValue(notes)).toBe("Entwurf");
     expect(screen.getByText("draft.pdf")).toBeInTheDocument();
     mockedApi.uploadPaperlessDocument.mockResolvedValue({
@@ -955,7 +1022,7 @@ describe("QuickAdd", () => {
     const create = screen.getByRole("button", { name: "Erstellen" });
     const header = create.closest<HTMLElement>(".sheet-header")!;
     expect(within(header).getByRole("button", { name: "Schließen" })).toBeVisible();
-    for (const name of ["Als Material speichern", "Abbrechen", "Direkt", "Text / KI", "Foto / Datei"]) {
+    for (const name of ["Material ablegen", "Abbrechen", "Direkt", "Text / KI", "Foto / Datei"]) {
       expect(screen.getByRole("button", { name })).toBeVisible();
     }
     expect(create).toBeDisabled();
@@ -970,6 +1037,8 @@ describe("QuickAdd", () => {
     expect(screen.getByRole("button", { name: "Direkt" })).toHaveFocus();
     await userEvent.tab();
     await userEvent.tab();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Material ablegen" })).toHaveFocus();
     await userEvent.tab();
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveFocus();
     expect(mockedApi.createTask).not.toHaveBeenCalled();

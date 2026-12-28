@@ -69,6 +69,40 @@ async function stageShare(
   await page.goto(`/?shareId=${id}#/share`);
 }
 
+test("English dark mode keeps recent Share and Quick Add controls reachable by keyboard", async ({ page, request }) => {
+  const member = await (await request.post("/api/members", {
+    data: { name: `Keyboard ${randomUUID()}` },
+  })).json();
+  const project = await (await request.post("/api/projects", {
+    data: { title: `Keyboard project ${randomUUID()}` },
+  })).json();
+  await page.addInitScript(({ memberId, projectId }) => {
+    localStorage.setItem("machbar:identity-member-id", String(memberId));
+    localStorage.setItem("machbar:locale", "en");
+    localStorage.setItem("machbar:theme", "dark");
+    localStorage.setItem("machbar:recent-share-targets", JSON.stringify([{ kind: "project", id: projectId }]));
+  }, { memberId: member.id, projectId: project.id });
+  await page.goto("/?url=https%3A%2F%2Fexample.test%2Farticle#/share");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: new RegExp(project.title) }).press("Enter");
+  const search = page.getByRole("button", { name: "Search destinations …" });
+  await expect(search).toBeFocused();
+  await search.press("Enter");
+  await expect(page.getByRole("searchbox")).toBeFocused();
+  await page.setViewportSize({ width: 360, height: 320 });
+  await expect(page.getByRole("button", { name: "Save as material" })).toBeInViewport({ ratio: 1 });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Quick add" }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Capture task" });
+  await dialog.getByRole("button", { name: "Text / AI" }).press("Enter");
+  const source = dialog.getByRole("textbox", { name: "Text", exact: true });
+  await source.fill("First line\nSecond line\n".repeat(60));
+  await page.setViewportSize({ width: 640, height: 280 });
+  await expect(source).toBeFocused();
+  await expect(dialog.locator(".sheet-header .btn-primary")).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "File material" })).toBeInViewport({ ratio: 1 });
+});
+
 test("keeps a task draft after a stale calendar conflict", async ({ page, request }, testInfo) => {
   const memberResponse = await request.post("/api/members", {
     data: { name: `Calendar share ${randomUUID()}` },

@@ -1457,7 +1457,6 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   shareSavingMaterial: "Material wird gespeichert …",
   shareCaptureTask: "Als Aufgabe erfassen",
   shareProcessWithAi: "Mit KI verarbeiten",
-  captureReferenceModifiersUnsupported: "Material unterstützt keine Zuständigkeit, Tags, Kontexte oder Termine. Entferne diese Angaben vor dem Speichern.",
   sharing: "Wird hinzugefügt …",
   sharedWith: (title: string) => `Zu „${title}“ hinzugefügt`,
   shareNoteLabel: "Notiz",
