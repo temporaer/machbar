@@ -250,6 +250,11 @@ const base = {
   deferredNextActionSecondary: (relative: string, title: string) =>
     `${title} ${relative === "in 1 Tag" ? "ab morgen" : relative}`,
   quickAdd: "Schnell hinzufügen",
+  captureMode: "Erfassungsart",
+  captureModeDirect: "Direkt",
+  captureModeText: "Text / KI",
+  captureModeMedia: "Foto / Datei",
+  captureMediaHint: "Foto oder Datei an Aufgabe oder Material anhängen oder mit KI verarbeiten.",
   captureTask: "Aufgabe erfassen",
   capturePhoto: "Foto erfassen",
   captureFile: "Datei erfassen",

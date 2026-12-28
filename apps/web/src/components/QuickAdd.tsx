@@ -46,7 +46,7 @@ export function QuickAdd({
   const projectId =
     scope?.captureTarget.kind === "story" ? scope.captureTarget.storyId : null;
   const [open, setOpen] = useState(autoOpen);
-  const [captureStep, setCaptureStep] = useState<"form" | "intake">("form");
+  const [captureStep, setCaptureStep] = useState<"form" | "intake" | "media">("form");
   const [captureFormKey, setCaptureFormKey] = useState(0);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
@@ -68,6 +68,7 @@ export function QuickAdd({
   const [cameraOpen, setCameraOpen] = useState(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const textModeRef = useRef<HTMLButtonElement>(null);
   const uploadedAttachmentRef =
     useRef<Promise<UploadedPaperlessAttachment> | null>(null);
   const { bump } = useRefresh();
@@ -93,6 +94,7 @@ export function QuickAdd({
   const close = (captured = false) => {
     if (pendingRef.current) return;
     setOpen(false);
+    setLatestCapture(null);
     setCaptureStep("form");
     setPendingFile(null);
     setCropTarget(null);
@@ -107,7 +109,7 @@ export function QuickAdd({
     if (!file) return;
     setPendingFile(file);
     uploadedAttachmentRef.current = null;
-    setCaptureStep("form");
+    setCaptureStep("media");
   };
 
   const prepareMaterialNotes = async (notes: string) => {
@@ -163,7 +165,7 @@ export function QuickAdd({
             className="visually-hidden"
             tabIndex={-1}
             type="file"
-            aria-label={captureStep === "form" ? strings.chooseFile : strings.captureFile}
+            aria-label={captureStep !== "intake" ? strings.chooseFile : strings.captureFile}
             onChange={selectMaterial}
           />
           {latestCapture ? (
@@ -188,6 +190,25 @@ export function QuickAdd({
               </button>
             </div>
           ) : null}
+          <div className="choice-group capture-mode-selector" role="group" aria-label={strings.captureMode}>
+            {([
+              ["form", strings.captureModeDirect],
+              ["intake", strings.captureModeText],
+              ["media", strings.captureModeMedia],
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                ref={mode === "intake" ? textModeRef : undefined}
+                className="choice-chip"
+                aria-pressed={captureStep === mode}
+                disabled={pending}
+                onClick={() => { if (!pendingRef.current) setCaptureStep(mode); }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <IntakeComposer
             active={captureStep === "intake"}
             onPendingChange={updatePending}
@@ -204,31 +225,27 @@ export function QuickAdd({
                 }
               },
             })}
-            onCancel={() => setCaptureStep("form")}
+            onCancel={() => {
+              setCaptureStep("form");
+              requestAnimationFrame(() => textModeRef.current?.focus());
+            }}
           />
-          <div hidden={captureStep !== "form"}>
+          <div hidden={captureStep === "intake"}>
+            {captureStep === "media" ? <p className="text-muted">{strings.captureMediaHint}</p> : null}
             <CaptureForm
               key={captureFormKey}
               onSavingChange={updatePending}
-              primaryActionContainer={captureStep === "form" ? headerActionContainer : null}
+              primaryActionContainer={captureStep !== "intake" ? headerActionContainer : null}
               projectId={projectId}
               parentTaskId={null}
               showNotes
-              pendingFiles={captureStep === "form" && pendingFile ? [pendingFile] : []}
+              pendingFiles={captureStep !== "intake" && pendingFile ? [pendingFile] : []}
               materialActionLabel={strings.saveAsMaterial}
               onCropPendingFile={(file) => setCropTarget({ file })}
-              {...(captureStep === "form" && pendingFile
+              {...(captureStep !== "intake" && pendingFile
                 ? { prepareNotes: prepareMaterialNotes }
                 : {})}
-              {...(pendingFile
-                ? {
-                    secondaryAction: {
-                      label: strings.intakeProcess,
-                      onClick: () => setCaptureStep("intake"),
-                    },
-                  }
-                : {})}
-              {...(captureStep === "form"
+              {...(captureStep === "media"
                 ? {
                     secondaryAction: {
                       label: strings.intakeProcess,
@@ -299,7 +316,7 @@ export function QuickAdd({
             setCameraOpen(false);
             setPendingFile(file);
             uploadedAttachmentRef.current = null;
-            setCaptureStep("form");
+            setCaptureStep("media");
           }}
         />
       ) : null}

@@ -153,6 +153,32 @@ describe("QuickAdd", () => {
     expect(screen.queryByText("In Heute hinzugefügt")).not.toBeInTheDocument();
   });
 
+  it("offers direct, text and media modes without losing either draft", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    const direct = screen.getByRole("button", { name: "Direkt" });
+    const text = screen.getByRole("button", { name: "Text / KI" });
+    const media = screen.getByRole("button", { name: "Foto / Datei" });
+    expect(direct).toHaveAttribute("aria-pressed", "true");
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Manual draft");
+    await user.click(text);
+    await user.type(screen.getByLabelText("Text"), "Source draft");
+    await user.click(media);
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Manual draft");
+    expect(screen.getByRole("button", { name: "Foto erfassen" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Datei erfassen" })).toBeVisible();
+    await user.upload(screen.getByLabelText("Datei auswählen"), new File(["source"], "source.pdf", { type: "application/pdf" }));
+    await user.click(direct);
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Manual draft");
+    expect(screen.getByText("source.pdf")).toBeVisible();
+    await user.click(text);
+    expect(screen.getByLabelText("Text")).toHaveValue("Source draft");
+    expect(screen.getByText("source.pdf")).toBeVisible();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
+  });
+
   it("keeps the active primary capture action in the sheet header", async () => {
     const user = userEvent.setup();
     renderWithProviders(<QuickAdd />);
@@ -162,7 +188,7 @@ describe("QuickAdd", () => {
     expect(within(header as HTMLElement).getByRole("button", { name: "Erstellen" })).toBeDisabled();
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Header action");
     expect(within(header as HTMLElement).getByRole("button", { name: "Erstellen" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
     expect(within(header as HTMLElement).getByRole("button", { name: "Verarbeiten" })).toBeDisabled();
     await user.type(screen.getByLabelText("Text"), "Assisted");
     expect(within(header as HTMLElement).getByRole("button", { name: "Verarbeiten" })).toBeEnabled();
@@ -709,7 +735,7 @@ describe("QuickAdd", () => {
     const second = new File(["second"], "photo.jpg", { type: "image/jpeg" });
     renderWithProviders(<QuickAdd />);
     await userEvent.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
-    await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Text / KI" }));
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), [first, second]);
     await cropCapturedPhoto(1);
     await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
@@ -726,6 +752,7 @@ describe("QuickAdd", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Schnell hinzufügen" }),
     );
+    await userEvent.click(screen.getByRole("button", { name: "Foto / Datei" }));
     await userEvent.click(
       screen.getByRole("button", { name: "Foto erfassen" }),
     );
@@ -791,9 +818,8 @@ describe("QuickAdd", () => {
     await userEvent.click(screen.getByRole("button", { name: "Schnell hinzufügen" }));
 
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Foto erfassen" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Datei erfassen" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Verarbeiten" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Text / KI" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Foto / Datei" })).toBeVisible();
   });
 
   it("keeps Create in the header and preserves secondary actions and keyboard access", async () => {
@@ -803,7 +829,7 @@ describe("QuickAdd", () => {
     const create = screen.getByRole("button", { name: "Erstellen" });
     const header = create.closest<HTMLElement>(".sheet-header")!;
     expect(within(header).getByRole("button", { name: "Schließen" })).toBeVisible();
-    for (const name of ["Als Material speichern", "Abbrechen", "Verarbeiten", "Foto erfassen", "Datei erfassen"]) {
+    for (const name of ["Als Material speichern", "Abbrechen", "Direkt", "Text / KI", "Foto / Datei"]) {
       expect(screen.getByRole("button", { name })).toBeVisible();
     }
     expect(create).toBeDisabled();
@@ -814,6 +840,10 @@ describe("QuickAdd", () => {
     create.focus();
     await userEvent.tab();
     expect(within(header).getByRole("button", { name: "Schließen" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Direkt" })).toHaveFocus();
+    await userEvent.tab();
+    await userEvent.tab();
     await userEvent.tab();
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveFocus();
     expect(mockedApi.createTask).not.toHaveBeenCalled();
@@ -862,7 +892,7 @@ describe("QuickAdd", () => {
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Retained");
     await user.click(screen.getByRole("button", { name: "+ Projekt" }));
     await user.click(screen.getByRole("button", { name: "Erstellen" }));
-    for (const name of ["Schließen", "Verarbeiten", "Foto erfassen", "Datei erfassen", "Foto zuschneiden", "+ Projekt", "Eingang"]) {
+    for (const name of ["Schließen", "Direkt", "Text / KI", "Foto / Datei", "Verarbeiten", "Foto erfassen", "Datei erfassen", "Foto zuschneiden", "+ Projekt", "Eingang"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     await user.keyboard("{Escape}");
@@ -902,13 +932,25 @@ describe("QuickAdd", () => {
     expect(screen.getByTestId("open-task-id")).toHaveTextContent("76");
   });
 
+  it("retires the previous success action when capture is closed and reopened", async () => {
+    mockedApi.createTask.mockResolvedValue(makeTask({ id: 76, title: "First" }));
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "First{enter}");
+    expect(await screen.findByRole("button", { name: "Öffnen" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Schließen" }));
+    await openCapture();
+    expect(screen.queryByRole("button", { name: "Öffnen" })).not.toBeInTheDocument();
+  });
+
   it("locks the active intake draft until a failed launch can be retried", async () => {
     let rejectIntake!: (error: Error) => void;
     mockedApi.createIntake.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectIntake = reject; }));
     const user = userEvent.setup();
     renderWithProviders(<QuickAdd />);
     await openCapture();
-    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
     await user.type(screen.getByLabelText("Text"), "Retain source");
     await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
     expect(screen.getByRole("button", { name: "Schließen" })).toBeDisabled();
@@ -934,7 +976,7 @@ describe("QuickAdd", () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness />);
     await openCapture();
-    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
     await user.type(screen.getByLabelText("Text"), "Source");
     await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
     fireEvent.click(screen.getByText("Unmount"));
@@ -945,6 +987,7 @@ describe("QuickAdd", () => {
   it.each(["photo", "file"] as const)("keeps %s selection reachable before a title and cancellation write-free", async (mode) => {
     renderWithProviders(<QuickAdd />);
     await openCapture();
+    await userEvent.click(screen.getByRole("button", { name: "Foto / Datei" }));
     const input = screen.getByLabelText(mode === "photo" ? "Foto aufnehmen" : "Datei auswählen");
     const chooseFile = vi.spyOn(input as HTMLInputElement, "click");
     await userEvent.click(screen.getByRole("button", {
@@ -972,10 +1015,11 @@ describe("QuickAdd", () => {
     renderWithProviders(<QuickAdd />);
     await openCapture();
     await userEvent.type(screen.getByPlaceholderText("Was ist zu tun?"), "Entwurf behalten");
-    await userEvent.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await userEvent.click(screen.getByRole("button", { name: "Text / KI" }));
     await userEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
 
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Entwurf behalten");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Text / KI" })).toHaveFocus());
   });
 
   it("preserves intake text and files when returning to manual capture and reopening intake", async () => {
@@ -985,12 +1029,12 @@ describe("QuickAdd", () => {
     renderWithProviders(<QuickAdd />);
     await openCapture();
     await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Manual draft");
-    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
     await user.type(screen.getByLabelText("Text"), "Assisted draft");
     await user.upload(screen.getByLabelText("Datei auswählen", { selector: 'input:not(.visually-hidden)' }), file);
     await user.click(screen.getByRole("button", { name: "Abbrechen" }));
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Manual draft");
-    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
     expect(screen.getByLabelText("Text")).toHaveValue("Assisted draft");
     expect(screen.getByText("source.pdf")).toBeInTheDocument();
     expect(mockedApi.createTask).not.toHaveBeenCalled();
@@ -1004,7 +1048,7 @@ describe("QuickAdd", () => {
     const user = userEvent.setup();
     renderWithProviders(<QuickAdd />);
     await openCapture();
-    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
     await user.type(screen.getByLabelText("Text"), "Old draft");
     await user.upload(
       screen.getByLabelText("Datei auswählen", { selector: 'input:not(.visually-hidden)' }),
@@ -1012,7 +1056,7 @@ describe("QuickAdd", () => {
     );
     await user.click(screen.getByRole("button", { name: "Schließen" }));
     await openCapture();
-    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
     expect(screen.getByLabelText("Text")).toHaveValue("");
     expect(screen.queryByText("old.pdf")).not.toBeInTheDocument();
     expect(mockedApi.createIntake).not.toHaveBeenCalled();

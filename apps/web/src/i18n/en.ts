@@ -324,6 +324,11 @@ const en = {
   deferredNextActionSecondary: (relative: string, title: string) =>
     `${title} ${relative === "in 1 day" ? "available tomorrow" : relative}`,
   quickAdd: "Quick add",
+  captureMode: "Capture mode",
+  captureModeDirect: "Direct",
+  captureModeText: "Text / AI",
+  captureModeMedia: "Photo / file",
+  captureMediaHint: "Attach a photo or file to a task or material, or process it with AI.",
   captureTask: "Capture task",
   capturePhoto: "Capture photo",
   captureFile: "Capture file",
