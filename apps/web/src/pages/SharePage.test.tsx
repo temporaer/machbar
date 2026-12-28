@@ -187,6 +187,31 @@ describe("SharePage", () => {
     expect(mockedApi.createIntake).not.toHaveBeenCalled();
   });
 
+  it("requires saving or cancelling one editor before opening another", async () => {
+    window.history.replaceState(null, "", "/?title=Quelle&text=Text#/share");
+    renderPage();
+    const source = await screen.findByRole("button", { name: "Inhalt bearbeiten" });
+    const annotation = screen.getByRole("button", { name: "Anmerkung hinzufügen" });
+    const header = document.querySelector(".share-action-header")!;
+
+    await userEvent.click(source);
+    await userEvent.clear(screen.getByLabelText("Titel"));
+    await userEvent.type(screen.getByLabelText("Titel"), "Bearbeitet");
+    expect(annotation).toBeDisabled();
+    expect(header).toContainElement(screen.getByRole("button", { name: "Speichern" }));
+    expect(header).toContainElement(screen.getByRole("button", { name: "Abbrechen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    expect(source).toHaveFocus();
+    await userEvent.click(annotation);
+    await userEvent.type(screen.getByLabelText("Notiz"), "Entwurf");
+    expect(source).toBeDisabled();
+    expect(header).toContainElement(screen.getByRole("button", { name: "Abbrechen" }));
+    await userEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
+    expect(annotation).toHaveFocus();
+    expect(screen.getByText("Bearbeitet")).toBeVisible();
+    expect(screen.queryByText("Entwurf")).not.toBeInTheDocument();
+  });
+
   it("preserves destination, annotation and task draft when switching intents", async () => {
     mockedApi.getProjects.mockResolvedValue([makeProject({ id: 4, title: "Sammlung" })]);
     window.history.replaceState(null, "", "/?title=Quelle&text=Text#/share");
@@ -931,6 +956,14 @@ describe("SharePage", () => {
     await userEvent.click(screen.getByRole("button", { name: /Geschenk kaufen/ }));
     await appendToSelectedTarget();
     expect(screen.queryByRole("button", { name: "Erstellen" })).not.toBeInTheDocument();
+    const header = document.querySelector(".share-action-header")!;
+    expect(header).toContainElement(screen.getByRole("button", { name: "Bestehende Deadline behalten" }));
+    expect(header).toContainElement(screen.getByRole("button", { name: "21.09.2026 übernehmen" }));
+    expect(screen.getByRole("button", { name: "21.09.2026 übernehmen" })).toHaveAccessibleDescription(
+      "„Geschenk kaufen“ ist bereits am 20.09.2026 fällig. Kalendertermin: 21.09.2026.",
+    );
+    expect(screen.getByRole("button", { name: "Inhalt bearbeiten" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Anmerkung hinzufügen" })).toBeDisabled();
     expect(titleInput.closest(".share-capture")).toHaveAttribute("hidden");
     expect(mockedApi.createTask).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "21.09.2026 übernehmen" }));

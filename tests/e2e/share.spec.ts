@@ -69,7 +69,7 @@ async function stageShare(
   await page.goto(`/?shareId=${id}#/share`);
 }
 
-test("keeps a task draft after a stale calendar conflict", async ({ page, request }) => {
+test("keeps a task draft after a stale calendar conflict", async ({ page, request }, testInfo) => {
   const memberResponse = await request.post("/api/members", {
     data: { name: `Calendar share ${randomUUID()}` },
   });
@@ -90,6 +90,22 @@ test("keeps a task draft after a stale calendar conflict", async ({ page, reques
       text: "21. September 2026 • 15:00\nhttps://calendar.app.google/birthday",
       url: "",
     });
+    await page.setViewportSize({ width: testInfo.project.name === "desktop-chrome" ? 1000 : 360, height: 320 });
+    await page.getByRole("button", { name: "Inhalt bearbeiten" }).click();
+    await page.getByLabel("Quelle").focus();
+    await page.locator(".share-body").evaluate((body) => { body.scrollTop = body.scrollHeight; });
+    const header = page.locator(".share-action-header");
+    const cancel = header.getByRole("button", { name: "Abbrechen" });
+    expect((await cancel.boundingBox())!.y + (await cancel.boundingBox())!.height).toBeLessThanOrEqual(320);
+    await cancel.click();
+    await expect(page.getByRole("button", { name: "Inhalt bearbeiten" })).toBeFocused();
+    await page.getByRole("button", { name: "Anmerkung hinzufügen" }).click();
+    await page.getByLabel("Notiz").fill("Zusätzliche Anmerkung");
+    const save = header.getByRole("button", { name: "Speichern" });
+    expect((await save.boundingBox())!.y + (await save.boundingBox())!.height).toBeLessThanOrEqual(320);
+    await save.click();
+    await expect(page.getByRole("button", { name: "Anmerkung bearbeiten" })).toBeFocused();
+    await page.setViewportSize({ width: 360, height: 740 });
     await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
     await page.getByLabel("Nur Titel reicht").fill("Mein Aufgabenentwurf");
     const notes = page.getByRole("textbox", { name: "Notizen" });
@@ -106,8 +122,19 @@ test("keeps a task draft after a stale calendar conflict", async ({ page, reques
     expect(update.status()).toBe(200);
     await page.getByRole("button", { name: "An Notizen anhängen" }).click();
     await expect(page.getByRole("button", { name: "Erstellen" })).toHaveCount(0);
-    await page.getByRole("button", { name: "21.09.2026 übernehmen" }).click();
+    await page.setViewportSize({ width: testInfo.project.name === "desktop-chrome" ? 1000 : 360, height: 320 });
+    const keep = header.getByRole("button", { name: "Bestehende Deadline behalten" });
+    const useCalendar = header.getByRole("button", { name: "21.09.2026 übernehmen" });
+    for (const action of [keep, useCalendar]) {
+      const bounds = await action.boundingBox();
+      expect(bounds).not.toBeNull();
+      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(320);
+    }
+    expect((await page.locator(".share-body").boundingBox())!.height).toBeGreaterThan(100);
+    await useCalendar.click();
     await expect(page.getByRole("alert")).toContainText("auf einem anderen Gerät geändert");
+    await expect(page.getByText("Zusätzliche Anmerkung")).toBeVisible();
+    await page.setViewportSize({ width: 360, height: 740 });
     await page.getByRole("button", { name: "Aufgabe erfassen" }).click();
     await expect(page.getByLabel("Nur Titel reicht")).toHaveValue("Mein Aufgabenentwurf");
     await expect(notes).toHaveText("Eigene Notizen");
@@ -117,7 +144,7 @@ test("keeps a task draft after a stale calendar conflict", async ({ page, reques
     await page.getByRole("button", { name: "Erstellen" }).click();
     const saved = await (await created).json();
     taskIds.push(saved.id);
-    expect(saved.notes).toBe("Eigene Notizen");
+    expect(saved.notes).toBe("Eigene Notizen\n\nZusätzliche Anmerkung");
     await expect(page.getByRole("button", { name: "Ziel öffnen" })).toBeVisible();
   } finally {
     for (const id of taskIds) {

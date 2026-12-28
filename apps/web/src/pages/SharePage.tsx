@@ -748,24 +748,59 @@ function SharePageContent({
 
   return (
     <div ref={pageRef} className="share-page share-workspace">
-      <header className="share-action-header">
+      <header className={`share-action-header${pendingConflict ? " is-conflict" : ""}`}>
         <h1>{strings.shareWithMachbar}</h1>
         <div ref={setPrimaryActionContainer} className="share-primary-action">
-          {!pendingConflict && intent === "material" ? (
+          {pendingConflict && formattedCalendarDueDate ? (
+            <div className="share-editor-actions">
+              <button type="button" className="btn" disabled={busyKey !== null} aria-describedby="share-conflict-description"
+                onClick={() => void applyTo(pendingConflict, "append")}>
+                {strings.keepExistingDeadline}
+              </button>
+              <button type="button" className="btn btn-primary" disabled={busyKey !== null} aria-describedby="share-conflict-description"
+                onClick={() => void applyTo(pendingConflict, "calendar")}>
+                {strings.useCalendarDeadline(formattedCalendarDueDate)}
+              </button>
+            </div>
+          ) : editing ? (
+            <div className="share-editor-actions">
+              <button type="button" className="btn btn-primary" disabled={captureControlsDisabled}
+                onClick={() => {
+                  if (contentEditing) {
+                    setTitleDraft(titleEditDraft);
+                    setSourceDraft(sourceEditDraft);
+                    setContentEditing(false);
+                  } else {
+                    setNote(noteEditDraft);
+                    setNoteEditing(false);
+                  }
+                }}>
+                {strings.shareSaveEdits}
+              </button>
+              <button type="button" className="btn" disabled={captureControlsDisabled}
+                onClick={() => {
+                  if (contentEditing) setContentEditing(false);
+                  else setNoteEditing(false);
+                }}>
+                {strings.shareCancelEdits}
+              </button>
+            </div>
+          ) : null}
+          {!pendingConflict && !editing && intent === "material" ? (
             <button type="button" className="btn btn-primary" disabled={
               interactionsBusy || loading || editing || !titleDraft.trim() || !selectedMaterialTarget || materialTargetUnavailable
             } onClick={() => void saveAsMaterial()}>
               {busyKey === "material" ? strings.shareSavingMaterial : strings.shareSaveAsMaterial}
             </button>
           ) : null}
-          {!pendingConflict && intent === "note" ? (
+          {!pendingConflict && !editing && intent === "note" ? (
             <button type="button" className="btn btn-primary" disabled={
               interactionsBusy || loading || editing || !selectedNoteTarget || noteTargetUnavailable
             } onClick={() => { if (selectedNoteTarget) appendTo(selectedNoteTarget); }}>
               {busyKey === selectedNoteTarget?.key ? strings.sharing : strings.shareAppendNotes}
             </button>
           ) : null}
-          {!pendingConflict && intent === "ai" ? (
+          {!pendingConflict && !editing && intent === "ai" ? (
             <button type="button" className="btn btn-primary" disabled={interactionsBusy || editing} onClick={processShared}>
               {intakePending ? strings.intakeStarting : strings.intakeProcess}
             </button>
@@ -794,7 +829,7 @@ function SharePageContent({
           className="btn share-preview-toggle"
           aria-expanded={contentEditing}
           aria-controls="share-content-editor"
-          disabled={captureControlsDisabled}
+          disabled={captureControlsDisabled || noteEditing || pendingConflict !== null}
           onClick={() => {
             if (contentEditing) {
               titleEditInput.current?.focus();
@@ -829,28 +864,6 @@ function SharePageContent({
                 onChange={(event) => setSourceEditDraft(event.target.value)}
               />
             </label>
-            <div className="share-editor-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={captureControlsDisabled}
-                onClick={() => {
-                  setTitleDraft(titleEditDraft);
-                  setSourceDraft(sourceEditDraft);
-                  setContentEditing(false);
-                }}
-              >
-                {strings.shareSaveEdits}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={captureControlsDisabled}
-                onClick={() => setContentEditing(false)}
-              >
-                {strings.shareCancelEdits}
-              </button>
-            </div>
           </div>
         ) : null}
         <button
@@ -859,7 +872,7 @@ function SharePageContent({
           className="btn share-preview-toggle"
           aria-expanded={noteEditing}
           aria-controls="share-annotation-editor"
-          disabled={captureControlsDisabled}
+          disabled={captureControlsDisabled || contentEditing || pendingConflict !== null}
           onClick={() => {
             if (noteEditing) {
               annotationEditInput.current?.focus();
@@ -884,27 +897,6 @@ function SharePageContent({
                 onChange={(event) => setNoteEditDraft(event.target.value)}
               />
             </label>
-            <div className="share-editor-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={captureControlsDisabled}
-                onClick={() => {
-                  setNote(noteEditDraft);
-                  setNoteEditing(false);
-                }}
-              >
-                {strings.shareSaveEdits}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={captureControlsDisabled}
-                onClick={() => setNoteEditing(false)}
-              >
-                {strings.shareCancelEdits}
-              </button>
-            </div>
           </div>
         ) : (
           note.trim() ? (
@@ -1131,7 +1123,7 @@ function SharePageContent({
 
       {pendingConflict && formattedCalendarDueDate ? (
         <section className="card stack share-deadline-conflict" role="alert">
-          <p>
+          <p id="share-conflict-description">
             {strings.calendarDeadlineConflict(
               pendingConflict.title,
               formatExactLocalDate(pendingConflict.dueDate ?? "", locale) ??
@@ -1140,24 +1132,6 @@ function SharePageContent({
               formattedCalendarDueDate,
             )}
           </p>
-          <div className="stack">
-            <button
-              type="button"
-              className="btn btn-block"
-              disabled={busyKey !== null}
-              onClick={() => void applyTo(pendingConflict, "append")}
-            >
-              {strings.keepExistingDeadline}
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-block"
-              disabled={busyKey !== null}
-              onClick={() => void applyTo(pendingConflict, "calendar")}
-            >
-              {strings.useCalendarDeadline(formattedCalendarDueDate)}
-            </button>
-          </div>
         </section>
       ) : null}
       {error ? <p className="capture-error" role="alert">{error}</p> : null}

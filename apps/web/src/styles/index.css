@@ -2824,6 +2824,19 @@ details[open] > .disclosure-summary::after {
   font-size: 1.15rem;
 }
 
+.share-action-header.is-conflict {
+  flex-wrap: wrap;
+}
+
+.share-action-header.is-conflict .share-primary-action {
+  width: 100%;
+}
+
+.share-action-header .share-editor-actions .btn {
+  min-width: 0;
+  white-space: normal;
+}
+
 .share-intents {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
