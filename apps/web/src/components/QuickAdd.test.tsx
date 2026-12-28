@@ -146,6 +146,55 @@ describe("QuickAdd", () => {
     expect(mockedApi.createTask).not.toHaveBeenCalled();
   });
 
+  it("retains cropped media and separate drafts through an intake failure and mode switches", async () => {
+    mockedApi.createIntake.mockReset()
+      .mockRejectedValueOnce(new Error("Intake offline"))
+      .mockResolvedValueOnce({ id: "media-retry" } as never);
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Manual draft");
+    setMarkdownValue(screen.getByLabelText("Notizen"), "Manual notes");
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
+    await user.type(screen.getByLabelText("Text"), "Text draft");
+    await user.click(screen.getByRole("button", { name: "Foto / Datei" }));
+    await user.upload(screen.getByLabelText("Datei auswählen"), new File(["photo"], "photo.jpg", { type: "image/jpeg" }));
+    await cropCapturedPhoto();
+    await user.click(screen.getByRole("button", { name: "Mit KI verarbeiten" }));
+    await user.type(screen.getByLabelText("Anweisung zur Quelle (optional)"), "Media instruction");
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Intake offline");
+    await user.click(screen.getByRole("button", { name: "An Aufgabe anhängen" }));
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Manual draft");
+    expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Manual notes");
+    await user.click(screen.getByRole("button", { name: "Text / KI" }));
+    expect(screen.getByLabelText("Text")).toHaveValue("Text draft");
+    await user.click(screen.getByRole("button", { name: "Foto / Datei" }));
+    await user.click(screen.getByRole("button", { name: "Mit KI verarbeiten" }));
+    expect(screen.getByLabelText("Anweisung zur Quelle (optional)")).toHaveValue("Media instruction");
+    expect(screen.getByText("photo-cropped.jpg")).toBeVisible();
+    expect(mockedApi.createTask).not.toHaveBeenCalled();
+    expect(mockedApi.createIntake).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await waitFor(() => expect(mockedApi.createIntake).toHaveBeenCalledTimes(2));
+    const [first, second] = mockedApi.createIntake.mock.calls;
+    expect(second?.[0]).toEqual(first?.[0]);
+    expect(second?.[0].files).toHaveLength(1);
+    expect(second?.[0].files?.[0]?.name).toBe("photo-cropped.jpg");
+  });
+
+  it("returns focus to the media AI choice when cancelling its editor", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.click(screen.getByRole("button", { name: "Foto / Datei" }));
+    const assisted = screen.getByRole("button", { name: "Mit KI verarbeiten" });
+    await user.click(assisted);
+    await user.click(screen.getByRole("button", { name: "Abbrechen" }));
+    await waitFor(() => expect(assisted).toHaveFocus());
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
+  });
+
   it("erfasst Enter als später zu klärende Aufgabe ohne generisches Speichern", async () => {
     mockedApi.createTask.mockResolvedValue(makeTask({ id: 11, title: "Milch kaufen" }));
     renderWithProviders(<QuickAdd />);
@@ -651,6 +700,7 @@ describe("QuickAdd", () => {
 
     await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledTimes(2));
     expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledTimes(1);
+    expect(mockedApi.createIntake).not.toHaveBeenCalled();
     expect(mockedApi.createTask).toHaveBeenLastCalledWith(
       expect.objectContaining({
         notes: "![receipt.jpg](paperless:88)",

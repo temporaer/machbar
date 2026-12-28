@@ -71,6 +71,7 @@ export function QuickAdd({
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const textModeRef = useRef<HTMLButtonElement>(null);
+  const mediaAssistedRef = useRef<HTMLButtonElement>(null);
   const uploadedAttachmentRef =
     useRef<Promise<UploadedPaperlessAttachment> | null>(null);
   const { bump } = useRefresh();
@@ -243,7 +244,7 @@ export function QuickAdd({
               <PendingMaterialPreview files={pendingFile ? [pendingFile] : []} disabled={pending} onCrop={(file) => setCropTarget({ file })} />
               <div className="choice-group" role="group" aria-label={strings.captureMediaHint}>
                 <button type="button" className="choice-chip" aria-pressed={mediaIntent === "manual"} disabled={pending} onClick={() => setMediaIntent("manual")}>{strings.captureMediaManual}</button>
-                <button type="button" className="choice-chip" aria-pressed={mediaIntent === "assisted"} disabled={pending} onClick={() => setMediaIntent("assisted")}>{strings.captureMediaAssisted}</button>
+                <button type="button" ref={mediaAssistedRef} className="choice-chip" aria-pressed={mediaIntent === "assisted"} disabled={pending} onClick={() => setMediaIntent("assisted")}>{strings.captureMediaAssisted}</button>
               </div>
             </div>
           ) : null}
@@ -254,7 +255,10 @@ export function QuickAdd({
             onPendingChange={updatePending}
             primaryActionContainer={headerActionContainer}
             {...(defaultScope ? { defaultScope } : {})}
-            onCancel={() => setMediaIntent(null)}
+            onCancel={() => {
+              setMediaIntent(null);
+              requestAnimationFrame(() => mediaAssistedRef.current?.focus());
+            }}
           />
           <div hidden={captureStep === "intake" || (captureStep === "media" && mediaIntent !== "manual")}>
             <CaptureForm

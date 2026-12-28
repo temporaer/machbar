@@ -1930,6 +1930,7 @@ test("Quick Add rejects material without a project before uploading", async ({ p
   await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
     name: "attachment.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample"),
   });
+  await dialog.getByRole("button", { name: "An Aufgabe anhängen", exact: true }).click();
   await dialog.getByRole("button", { name: "Als Material speichern", exact: true }).click();
   await expect(dialog.getByRole("alert")).toHaveText("Wähle ein verfügbares Projekt für Material.");
   await expect(dialog.locator("#capture-title")).toHaveValue("Material without project");
@@ -1959,7 +1960,10 @@ test("Quick Add keeps Create in its header and preserves capture alternatives", 
   expect(createBounds.y).toBeLessThan((await material.boundingBox())!.y);
   expect(createBounds.y).toBeLessThan((await cancel.boundingBox())!.y);
   await media.click();
-  for (const control of [process, photo, file]) await expect(control).toBeVisible();
+  for (const control of [photo, file]) await expect(control).toBeVisible();
+  await expect(input).toBeHidden();
+  await dialog.getByRole("button", { name: "Mit KI verarbeiten", exact: true }).click();
+  await expect(process).toBeVisible();
   expect(createBounds.y).toBeLessThan((await process.boundingBox())!.y);
   expect((await process.boundingBox())!.y).toBeLessThan((await photo.boundingBox())!.y);
   await text.click();
@@ -1976,6 +1980,92 @@ test("Quick Add keeps Create in its header and preserves capture alternatives", 
   await expect(dialog.getByRole("button", { name: "Öffnen", exact: true })).toBeVisible();
   const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
   expect(inbox.filter((item: { title: string }) => item.title === title)).toHaveLength(1);
+});
+
+test("Quick Add media keeps explicit actions and drafts across failure", async ({ page }) => {
+  const intakeBodies: string[] = [];
+  let taskWrites = 0;
+  await page.route("**/api/intake", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    intakeBodies.push(route.request().postDataBuffer()?.toString("utf8") ?? "");
+    await route.fulfill({ status: 503, json: { error: "offline" } });
+  });
+  await page.route("**/api/integrations/paperless/documents", route => route.fulfill({
+    json: { id: 501, title: "source", originalFileName: "source.pdf", mimeType: "application/pdf" },
+  }));
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/tasks") taskWrites++;
+  });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  const title = `Media task ${randomUUID()}`;
+  await dialog.locator("#capture-title").fill(title);
+  await dialog.getByRole("button", { name: "Foto / Datei", exact: true }).click();
+  const file = dialog.getByRole("button", { name: "Datei erfassen", exact: true });
+  await expect(file).toBeVisible();
+  await expect(dialog.locator("#capture-title")).toBeHidden();
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "source.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample source"),
+  });
+  await dialog.getByRole("button", { name: "Mit KI verarbeiten", exact: true }).click();
+  await dialog.getByLabel("Anweisung zur Quelle (optional)").fill("Read the source");
+  const process = dialog.locator(".sheet-header").getByRole("button", { name: "Verarbeiten", exact: true });
+  await page.setViewportSize({ width: 360, height: 350 });
+  const before = (await process.boundingBox())!;
+  await dialog.locator(".sheet-body").evaluate(element => { element.scrollTop = element.scrollHeight; });
+  const after = (await process.boundingBox())!;
+  expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+  expect(after.y + after.height).toBeLessThanOrEqual(350);
+  expect(intakeBodies).toHaveLength(0);
+  expect(taskWrites).toBe(0);
+  await process.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(intakeBodies).toHaveLength(1);
+  expect(intakeBodies[0]).toContain("source.pdf");
+  expect(intakeBodies[0]).toContain("sample source");
+  expect(intakeBodies[0]).toContain("Read the source");
+  await dialog.getByRole("button", { name: "An Aufgabe anhängen", exact: true }).click();
+  await expect(dialog.locator("#capture-title")).toHaveValue(title);
+  const create = dialog.locator(".sheet-header").getByRole("button", { name: "Erstellen", exact: true });
+  expect((await file.boundingBox())!.y).toBeLessThan((await dialog.locator("#capture-title").boundingBox())!.y);
+  await create.click();
+  await expect(dialog.getByRole("status")).toContainText(title);
+  expect(taskWrites).toBe(1);
+  expect(intakeBodies).toHaveLength(1);
+  const inbox = await (await page.request.get("/api/inbox?scope=all")).json();
+  const created = inbox.filter((item: { title: string }) => item.title === title);
+  expect(created).toHaveLength(1);
+  expect(created[0].notes).toContain("[source.pdf](paperless:501)");
+});
+
+test("Quick Add processes the cropped source from its header", async ({ page }) => {
+  const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lq8AAAAASUVORK5CYII=", "base64");
+  let intakeBody = "";
+  await page.route("**/api/integrations/paperless/documents/prepare-image", route =>
+    route.fulfill({ contentType: "image/png", body: image }));
+  await page.route("**/api/intake", async route => {
+    intakeBody = route.request().postDataBuffer()?.toString("latin1") ?? "";
+    await route.fulfill({ status: 503, json: { error: "offline" } });
+  });
+  await page.goto("/#/inbox");
+  await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.getByRole("button", { name: "Foto / Datei", exact: true }).click();
+  await dialog.locator('input[type="file"][aria-label="Datei auswählen"]').setInputFiles({
+    name: "source.png", mimeType: "image/png", buffer: image,
+  });
+  await dialog.getByRole("button", { name: "Foto zuschneiden", exact: true }).click();
+  const crop = page.getByRole("dialog").last();
+  await crop.getByRole("button", { name: "Ausschnitt verwenden", exact: true }).click();
+  await expect(dialog.getByText("source-cropped.jpg")).toBeVisible();
+  await dialog.getByRole("button", { name: "Mit KI verarbeiten", exact: true }).click();
+  await dialog.getByLabel("Anweisung zur Quelle (optional)").fill("Read image");
+  await dialog.locator(".sheet-header").getByRole("button", { name: "Verarbeiten", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(intakeBody).toContain('filename="source-cropped.jpg"');
+  expect(intakeBody).toContain("Read image");
+  expect(intakeBody.match(/filename="/g)).toHaveLength(1);
 });
 
 test("project task entry precedes context and returns focus after an atomic batch", async ({ page }, testInfo) => {
