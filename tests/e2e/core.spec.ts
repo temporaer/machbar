@@ -333,7 +333,7 @@ test("long priority titles leave sheet controls and content usable in a reduced 
     await page.setViewportSize({ width: 320, height: 320 });
     const detailHeader = detail.locator(".sheet-header");
     const detailButtons = detailHeader.getByRole("button");
-    expect(await detailButtons.count()).toBeGreaterThan(1);
+    await expect.poll(() => detailButtons.count()).toBeGreaterThan(1);
     const detailHeading = (await detailHeader.getByRole("heading").boundingBox())!;
     const firstDetailButton = (await detailButtons.first().boundingBox())!;
     expect(firstDetailButton.y).toBeGreaterThanOrEqual(detailHeading.y + detailHeading.height);
