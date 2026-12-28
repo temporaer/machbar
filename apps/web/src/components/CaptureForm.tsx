@@ -346,7 +346,7 @@ export function CaptureForm({
         void createTask();
       }}
     >
-      <PendingMaterialPreview files={pendingFiles} onCrop={onCropPendingFile} />
+      <PendingMaterialPreview files={pendingFiles} onCrop={onCropPendingFile} disabled={saving} />
       <div className="field">
         <label htmlFor="capture-title" className={isThought ? "visually-hidden" : undefined}>{isThought ? strings.guidedCaptureInput : strings.titleEnough}</label>
         <input
@@ -591,16 +591,16 @@ export function CaptureForm({
           {strings.cancel}
         </button> : null}
         {secondaryAction ? (
-          <button type="button" className="btn" onClick={secondaryAction.onClick}>
+          <button type="button" className="btn" onClick={secondaryAction.onClick} disabled={saving}>
             {secondaryAction.label}
           </button>
         ) : null}
         {captureActions ? (
           <>
-            <button type="button" className="btn" onClick={captureActions.onPhoto}>
+            <button type="button" className="btn" onClick={captureActions.onPhoto} disabled={saving}>
               {captureActions.photoLabel}
             </button>
-            <button type="button" className="btn" onClick={captureActions.onFile}>
+            <button type="button" className="btn" onClick={captureActions.onFile} disabled={saving}>
               {captureActions.fileLabel}
             </button>
           </>

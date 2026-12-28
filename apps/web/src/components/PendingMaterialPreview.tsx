@@ -9,9 +9,11 @@ function fileBadge(file: File): string {
 export function PendingMaterialPreview({
   files,
   onCrop,
+  disabled = false,
 }: {
   files: readonly File[];
   onCrop?: ((file: File, index: number) => void) | undefined;
+  disabled?: boolean;
 }) {
   const strings = useStrings();
   if (files.length === 0) return null;
@@ -33,6 +35,7 @@ export function PendingMaterialPreview({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost pending-material-crop"
+                disabled={disabled}
                 onClick={() => onCrop(file, index)}
               >
                 {strings.cropImage}

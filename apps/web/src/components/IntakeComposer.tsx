@@ -11,6 +11,7 @@ export function IntakeComposer({
   onCancel,
   active = true,
   primaryActionContainer,
+  onPendingChange,
 }: {
   initialFile?: File | null;
   defaultScope?: "work";
@@ -18,6 +19,7 @@ export function IntakeComposer({
   onCancel: () => void;
   active?: boolean;
   primaryActionContainer?: HTMLElement | null;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const strings = useStrings();
   const [text, setText] = useState("");
@@ -36,7 +38,7 @@ export function IntakeComposer({
       return current.map((file, fileIndex) => fileIndex === index ? initialFile : file);
     });
   }, [initialFile]);
-  const { start, pending, error } = useStartIntake();
+  const { start, pending, error } = useStartIntake(onPendingChange);
   const disabled = pending || (!text.trim() && files.length === 0);
   if (!active) return null;
   const processAction = (
@@ -44,7 +46,7 @@ export function IntakeComposer({
       type="button"
       className="btn btn-primary"
       disabled={disabled}
-      onClick={() => void start({ text, files, ...(defaultScope ? { scope: defaultScope } : {}) })}
+      onClick={() => void start({ text, files, ...(defaultScope ? { scope: defaultScope } : {}) }).catch(() => undefined)}
     >
       {pending ? strings.intakeStarting : strings.intakeProcess}
     </button>
@@ -55,6 +57,7 @@ export function IntakeComposer({
         <span>{strings.intakeTextLabel}</span>
         <textarea
           value={text}
+          disabled={pending}
           placeholder={strings.intakeTextPlaceholder}
           onChange={(event) => setText(event.target.value)}
           rows={6}
@@ -65,6 +68,7 @@ export function IntakeComposer({
         <input
           type="file"
           multiple
+          disabled={pending}
           onChange={(event) => {
             const selected = Array.from(event.target.files ?? []);
             if (selected.length) setFiles((current) => [...current, ...selected]);
@@ -74,6 +78,7 @@ export function IntakeComposer({
       </label>
       <PendingMaterialPreview
         files={files}
+        disabled={pending}
         onCrop={onCropPendingFile ? (file, index) => {
           const seeded = file === seededFile.current && index === files.indexOf(seededFile.current);
           onCropPendingFile(file, (croppedFile) => {

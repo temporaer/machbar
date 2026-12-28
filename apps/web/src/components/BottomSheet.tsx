@@ -245,6 +245,7 @@ export function BottomSheet({
   labelledBy,
   headerActions,
   headerStatus,
+  closeDisabled = false,
   initialFocus = "first-control",
   stackPriority = 0,
 }: {
@@ -254,6 +255,7 @@ export function BottomSheet({
   labelledBy?: string;
   headerActions?: ReactNode;
   headerStatus?: ReactNode;
+  closeDisabled?: boolean;
   initialFocus?: BottomSheetInitialFocus;
   stackPriority?: number;
 }) {
@@ -360,7 +362,7 @@ export function BottomSheet({
               <h2 id={headingId}>{title}</h2>
               <div className="sheet-header-actions">
                 {headerActions}
-                <IconActionButton kind="close" label={strings.close} onClick={onClose} />
+                <IconActionButton kind="close" label={strings.close} onClick={onClose} disabled={closeDisabled} />
               </div>
             </div>
             {headerStatus ? <div className="sheet-header-status">{headerStatus}</div> : null}

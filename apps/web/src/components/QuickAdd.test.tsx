@@ -9,6 +9,8 @@ import { makeMember, makeProject, makeTask } from "../test/fixtures";
 import { useTaskDetail } from "../lib/taskDetailContext";
 import { InteractionScopeProvider } from "../lib/interactionScope";
 import { readRecentMaterialTargets } from "../lib/recentShareTargets";
+import { useState } from "react";
+import { useLocation } from "react-router-dom";
 
 function renderQuickAddInStory(storyId: number, ui = <QuickAdd />) {
   return renderWithProviders(
@@ -826,6 +828,73 @@ describe("QuickAdd", () => {
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("");
     expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveFocus();
     expect(mockedApi.createTask).toHaveBeenCalledTimes(2);
+  });
+
+  it("locks switching, attachment changes and closing throughout an upload and failed create", async () => {
+    let finishUpload!: (value: Awaited<ReturnType<typeof api.uploadPaperlessDocument>>) => void;
+    let rejectCreate!: (error: Error) => void;
+    mockedApi.uploadPaperlessDocument.mockImplementationOnce(() => new Promise(resolve => { finishUpload = resolve; }));
+    mockedApi.createTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectCreate = reject; }));
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.upload(screen.getByLabelText("Datei auswählen"), new File(["photo"], "draft.jpg", { type: "image/jpeg" }));
+    await user.type(screen.getByPlaceholderText("Was ist zu tun?"), "Retained");
+    await user.click(screen.getByRole("button", { name: "Erstellen" }));
+    for (const name of ["Schließen", "Verarbeiten", "Foto erfassen", "Datei erfassen", "Foto zuschneiden"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await act(async () => finishUpload({ id: 8, title: "draft", originalFileName: "draft.jpg", mimeType: "image/jpeg" }));
+    await waitFor(() => expect(mockedApi.createTask).toHaveBeenCalledOnce());
+    expect(screen.getByRole("button", { name: "Schließen" })).toBeDisabled();
+    await act(async () => rejectCreate(new Error("Create failed")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Create failed");
+    expect(screen.getByPlaceholderText("Was ist zu tun?")).toHaveValue("Retained");
+    expect(screen.getByText("draft.jpg")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Verarbeiten" })).toBeEnabled();
+    expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledOnce();
+  });
+
+  it("locks the active intake draft until a failed launch can be retried", async () => {
+    let rejectIntake!: (error: Error) => void;
+    mockedApi.createIntake.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectIntake = reject; }));
+    const user = userEvent.setup();
+    renderWithProviders(<QuickAdd />);
+    await openCapture();
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.type(screen.getByLabelText("Text"), "Retain source");
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    expect(screen.getByRole("button", { name: "Schließen" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Abbrechen" })).toBeDisabled();
+    expect(screen.getByLabelText("Text")).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await act(async () => rejectIntake(new Error("Intake failed")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Intake failed");
+    expect(screen.getByLabelText("Text")).toHaveValue("Retain source");
+    expect(screen.getByRole("button", { name: "Verarbeiten" })).toBeEnabled();
+    expect(mockedApi.createIntake).toHaveBeenCalledOnce();
+  });
+
+  it("does not navigate after the intake owner has been unmounted", async () => {
+    let finishIntake!: (value: Awaited<ReturnType<typeof api.createIntake>>) => void;
+    mockedApi.createIntake.mockImplementationOnce(() => new Promise(resolve => { finishIntake = resolve; }));
+    function Harness() {
+      const [visible, setVisible] = useState(true);
+      const location = useLocation();
+      return <><output data-testid="location">{location.pathname}</output><button onClick={() => setVisible(false)}>Unmount</button>{visible && <QuickAdd />}</>;
+    }
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await openCapture();
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    await user.type(screen.getByLabelText("Text"), "Source");
+    await user.click(screen.getByRole("button", { name: "Verarbeiten" }));
+    fireEvent.click(screen.getByText("Unmount"));
+    await act(async () => finishIntake({ id: "retired" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/");
   });
 
   it.each(["photo", "file"] as const)("keeps %s selection reachable before a title and cancellation write-free", async (mode) => {

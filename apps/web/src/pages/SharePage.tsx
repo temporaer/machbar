@@ -624,8 +624,8 @@ function SharePageContent({
       note.trim(),
     );
     void startIntake({ text, files: incoming.files })
-      .then(() => {
-        clearPendingShare();
+      .then((started) => {
+        if (started) clearPendingShare();
       })
       .catch(() => undefined);
   };

@@ -48,6 +48,12 @@ export function QuickAdd({
   const [open, setOpen] = useState(autoOpen);
   const [captureStep, setCaptureStep] = useState<"form" | "intake">("form");
   const [captureFormKey, setCaptureFormKey] = useState(0);
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  const updatePending = useCallback((value: boolean) => {
+    pendingRef.current = value;
+    setPending(value);
+  }, []);
   const [headerActionContainer, setHeaderActionContainer] = useState<HTMLElement | null>(null);
   const [latestCapture, setLatestCapture] = useState<{
     id: number;
@@ -66,12 +72,13 @@ export function QuickAdd({
     useRef<Promise<UploadedPaperlessAttachment> | null>(null);
   const { bump } = useRefresh();
   const openCapture = useCallback(() => {
+    if (pendingRef.current) return;
     setCaptureStep("form");
     setOpen(true);
   }, []);
 
   useEffect(() => {
-    if (autoOpen) {
+    if (autoOpen && !pendingRef.current) {
       setCaptureStep("form");
       setOpen(true);
     }
@@ -84,6 +91,7 @@ export function QuickAdd({
   }, [scope, openCapture]);
 
   const close = (captured = false) => {
+    if (pendingRef.current) return;
     setOpen(false);
     setCaptureStep("form");
     setPendingFile(null);
@@ -134,11 +142,13 @@ export function QuickAdd({
         <BottomSheet
           title={strings.quickAdd}
           onClose={close}
+          closeDisabled={pending}
           labelledBy="quick-add-title"
           headerActions={<span ref={setHeaderActionContainer} />}
         >
           <input
             ref={cameraRef}
+            disabled={pending}
             className="visually-hidden"
             tabIndex={-1}
             type="file"
@@ -149,6 +159,7 @@ export function QuickAdd({
           />
           <input
             ref={fileRef}
+            disabled={pending}
             className="visually-hidden"
             tabIndex={-1}
             type="file"
@@ -177,6 +188,7 @@ export function QuickAdd({
           ) : null}
           <IntakeComposer
             active={captureStep === "intake"}
+            onPendingChange={updatePending}
             primaryActionContainer={headerActionContainer}
             initialFile={pendingFile}
             {...(defaultScope ? { defaultScope } : {})}
@@ -195,6 +207,7 @@ export function QuickAdd({
           <div hidden={captureStep !== "form"}>
             <CaptureForm
               key={captureFormKey}
+              onSavingChange={updatePending}
               primaryActionContainer={captureStep === "form" ? headerActionContainer : null}
               projectId={projectId}
               parentTaskId={null}
