@@ -17,6 +17,7 @@ export type TodayTaskEmphasis =
   | "important-urgent"
   | "urgent"
   | "important"
+  | "low"
   | "neutral";
 
 export function todayTaskEmphasis(
@@ -33,5 +34,6 @@ export function todayTaskEmphasis(
   if (urgent && important) return "important-urgent";
   if (urgent) return "urgent";
   if (important) return "important";
+  if (task.priority === 4 || task.priority === 5) return "low";
   return "neutral";
 }

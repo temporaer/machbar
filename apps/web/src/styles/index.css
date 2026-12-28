@@ -3499,8 +3499,8 @@ details[open] > .disclosure-summary::after {
 
 .task-row-attention-important-urgent {
   --task-row-accent: var(--color-danger);
-  --task-row-border: color-mix(in srgb, var(--color-danger) 24%, var(--color-border));
-  --task-row-surface: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface));
+  --task-row-border: color-mix(in srgb, var(--color-danger) 42%, var(--color-border));
+  --task-row-surface: color-mix(in srgb, var(--color-danger) 11%, var(--color-surface));
 }
 
 .task-row-attention-urgent {
@@ -3511,8 +3511,28 @@ details[open] > .disclosure-summary::after {
 
 .task-row-attention-important {
   --task-row-accent: var(--color-success);
-  --task-row-border: color-mix(in srgb, var(--color-success) 22%, var(--color-border));
-  --task-row-surface: color-mix(in srgb, var(--color-success) 7%, var(--color-surface));
+  --task-row-border: color-mix(in srgb, var(--color-success) 42%, var(--color-border));
+  --task-row-surface: color-mix(in srgb, var(--color-success) 11%, var(--color-surface));
+}
+
+.task-row-attention-important > .task-row-content,
+.task-row-attention-important-urgent > .task-row-content {
+  border-inline-start: 5px solid var(--task-row-accent);
+}
+
+.task-row-attention-important > .task-row-content .task-row-title,
+.task-row-attention-important-urgent > .task-row-content .task-row-title {
+  font-weight: 700;
+}
+
+.task-row-attention-low {
+  --task-row-accent: var(--color-text-muted);
+  --task-row-border: var(--color-border);
+  --task-row-surface: var(--color-surface);
+}
+
+.task-row-attention-low > .task-row-content .task-row-title {
+  font-weight: 400;
 }
 
 .task-row-emphasis-label {
@@ -4341,6 +4361,18 @@ details[open] > .disclosure-summary::after {
 .task-row-state {
   color: var(--task-row-accent);
   font-weight: 600;
+}
+
+.task-row-attention-important > .task-row-content .task-row-state-someday,
+.task-row-attention-important-urgent > .task-row-content .task-row-state-someday,
+.task-row-attention-urgent > .task-row-content .task-row-state-someday {
+  color: var(--color-info);
+}
+
+.task-row-attention-important > .task-row-content .task-row-waiting,
+.task-row-attention-important-urgent > .task-row-content .task-row-waiting,
+.task-row-attention-urgent > .task-row-content .task-row-waiting {
+  color: var(--color-warning);
 }
 
 .task-row-checklist-progress {

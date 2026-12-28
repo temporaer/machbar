@@ -380,7 +380,8 @@ describe("TodayPage", () => {
   });
 
   it("keeps a completed checkbox in place briefly, then regroups it from server data", async () => {
-    const task = makeTask({ id: 9001, title: "Bleibt kurz in Today", status: "actionable" });
+    vi.mocked(browserCalendarDate).mockReturnValueOnce("2026-08-25");
+    const task = makeTask({ id: 9001, title: "Bleibt kurz in Today", status: "actionable", priority: 1, dueDate: "2026-08-24" });
     const done = makeTask({ ...task, status: "done", revision: 2 });
     let completed = false;
     mockedApi.getAgenda.mockImplementation(async () => ({
@@ -389,9 +390,13 @@ describe("TodayPage", () => {
     mockedApi.completeTask.mockImplementation(async () => { completed = true; return done; });
     renderWithProviders(<TodayPage />);
     const row = (await screen.findByText(task.title)).closest("li")!;
+    expect(row).toHaveClass("task-row-attention-important-urgent");
     const sourceSection = row.closest(".section")!;
     fireEvent.click(within(row).getByRole("button", { name: "Erledigt" }));
     await waitFor(() => expect(row.querySelector(".task-row-title")).toHaveClass("done"));
+    expect(row).toHaveClass("task-row-surface-done");
+    expect(row.className).not.toContain("task-row-attention-");
+    expect(within(row).getByRole("button", { name: task.title })).toBeVisible();
     expect(screen.queryByText("Heute erledigt (1)")).not.toBeInTheDocument();
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 3_100)); });
     await screen.findByText("Heute erledigt (1)");
@@ -1284,6 +1289,40 @@ describe("TodayPage", () => {
     expect(sectionTitles.indexOf("Wiedervorlage")).toBeLessThan(sectionTitles.indexOf("Bald fällig"));
   });
 
+  it("quiets only executable low-priority rows, including nested rows", async () => {
+    vi.mocked(browserCalendarDate).mockReturnValueOnce("2026-08-25");
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      planned: [
+        makeTask({
+          id: 5101, title: "Unknown parent", priority: null,
+          children: [
+            makeTask({ id: 5102, title: "Low child", parentTaskId: 5101, priority: 4 }),
+            makeTask({ id: 5103, title: "Blocked child", parentTaskId: 5101, priority: 5, blocked: true, executable: false }),
+            makeTask({ id: 5104, title: "Unknown availability", parentTaskId: 5101, priority: 5, effectivelyDeferred: null }),
+            makeTask({ id: 5105, title: "Low urgent", parentTaskId: 5101, priority: 5, dueDate: "2026-08-28" }),
+            makeTask({ id: 5106, title: "Material", parentTaskId: 5101, priority: 4, kind: "reference" }),
+          ],
+        }),
+        makeTask({ id: 5107, title: "Ordinary", priority: 3 }),
+        makeTask({ id: 5108, title: "Parked", priority: 4, status: "someday" }),
+      ],
+    });
+    const { container } = renderWithProviders(<TodayPage />);
+    await screen.findByText("Unknown parent");
+    const row = (id: number) => container.querySelector(`[data-workitem-id="${id}"]`);
+    expect(row(5101)).toHaveClass("task-row-attention-neutral");
+    expect(row(5102)).toHaveClass("task-row-attention-low");
+    expect(row(5103)).toHaveClass("task-row-attention-neutral");
+    expect(row(5104)).toHaveClass("task-row-attention-neutral");
+    expect(row(5105)).toHaveClass("task-row-attention-urgent");
+    expect(row(5106)).toHaveClass("task-row-reference");
+    expect(row(5106)).not.toHaveClass("task-row-attention-low");
+    expect(row(5107)).toHaveClass("task-row-attention-neutral");
+    expect(row(5108)).toHaveClass("task-row-surface-someday");
+    expect(row(5108)).not.toHaveClass("task-row-attention-low");
+  });
+
   it.each([
     ["de", "Weitere wichtige Aufgaben (1)", "Weitere machbare Aufgaben (2)", "Wichtig"],
     ["en", "Other important tasks (1)", "More ready tasks (2)", "Important"],
@@ -1610,6 +1649,8 @@ describe("TodayPage", () => {
       id: 401,
       title: "Erledigter Nachkomme",
       status: "done",
+      priority: 1,
+      dueDate: "2026-08-25",
     });
     const openChild = makeTask({
       id: 402,
@@ -1639,5 +1680,8 @@ describe("TodayPage", () => {
     });
     await userEvent.click(toggle);
     expect(await screen.findByText("Erledigter Nachkomme")).toBeInTheDocument();
+    const done = screen.getByRole("button", { name: "Erledigter Nachkomme" }).closest(".task-row");
+    expect(done).toHaveClass("task-row-surface-done");
+    expect(done?.className).not.toContain("task-row-attention-");
   });
 });
