@@ -381,6 +381,10 @@ trusted local network.
 
 ## Public MCP ingress
 
+For an existing private ChatGPT Sites connector, perform the separate
+[post-release contract comparison and owner refresh checklist](mcp.md#contract-comparison-and-existing-site-refresh).
+It does not authorize deployment, Site publication, or grant changes by CI.
+
 ### Caddy
 
 The internet-facing Caddy site forwards only the MCP endpoint and its

@@ -7,7 +7,7 @@ Two halves make it work: a local/CI verifier that the project owns, and an
 ## Inner loop: the verifier
 
 - `npm run verify` runs, failing fast and in CI order: architecture checks,
-  `@machbar/shared` build, typecheck, tests, and the production build.
+  `@machbar/shared` build, MCP contract freshness, typecheck, tests, and the production build.
 - `bash scripts/verify.sh` (also `npm run verify:all`) runs `npm run verify`
   followed by `python -m pytest` for the Home Assistant integration.
 - No externally running server is needed: vitest is in-process, the API uses an

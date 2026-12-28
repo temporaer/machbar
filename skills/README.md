@@ -9,6 +9,10 @@ migration. All four include the same versioned doctrine.
 
 ## Installation and use
 
+Skill installation/version updates are separate from the
+[MCP contract comparison and Sites refresh](../docs/mcp.md#contract-comparison-and-existing-site-refresh);
+neither verifies the other.
+
 - Connect the existing Machbar app using [MCP setup](../docs/mcp.md), with the
   correct member, fixed scope and least-privilege grants. Enable a calendar app
   separately if desired. Skills do not confer permissions.

@@ -19,6 +19,7 @@ import {
 import { eq } from "drizzle-orm";
 import * as schema from "../src/db/schema.js";
 import { McpOAuthProvider } from "../src/integrations/mcpOAuth.js";
+import { exportContracts } from "../scripts/mcp-contract.js";
 import {
   createMcpAgent,
   listMcpAgents,
@@ -800,7 +801,10 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
       ...(canWrite ? [MCP_OPERATION_SCOPES[scope].write] : []),
     ];
     const auth = oauthAuthorization(await machineToken(clientId, scopes));
-    const discovered = (await mcpRequest(auth, 1, "tools/list")).json().result.tools.map(
+    const listedTools = (await mcpRequest(auth, 1, "tools/list")).json().result.tools;
+    const label = canRead && canWrite ? "read-write" : canRead ? "read" : "write";
+    expect(listedTools).toEqual((await exportContracts())[`pocket-id-${scope}-${label}`]);
+    const discovered = listedTools.map(
       (tool: { name: string }) => tool.name,
     );
     for (const name of excluded) expect(discovered).not.toContain(name);
@@ -1673,7 +1677,9 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     const task = ctx.handle.db.insert(schema.workItems).values({ title: "Task", role: "task", status: "active" }).returning().get();
     const dependency = ctx.handle.db.insert(schema.workItems).values({ title: "Dependency", role: "task", status: "active" }).returning().get();
     const project = ctx.handle.db.insert(schema.workItems).values({ title: "Project", role: "story", status: "backlog" }).returning().get();
-    const names = (await mcpRequest(auth, 1, "tools/list")).json().result.tools.map((tool: { name: string }) => tool.name);
+    const listedTools = (await mcpRequest(auth, 1, "tools/list")).json().result.tools;
+    expect(listedTools).toEqual((await exportContracts())["delegated-household"]);
+    const names = listedTools.map((tool: { name: string }) => tool.name);
     expect(names).toContain("machbar_manage_dependency");
     expect(names).toContain("machbar_manage_project_criterion");
     for (const [id, name, args] of [
