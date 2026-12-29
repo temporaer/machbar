@@ -162,6 +162,17 @@ describe("Home Assistant reverse request bridge", () => {
     })).statusCode).toBe(400);
   });
 
+  it("accepts supported worker versions independently of the last accepted snapshot", async () => {
+    const token = await configuredToken();
+    for (const version of [4, 3]) {
+      expect((await ctx.app.inject({
+        method: "GET",
+        url: `/api/integrations/home-assistant/requests/next?protocolVersion=${version}&waitSeconds=0`,
+        headers: { authorization: ["Bearer", token].join(" ") },
+      })).statusCode).toBe(204);
+    }
+  });
+
   it("rejects completion after the lease expires", async () => {
     const token = await configuredToken();
     await queueIntake();

@@ -914,9 +914,22 @@ foreground visit does not acknowledge activity or handoff attention.
 The HACS integration exchanges a short-lived pairing code for a hashed,
 revocable machine credential, then pushes versioned complete snapshots. Machine
 routes use Bearer authentication and cannot substitute for browser sessions.
-`Graph` resolves stable requirements; Today and Waiting alone evaluate
-member-specific availability. Unknown or telemetry older than 30 minutes fails
-open and never changes structural blocker or project-health derivations.
+Protocol 4 adds explicitly allowlisted boolean registrations and tri-state
+observations without sending signal entity IDs or arbitrary attributes;
+protocol 3 continues to update zones and people but cannot alter boolean
+registrations. New snapshot observations outside the accepted freshness window
+are rejected distinctly; duplicate and replayed observations remain no-op
+acknowledgements.
+Geographic zones remain automatic, with `zone.home` quiet. Boolean contexts
+carry household or selected-person applicability and explicit notification
+policy. `Graph` resolves stable requirements; availability evaluates each
+authorized member against the entire effective context set, preserving AND
+semantics without combining different members' signals. Unknown, retired,
+unmapped, disconnected, or telemetry older than 30 minutes fails open; a known
+off signal is unavailable. Context state never changes lifecycle, ownership,
+commitments, blockers, or project-health derivations. Context-entry
+notifications require the existing zone policy or an opted-in, known boolean
+transition that makes the full required context set available.
 
 ### Copilot / MCP
 

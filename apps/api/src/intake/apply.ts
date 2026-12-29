@@ -185,7 +185,7 @@ export async function applyIntake(
   const integration = enabledEvents.length > 0 ? activeHomeAssistantIntegration(db) : null;
   if (enabledEvents.length > 0) {
     if (!integration) throw AppError.conflict("home_assistant_not_connected", "Home Assistant is not connected.");
-    if (integration.protocolVersion !== 3) throw AppError.conflict("home_assistant_protocol_outdated", "The Home Assistant integration must be updated.");
+    if (integration.protocolVersion < 3) throw AppError.conflict("home_assistant_protocol_outdated", "The Home Assistant integration must be updated.");
     const capabilities = integration.capabilitiesJson ? JSON.parse(integration.capabilitiesJson) as { calendar?: { state?: string } } : null;
     if (capabilities?.calendar?.state === "not_writable") throw AppError.conflict("calendar_not_writable", "The configured calendar is not writable.");
     if (capabilities?.calendar?.state !== "ok") throw AppError.conflict("calendar_not_configured", "No writable calendar is configured.");

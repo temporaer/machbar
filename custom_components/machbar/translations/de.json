@@ -101,17 +101,86 @@
   "options": {
     "step": {
       "init": {
+        "title": "Machbar konfigurieren",
+        "description": "Konfiguriere Verarbeitung und Aufgabenkontexte.",
+        "menu_options": {
+          "settings": "AI-Task und Kalender",
+          "contexts": "Aufgabenkontexte"
+        }
+      },
+      "settings": {
         "title": "KI-Verarbeitung konfigurieren",
         "description": "Wähle die AI-Task- und Kalender-Entität für die Verarbeitung.",
         "data": {
           "ai_task_entity_id": "AI-Task-Entität",
           "calendar_entity_id": "Kalender-Entität"
         }
+      },
+      "contexts": {
+        "title": "Aufgabenkontexte",
+        "description": "Registrierte Kontexte:\n{registered_contexts}\n\nStillgelegte Kontexte:\n{retired_contexts}",
+        "menu_options": {
+          "add_context": "Kontext hinzufügen",
+          "edit_context": "Kontext bearbeiten",
+          "remove_context": "Kontext entfernen",
+          "restore_context": "Stillgelegten Kontext wiederherstellen",
+          "settings": "AI-Task und Kalender",
+          "init": "Zurück"
+        }
+      },
+      "add_context": {
+        "title": "Aufgabenkontext hinzufügen",
+        "data": {
+          "entity_id": "Binäre Entität",
+          "name": "Machbar-Kontextname",
+          "applicability": "Gilt für",
+          "person_entity_id": "Home-Assistant-Person",
+          "notify_on_available": "Bei neu verfügbarer Arbeit benachrichtigen"
+        }
+      },
+      "edit_context": {
+        "title": "Aufgabenkontext bearbeiten",
+        "data": {
+          "registration_id": "Kontext zum Bearbeiten",
+          "entity_id": "Binäre Entität",
+          "name": "Machbar-Kontextname",
+          "applicability": "Gilt für",
+          "person_entity_id": "Home-Assistant-Person",
+          "notify_on_available": "Bei neu verfügbarer Arbeit benachrichtigen",
+          "confirm_source": "Ausgewählte Quelle mit diesem Kontext verbinden"
+        }
+      },
+      "remove_context": {
+        "title": "Aufgabenkontext entfernen",
+        "data": {
+          "registration_id": "Zu entfernender Kontext"
+        }
+      },
+      "restore_context": {
+        "title": "Aufgabenkontext wiederherstellen",
+        "data": {
+          "registration_id": "Wiederherzustellender Kontext"
+        }
       }
     },
     "error": {
       "ai_task_no_generate_data": "Die ausgewählte AI-Task-Entität unterstützt keine strukturierte Datengenerierung.",
-      "calendar_not_writable": "Der ausgewählte Kalender kann keine Termine erstellen."
+      "calendar_not_writable": "Der ausgewählte Kalender kann keine Termine erstellen.",
+      "name_required": "Gib einen Namen für diesen Kontext ein.",
+      "name_too_long": "Verwende einen Namen mit höchstens 255 UTF-16-Einheiten.",
+      "invalid_entity": "Wähle eine binary_sensor- oder input_boolean-Entität.",
+      "entity_missing": "Die ausgewählte Entität ist nicht vorhanden.",
+      "entity_unregistered": "Wähle eine Entität mit stabiler Home-Assistant-Entitätsregister-Identität.",
+      "duplicate_entity": "Diese Entität ist bereits registriert oder stillgelegt. Stelle ihren Kontext wieder her oder bearbeite ihn.",
+      "source_changed": "Die Quelle wurde geändert, während dieses Formular geöffnet war. Bestätige die neue Bindung an diesen Kontext.",
+      "person_required": "Wähle eine Home-Assistant-Person aus.",
+      "person_missing": "Die ausgewählte Home-Assistant-Person ist nicht vorhanden.",
+      "person_not_applicable": "Wähle nur für einen persönlichen Kontext eine Person aus.",
+      "no_contexts": "Es gibt keine registrierten Kontexte zum Bearbeiten oder Entfernen.",
+      "no_retired_contexts": "Es gibt keine stillgelegten Kontexte zum Wiederherstellen."
+    },
+    "abort": {
+      "context_not_found": "Der ausgewählte Aufgabenkontext ist nicht mehr vorhanden."
     }
   }
 }

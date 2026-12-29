@@ -35,9 +35,11 @@ it("upgrades the released schema without backfilling foreground presence or losi
     cpSync(resolve("drizzle"), output, { recursive: true });
     const journalPath = join(output, "meta/_journal.json");
     const journal = JSON.parse(readFileSync(journalPath, "utf8"));
-    journal.entries.splice(-1);
+    journal.entries.splice(-2);
     writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+    unlinkSync(join(output, "0039_add_boolean_contexts.sql"));
     unlinkSync(join(output, "0038_critical_attention.sql"));
+    unlinkSync(join(output, "meta/0039_snapshot.json"));
     unlinkSync(join(output, "meta/0038_snapshot.json"));
 
     oldDb.sqlite.pragma("foreign_keys = OFF");

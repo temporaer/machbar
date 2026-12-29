@@ -761,7 +761,7 @@ describe("TaskRow – calm shared card presentation", () => {
     renderWithProviders(<TaskOutline tasks={[task]} emptyMessage="Nichts da" />);
 
     const labels = await screen.findByRole("list", {
-      name: "Tags und Orte",
+      name: "Tags und Kontexte",
     });
     expect(within(labels).getByText("Seligenstadt")).toHaveClass(
       "task-card-tag",

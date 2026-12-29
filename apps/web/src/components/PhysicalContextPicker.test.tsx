@@ -18,7 +18,7 @@ describe("PhysicalContextPicker", () => {
       />,
     );
 
-    const group = screen.getByRole("group", { name: "Orte" });
+    const group = screen.getByRole("group", { name: "Kontexte" });
     expect(within(group).getByRole("button", { name: "Küche" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -28,7 +28,7 @@ describe("PhysicalContextPicker", () => {
       "false",
     );
     // Standalone contexts have no inheritance concept, so no "none" chip.
-    expect(screen.queryByRole("button", { name: "Kein Ort" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Kein Kontext" })).toBeNull();
   });
 
   it("calls onChange with explicit mode when selecting a context standalone", async () => {
@@ -45,6 +45,52 @@ describe("PhysicalContextPicker", () => {
     expect(onChange).toHaveBeenCalledWith(undefined, [2]);
   });
 
+  it("keeps a registered boolean selectable while it is off", () => {
+    const pvSurplus = makePhysicalContext({
+      id: 3,
+      externalId: "ha-boolean:pv-surplus",
+      name: "PV-Überschuss",
+      kind: "boolean",
+      state: "off",
+      applicability: "household",
+    });
+    render(
+      <PhysicalContextPicker
+        contexts={[pvSurplus]}
+        selected={[]}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "PV-Überschuss" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("keeps a retired context visible when it is still attached", () => {
+    const retired = makePhysicalContext({
+      id: 4,
+      externalId: "ha-boolean:retired-signal",
+      name: "Retired signal",
+      active: false,
+      kind: "boolean",
+      state: "unknown",
+    });
+    render(
+      <PhysicalContextPicker
+        contexts={[]}
+        selected={[retired]}
+        mode="explicit"
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Retired signal (inaktiv)" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("shows active context choices immediately when there is no meaningful inherited value", () => {
     render(
       <PhysicalContextPicker
@@ -58,7 +104,7 @@ describe("PhysicalContextPicker", () => {
 
     expect(screen.queryByText(/Geerbt/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Vom Projekt übernehmen" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Kein Ort" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Kein Kontext" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -105,7 +151,7 @@ describe("PhysicalContextPicker", () => {
     expect(onChange).toHaveBeenCalledWith("inherit", []);
   });
 
-  it("exposes deliberate none as a localized 'Kein Ort' choice", async () => {
+  it("exposes deliberate none as a localized 'Kein Kontext' choice", async () => {
     const onChange = vi.fn();
     render(
       <PhysicalContextPicker
@@ -117,7 +163,7 @@ describe("PhysicalContextPicker", () => {
       />,
     );
 
-    const noneButton = screen.getByRole("button", { name: "Kein Ort" });
+    const noneButton = screen.getByRole("button", { name: "Kein Kontext" });
     expect(noneButton).toHaveAttribute("aria-pressed", "true");
     // Still overridden relative to the project, so restoring inheritance is offered.
     expect(
@@ -134,7 +180,7 @@ describe("PhysicalContextPicker", () => {
     );
 
     expect(
-      screen.getByText("Noch keine Orte aus Home Assistant synchronisiert."),
+      screen.getByText("Noch keine Kontexte aus Home Assistant synchronisiert."),
     ).toBeInTheDocument();
   });
 });

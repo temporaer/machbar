@@ -136,7 +136,7 @@ function readyIntegration(db: Db) {
   if (!integration) {
     throw AppError.conflict("home_assistant_not_connected", "Home Assistant is not connected.");
   }
-  if (integration.protocolVersion !== 3) {
+  if (integration.protocolVersion < 3) {
     throw AppError.conflict(
       "home_assistant_protocol_outdated",
       "The Home Assistant integration must be updated.",

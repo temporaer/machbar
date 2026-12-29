@@ -689,7 +689,7 @@ describe("TaskDetailSheet", () => {
     await userEvent.click(screen.getByRole("button", { name: "open" }));
     await waitForTaskTitle("DB Familienticket");
     const summary = document.querySelector<HTMLElement>(".detail-summary")!;
-    for (const name of ["+ Planen", "+ Deadline hinzufügen", `${strings.taskOwner} + Zuweisen`, "+ Tags", "+ Orte", strings.detailMoreOptions]) {
+    for (const name of ["+ Planen", "+ Deadline hinzufügen", `${strings.taskOwner} + Zuweisen`, "+ Tags", "+ Kontexte", strings.detailMoreOptions]) {
       expect(within(summary).getByRole("button", { name })).toBeVisible();
     }
     expect(screen.queryByRole("button", { name: "Erinnerung" })).not.toBeInTheDocument();
@@ -1290,7 +1290,7 @@ describe("TaskDetailSheet", () => {
     );
   });
 
-  it("shows Tags and Orte as two independently clickable values dispatching their own command", async () => {
+  it("shows Tags and contexts as two independently clickable values dispatching their own command", async () => {
     const tag = makeTag({ id: 21, name: "Garten" });
     const context = makePhysicalContext({ externalId: "zone.baumarkt", name: "Baumarkt" });
     const task = makeTask({
@@ -1305,18 +1305,18 @@ describe("TaskDetailSheet", () => {
     await waitForTaskTitle("Erde kaufen");
 
     const tagsButton = screen.getByRole("button", { name: /Tags/ });
-    const contextsButton = screen.getByRole("button", { name: /Orte/ });
+    const contextsButton = screen.getByRole("button", { name: /Kontexte/ });
     expect(tagsButton).not.toBe(contextsButton);
     expect(within(tagsButton).getByText("Garten")).toBeInTheDocument();
     expect(within(contextsButton).getByText("Baumarkt")).toBeInTheDocument();
 
     await userEvent.click(contextsButton);
     expect(
-      await screen.findByRole("heading", { name: "Orte" }),
+      await screen.findByRole("heading", { name: "Kontexte" }),
     ).toBeInTheDocument();
   });
 
-  it("offers lightweight + Tags / + Orte affordances when unset, each opening its own command", async () => {
+  it("offers lightweight + Tags / + Kontexte affordances when unset, each opening its own command", async () => {
     const task = makeTask({
       id: 45,
       title: "Nackte Aufgabe",
@@ -1329,11 +1329,11 @@ describe("TaskDetailSheet", () => {
     await waitForTaskTitle("Nackte Aufgabe");
 
     expect(screen.getByRole("button", { name: "+ Tags" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "+ Orte" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "+ Kontexte" })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "+ Orte" }));
+    await userEvent.click(screen.getByRole("button", { name: "+ Kontexte" }));
     expect(
-      await screen.findByRole("heading", { name: "Orte" }),
+      await screen.findByRole("heading", { name: "Kontexte" }),
     ).toBeInTheDocument();
   });
 

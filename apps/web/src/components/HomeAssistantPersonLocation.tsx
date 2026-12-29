@@ -13,15 +13,18 @@ export function HomeAssistantPersonLocation({
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
+  const locations = person.contexts.filter(
+    (context) => context.kind === undefined || context.kind === "zone",
+  );
   const location =
     person.state === "unknown"
       ? strings.homeAssistantLocationUnknown
-      : person.contexts.length === 0
+      : locations.length === 0
         ? strings.homeAssistantNoKnownLocation
         : (stale
             ? strings.homeAssistantLastKnownLocation
             : strings.homeAssistantCurrentLocation)(
-            person.contexts.map((context) => context.name).join(", "),
+            locations.map((context) => context.name).join(", "),
           );
 
   return (

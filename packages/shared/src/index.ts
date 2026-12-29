@@ -250,6 +250,7 @@ export type ApiErrorCode =
   | "waiting_query_invalid"
   | "inbox_query_invalid"
   | "unsupported_protocol_version"
+  | "snapshot_observation_out_of_window"
   | "home_assistant_not_connected"
   | "home_assistant_protocol_outdated"
   | "ai_task_not_configured"
@@ -681,6 +682,14 @@ export interface PhysicalContext {
   name: string;
   active: boolean;
   updatedAt: string;
+  kind?: "zone" | "boolean";
+  applicability?: "household" | "person";
+  personExternalId?: string | null;
+  personName?: string | null;
+  mappedMemberId?: number | null;
+  notifyOnAvailable?: boolean;
+  state?: "on" | "off" | "unknown";
+  observedAt?: string | null;
 }
 
 export type ContextAvailabilityStatus =
@@ -1016,7 +1025,7 @@ export interface HomeAssistantIntegrationStatus {
   stale: boolean;
   contexts: PhysicalContext[];
   people: HomeAssistantPerson[];
-  supportedProtocolVersion: 3;
+  supportedProtocolVersion: number;
   protocolOutdated: boolean;
   lastRequestPollAt: string | null;
   workerOnline: boolean;
@@ -1032,7 +1041,7 @@ export interface HomeAssistantPairingCode {
 export interface HomeAssistantPairingResponse {
   token: string;
   instanceId: string;
-  protocolVersion: 3;
+  protocolVersion: 3 | 4;
 }
 
 export interface McpAgent {
@@ -1060,11 +1069,23 @@ export interface McpAgentToken {
 }
 
 export interface HomeAssistantContextSnapshot {
-  protocolVersion: 3;
+  protocolVersion: 4;
   observedAt: string;
+  allowTransitionNotifications: boolean;
   contexts: Array<{
     externalId: string;
     name: string;
+    notifyOnAvailable: boolean;
+  }>;
+  booleanContexts: Array<{
+    registrationId: string;
+    name: string;
+    applicability: "household" | "person";
+    personExternalId: string | null;
+    notifyOnAvailable: boolean;
+    active: boolean;
+    state: "on" | "off" | "unknown";
+    observedAt: string;
   }>;
   people: Array<{
     externalId: string;

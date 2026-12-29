@@ -259,7 +259,7 @@ export async function createIntakeJob(
   }
   const sourceSnapshot = sourceTask ? breakdownSnapshot(db, sourceTask.id) : null;
   if (!integration) throw AppError.conflict("home_assistant_not_connected", "Home Assistant is not connected.");
-  if (integration.protocolVersion !== 3) throw AppError.conflict("home_assistant_protocol_outdated", "The Home Assistant integration must be updated.");
+  if (integration.protocolVersion < 3) throw AppError.conflict("home_assistant_protocol_outdated", "The Home Assistant integration must be updated.");
   const capabilities = integration.capabilitiesJson ? JSON.parse(integration.capabilitiesJson) as {
     aiTask?: { state?: string; supportsAttachments?: boolean };
   } : null;
@@ -693,7 +693,7 @@ export async function retryIntakeAnalysis(
   }
   const integration = activeHomeAssistantIntegration(db);
   if (!integration) throw AppError.conflict("home_assistant_not_connected", "Home Assistant is not connected.");
-  if (integration.protocolVersion !== 3) throw AppError.conflict("home_assistant_protocol_outdated", "The Home Assistant integration must be updated.");
+  if (integration.protocolVersion < 3) throw AppError.conflict("home_assistant_protocol_outdated", "The Home Assistant integration must be updated.");
   const previousError = parseJson<IntakeErrorInfo>(job.errorJson);
   const currentDraft = job.refinementTargetType === null
     ? normalizeStoredIntakeDraft(parseJson<unknown>(job.draftJson)) : null;
