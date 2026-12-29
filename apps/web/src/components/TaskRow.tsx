@@ -140,7 +140,7 @@ export function TaskRow({
   const task = taskProp;
   const commandTask = commandTasks?.get(taskProp.id) ?? taskProp;
   const isReference = task.kind === "reference";
-  const displayedStatus = attentionTone && inlineCompletionAcknowledged ? "done" : task.status;
+  const displayedStatus = inlineCompletionAcknowledged ? "done" : task.status;
   const classifiedEmphasis = !isReference && attentionTone &&
     displayedStatus !== "done" && displayedStatus !== "cancelled"
     ? todayTaskEmphasis(task, attentionDate)
@@ -158,15 +158,19 @@ export function TaskRow({
         : todayEmphasis === "important"
           ? strings.todayImportant
           : null;
-  const deferredLabel =
-    task.effectivelyDeferred === true
-      ? strings.attentionDeferred
-      : task.effectivelyDeferred === null
-        ? strings.attentionUnavailable
+  const isTerminalPresentation = task.status === "done" || task.status === "cancelled" ||
+    inlineCompletionAcknowledged;
+  const deferredLabel = isTerminalPresentation
+    ? null
+    : task.effectivelyDeferred === null
+      ? strings.attentionUnavailable
+      : task.effectivelyDeferred === true && task.status !== "someday"
+        ? strings.deferredByHierarchy
         : null;
   const accessibleTaskLabel = [
     task.title,
     todayEmphasisLabel,
+    task.status === "someday" && !isTerminalPresentation ? strings.taskStatusLabels.someday : null,
     deferredLabel,
   ].filter(Boolean).join(" — ");
   const nextActionBadge = useNextActionBadge(task);
@@ -512,13 +516,9 @@ export function TaskRow({
                   </div>
                 </div>
                 <div className="task-row-meta">
-                  {task.effectivelyDeferred === true || task.effectivelyDeferred === null ? (
+                  {deferredLabel ? (
                     <span className="task-row-meta-item">
-                      {task.effectivelyDeferred
-                        ? task.status === "someday"
-                          ? strings.attentionDeferred
-                          : strings.deferredByHierarchy
-                        : strings.attentionUnavailable}
+                      {deferredLabel}
                     </span>
                   ) : null}
                   {isCompact ? null : nextActionBadge ? (
@@ -532,9 +532,9 @@ export function TaskRow({
                           : strings.nextActionBadgeMarked}
                     </span>
                   ) : null}
-                  {task.status !== "actionable" ? (
-                    <span className={`task-row-meta-item task-row-state task-row-state-${task.status}`}>
-                      {strings.taskStatusLabels[task.status]}
+                  {displayedStatus !== "actionable" ? (
+                    <span className={`task-row-meta-item task-row-state task-row-state-${displayedStatus}`}>
+                      {strings.taskStatusLabels[displayedStatus]}
                     </span>
                   ) : null}
                   {task.externalWait?.waitingFor?.trim() ? (

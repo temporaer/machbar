@@ -933,7 +933,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
     oneWeek: "1 Woche",
     noDate: "Kein Datum",
   },
-  projectDeferQuestion: "Bis wann soll es unter Später bleiben?",
+  projectDeferQuestion: "Wann möchtest du das Vorhaben erneut prüfen?",
   projectDeferWithoutRevisit: "Ohne Wiedervorlage",
   projectDeferShortcutLabels: {
     tomorrow: "Morgen",

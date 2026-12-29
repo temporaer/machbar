@@ -256,6 +256,7 @@ export class Graph {
   >();
   private readonly childStoryIdsByParent = new Map<number | null, number[]>();
   private readonly deferralByWorkItem = new Map<number, boolean | null>();
+  private readonly visibleParentByWorkItem = new Map<number, number | null>();
 
   isEffectivelyDeferred(id: number): boolean {
     return this.effectiveDeferralFor(id) !== false;
@@ -326,6 +327,20 @@ export class Graph {
     return Graph.loadInternal(db, today, viewerMemberId, now, true, false).allTasks();
   }
 
+  static loadCompactSearchTasks(
+    db: Db,
+    viewerMemberId?: number,
+    today = new Date().toISOString().slice(0, 10),
+    now = new Date().toISOString(),
+  ): Array<TaskRecord & { inventoryParentId: number | null }> {
+    const graph = Graph.loadInternal(db, today, viewerMemberId, now, true, false);
+    return graph.allTasks().map((task) => ({
+      ...task,
+      children: [],
+      inventoryParentId: graph.visibleParentByWorkItem.get(task.id) ?? null,
+    }));
+  }
+
   private static loadInternal(
     db: Db,
     today: string,
@@ -381,6 +396,12 @@ export class Graph {
       return workItemVisibleToViewer(row, viewerMemberId, effectiveOwners.get(row.id)?.ownerId ?? null);
     });
     const visibleIds = new Set(workItemRows.map((row) => row.id));
+    for (const row of workItemRows) {
+      graph.visibleParentByWorkItem.set(
+        row.id,
+        row.parentId !== null && visibleIds.has(row.parentId) ? row.parentId : null,
+      );
+    }
     const deferral = (id: number, stopBefore?: number): boolean | null => {
       const visited = new Set<number>();
       const path: typeof allWorkItemRows = [];

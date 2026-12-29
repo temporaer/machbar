@@ -11,10 +11,10 @@ export function registerSearchRoutes(app: FastifyInstance, db: Db) {
       code: "search_query_invalid",
       message: "The search query parameters are invalid.",
     });
-    const taskRecords = Graph.loadSearchTasks(
-      db,
-      request.authMember?.id ?? request.activityActor?.id ?? undefined,
-    );
+    const viewer = request.authMember?.id ?? request.activityActor?.id ?? undefined;
+    const taskRecords = query.compact
+      ? Graph.loadCompactSearchTasks(db, viewer)
+      : Graph.loadSearchTasks(db, viewer);
     return searchTaskRecords(taskRecords, query);
   });
 }

@@ -3,6 +3,46 @@ import { makeProject, makeTask } from "../test/fixtures";
 import { selectLaterInventoryRoots } from "./laterInventory";
 
 describe("selectLaterInventoryRoots", () => {
+  it("only suppresses projects through a continuous matching mixed-role path", () => {
+    const root = makeProject({ id: 201, title: "Needle root", status: "backlog" });
+    const middle = {
+      ...makeTask({ id: 202, title: "Needle task", projectId: root.id }),
+      inventoryParentId: root.id,
+    };
+    const child = makeProject({ id: 203, title: "Needle child", status: "backlog", parentId: middle.id });
+    const options = { query: "needle", scope: "all" as const, currentMemberId: null };
+    expect(selectLaterInventoryRoots([root, child], [middle], options).projects.map(p => p.id))
+      .toEqual([root.id]);
+    expect(selectLaterInventoryRoots(
+      [root, child], [{ ...middle, title: "Other task" }], options,
+    ).projects.map(p => p.id)).toEqual([child.id, root.id]);
+  });
+
+  it("promotes a matching project across a filtered project intermediary", () => {
+    const root = makeProject({ id: 211, title: "Needle root", status: "backlog" });
+    const middle = makeProject({ id: 212, title: "Other story", status: "backlog", parentId: root.id });
+    const child = makeProject({ id: 213, title: "Needle child", status: "backlog", parentId: middle.id });
+    const inventory = selectLaterInventoryRoots([root, middle, child], [], {
+      query: "needle", scope: "all", currentMemberId: null,
+    });
+    expect(inventory.projects.map(p => p.id)).toEqual([child.id, root.id]);
+  });
+
+  it("does not suppress projects across an out-of-scope or stale task intermediary", () => {
+    const root = makeProject({ id: 221, title: "Root", status: "backlog" });
+    const middle = {
+      ...makeTask({ id: 222, title: "Task", projectId: root.id, effectiveOwnerId: 2 }),
+      inventoryParentId: root.id,
+    };
+    const child = makeProject({ id: 223, title: "Child", status: "backlog", parentId: middle.id });
+    expect(selectLaterInventoryRoots([root, child], [middle], {
+      query: "", scope: "mine", currentMemberId: 1,
+    }).projects.map(p => p.id)).toEqual([child.id, root.id]);
+    expect(selectLaterInventoryRoots([root, child], [middle], {
+      query: "", scope: "all", currentMemberId: 1, tasksComplete: false,
+    }).projects.map(p => p.id)).toEqual([child.id, root.id]);
+  });
+
   it("keeps active standalone tasks out and groups deferred roots without duplicating descendants", () => {
     const project = makeProject({
       id: 1,

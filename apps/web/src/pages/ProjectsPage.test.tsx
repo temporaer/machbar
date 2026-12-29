@@ -883,7 +883,7 @@ describe("ProjectsPage – workflow sections", () => {
   });
 
   it("retires an open Later child decision on access loss and restores it after a successful read", async () => {
-    const child = makeTask({ id: 506, title: "Open child", status: "actionable" });
+    const child = makeTask({ id: 506, title: "Open child", status: "actionable", parentTaskId: 505 });
     const parent = makeTask({
       id: 505,
       title: "Deferred parent",
@@ -923,10 +923,46 @@ describe("ProjectsPage – workflow sections", () => {
     await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
   });
 
+  it("retains the compact read but retires an open decision when scope changes", async () => {
+    const parent = { ...makeTask({ id: 516, title: "Compact parent", status: "someday" }), inventoryParentId: null };
+    const child = { ...makeTask({ id: 517, title: "Compact child", status: "actionable", parentTaskId: parent.id }), inventoryParentId: parent.id };
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+
+    renderWithProviders(<ProjectsPage />);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    const row = screen.getByText(parent.title).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toBeVisible();
+    const reads = mockedApi.searchTasks.mock.calls.length;
+    await userEvent.click(screen.getByRole("button", { name: "Projekte aller Personen anzeigen" }));
+    expect(mockedApi.searchTasks).toHaveBeenCalledTimes(reads);
+    expect(screen.getByText(parent.title)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
+  it("removes deferral metadata while an inline completion is acknowledged", async () => {
+    const task = { ...makeTask({ id: 518, title: "Deferred completion", status: "someday", effectivelyDeferred: true }), inventoryParentId: null };
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([task]);
+    mockedApi.completeTask.mockResolvedValue({ ...task, status: "done" });
+
+    const { container } = renderWithProviders(<ProjectsPage />);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    const row = container.querySelector<HTMLElement>('[data-workitem-id="518"]')!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(row.querySelector(".task-row-state-done")).toHaveTextContent("Erledigt"));
+    expect(row.querySelector(".task-row-meta")).not.toHaveTextContent("Später");
+    expect(row.querySelector(".task-row-meta")).not.toHaveTextContent("Durch Hierarchie zurückgestellt");
+    expect(row.querySelector(".task-row-main")).toHaveAttribute("aria-label", task.title);
+  });
+
   it("owns one child-policy prompt across grouped Later task outlines", async () => {
     const areaA = makeTag({ id: 507, name: "Area A", kind: "area" });
     const areaB = makeTag({ id: 508, name: "Area B", kind: "area" });
-    const child = makeTask({ id: 510, title: "Open child", status: "actionable" });
+    const child = makeTask({ id: 510, title: "Open child", status: "actionable", parentTaskId: 509 });
     const parent = makeTask({
       id: 509,
       title: "Deferred parent",
@@ -960,7 +996,7 @@ describe("ProjectsPage – workflow sections", () => {
   });
 
   it("uses the authorized descendant tree for a parent matched without its child", async () => {
-    const hiddenChild = makeTask({ id: 515, title: "Nonmatching open child", status: "actionable" });
+    const hiddenChild = makeTask({ id: 515, title: "Nonmatching open child", status: "actionable", parentTaskId: 514 });
     const matchingParent = makeTask({
       id: 514,
       title: "Matching deferred parent",
@@ -1034,22 +1070,24 @@ describe("ProjectsPage – workflow sections", () => {
     expect(childRow).toBeInTheDocument();
     expect(childRow?.querySelector(".task-row-main")).toHaveAttribute(
       "aria-label",
-      "Inherited active child — Später",
+      "Inherited active child — Durch Hierarchie zurückgestellt",
     );
     expect(screen.getByRole("heading", { name: "Später (2)" })).toBeInTheDocument();
   });
 
   it("does not render nested task descendants hidden by search or owner scope", async () => {
     window.localStorage.setItem("machbar:identity-member-id", "1");
-    const matchingChild = makeTask({ id: 841, title: "Needle child" });
+    const matchingChild = makeTask({ id: 841, title: "Needle child", parentTaskId: 840 });
     const hiddenOwnerChild = makeTask({
       id: 842,
+      parentTaskId: 840,
       title: "Needle other owner",
       status: "someday",
       effectiveOwnerId: 2,
     });
     const unmatchedChild = makeTask({
       id: 843,
+      parentTaskId: 840,
       title: "Unmatched child",
       status: "someday",
     });

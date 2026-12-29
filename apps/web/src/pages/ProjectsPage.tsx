@@ -36,6 +36,7 @@ import { selectLaterInventoryRoots } from "../lib/laterInventory";
 import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
 import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
 import { ChildPolicyPrompt } from "../components/ChildPolicyPrompt";
+import { WorkItemKeyboardNavMount } from "../components/WorkItemKeyboardNavMount";
 
 /**
  * The Vorhaben tab: current and terminal projects are user stories, and every
@@ -67,8 +68,8 @@ function ProjectsPageContent() {
     [currentMemberId],
   );
   const accessResource = useMemo(
-    () => ({ type: "view" as const, key: `projects-later:${currentMemberId}:${scope}` }),
-    [currentMemberId, scope],
+    () => ({ type: "view" as const, key: `projects-later:${currentMemberId}` }),
+    [currentMemberId],
   );
   const {
     data: tasks,
@@ -77,8 +78,8 @@ function ProjectsPageContent() {
     refreshError: tasksRefreshError,
     reload: reloadTasks,
   } = useAsync(
-    (signal) => api.searchTasks({ includeTerminal: true }, signal),
-    [currentMemberId, scope],
+    (signal) => api.searchTasks({ includeTerminal: true }, signal, true),
+    [currentMemberId],
     accessResource,
   );
   const { bump } = useRefresh();
@@ -120,7 +121,18 @@ function ProjectsPageContent() {
   };
 
   const allProjects = projects ?? [];
-  const allTasks = tasks ?? [];
+  const allTasks = useMemo(() => {
+    const source = tasks ?? [];
+    const items = source.map((task) => ({ ...task, children: [] as Task[] }));
+    const byId = new Map(items.map((task) => [task.id, task]));
+    for (const task of items) {
+      if (task.parentTaskId !== null) byId.get(task.parentTaskId)?.children.push(task);
+    }
+    for (const task of items) {
+      task.children.sort((a, b) => a.position - b.position || a.id - b.id);
+    }
+    return items;
+  }, [tasks]);
   const commandTasksById = useMemo(() => {
     const byId = new Map<number, Task>();
     const visit = (task: Task) => {
@@ -150,6 +162,7 @@ function ProjectsPageContent() {
     currentMemberId,
     locale,
     projectsComplete: projects !== null && refreshError === null,
+    tasksComplete: tasks !== null && tasksError === null && tasksRefreshError === null,
   });
   const laterProjects = laterInventory.projects;
   const laterTasks = laterInventory.tasks;
@@ -257,7 +270,9 @@ function ProjectsPageContent() {
       accessResource={accessResource}
       enabled={tasks !== null}
       readUnavailable={taskReadUnavailable}
+      interactionKey={scope}
     >
+    <WorkItemKeyboardNavMount />
     <div className="projects-page">
       <PageHeader
         title={strings.projects}

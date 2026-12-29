@@ -224,9 +224,15 @@ test("lists a deferred project beneath a deferred task separately and preserves 
   await expect(page.getByText(project.title)).toBeVisible();
   await expect(page.getByText(root.title)).toBeVisible();
 
+  let taskReads = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/search") taskReads += 1;
+  });
   await page.getByRole("button", { name: "Projekte aller Personen anzeigen" }).click();
   await expect(page.getByText(project.title)).toBeVisible();
   await expect(page.getByText(root.title)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Später (2)" })).toBeVisible();
+  expect(taskReads).toBe(0);
 
   const rootRow = page.locator(`[data-workitem-id="${root.id}"]`);
   await rootRow.getByRole("button", { name: new RegExp(root.title) }).click();
@@ -236,6 +242,96 @@ test("lists a deferred project beneath a deferred task separately and preserves 
   await childProject.click();
   await expect(page).toHaveURL(new RegExp(`#\\/projects\\/${project.id}$`));
   await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
+});
+
+test("promotes a story across a filtered mixed-role intermediary", async ({ page }) => {
+  const marker = randomUUID();
+  const rootResponse = await page.request.post("/api/projects", {
+    data: { title: `Needle ${marker} root` },
+  });
+  expect(rootResponse.status()).toBe(201);
+  const root = await rootResponse.json();
+  const taskResponse = await page.request.post("/api/tasks", {
+    data: { title: `Bridge ${marker}`, projectId: root.id, status: "actionable" },
+  });
+  expect(taskResponse.status()).toBe(201);
+  const task = await taskResponse.json();
+  const childTaskResponse = await page.request.post(`/api/tasks/${task.id}/children`, {
+    data: { title: `Needle ${marker} child`, status: "actionable" },
+  });
+  expect(childTaskResponse.status()).toBe(201);
+  const childTask = await childTaskResponse.json();
+  const stepResponse = await page.request.post(`/api/tasks/${childTask.id}/children`, {
+    data: { title: "Existing step", status: "actionable" },
+  });
+  expect(stepResponse.status()).toBe(201);
+  const childResponse = await page.request.post(`/api/tasks/${childTask.id}/convert-to-story`, {
+    data: { status: "backlog", expectedRevision: childTask.revision },
+  });
+  expect(childResponse.status()).toBe(201);
+  const child = await childResponse.json();
+
+  await openProjectsAfterIdentitySettles(page);
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Projekte (1)" })).toBeVisible();
+  await expect(page.getByText(child.title)).toHaveCount(0);
+  await page.getByLabel("Suchen").fill(`Needle ${marker}`);
+  await expect(page.getByRole("heading", { name: "Projekte (2)" })).toBeVisible();
+  await expect(page.getByText(child.title)).toBeVisible();
+  await page.locator(`[data-workitem-id="${child.id}"]`)
+    .getByRole("button", { name: child.title }).click();
+  await expect(page).toHaveURL(new RegExp(`#\\/projects\\/${child.id}$`));
+  await expect(page.getByRole("heading", { name: child.title })).toBeVisible();
+});
+
+test("Later keyboard navigation spans grouped task outlines", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Keyboard shortcuts are exercised on desktop.");
+  const marker = randomUUID();
+  const firstTag = await (await page.request.post("/api/tags", {
+    data: { name: `A ${marker}`, kind: "area" },
+  })).json();
+  const secondTag = await (await page.request.post("/api/tags", {
+    data: { name: `B ${marker}`, kind: "area" },
+  })).json();
+  const parent = await (await page.request.post("/api/tasks", {
+    data: { title: `Parent ${marker}`, status: "someday" },
+  })).json();
+  const child = await (await page.request.post(`/api/tasks/${parent.id}/children`, {
+    data: { title: `Child ${marker}`, status: "actionable" },
+  })).json();
+  const other = await (await page.request.post("/api/tasks", {
+    data: { title: `Other ${marker}`, status: "someday" },
+  })).json();
+  expect((await page.request.post(`/api/tasks/${parent.id}/tags`, { data: { tagId: firstTag.id } })).ok()).toBe(true);
+  expect((await page.request.post(`/api/tasks/${other.id}/tags`, { data: { tagId: secondTag.id } })).ok()).toBe(true);
+
+  await openProjectsAfterIdentitySettles(page);
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Später (2)" })).toBeVisible();
+  await page.getByRole("button", { name: /Gruppierung.*Keine/ }).click();
+  await page.getByRole("group", { name: "Gruppieren nach" }).getByRole("button", { name: "Bereich" }).click();
+  await page.getByRole("heading", { name: secondTag.name }).click();
+  await page.getByLabel("Suchen").blur();
+  const parentRow = page.locator(`[data-workitem-id="${parent.id}"]`);
+  const childRow = page.locator(`[data-workitem-id="${child.id}"]`);
+  const otherRow = page.locator(`[data-workitem-id="${other.id}"]`);
+  await page.keyboard.press("j");
+  await expect(parentRow.locator(".task-row-main").first()).toBeFocused();
+  await page.keyboard.press("h");
+  await expect(childRow).toHaveCount(0);
+  await page.keyboard.press("j");
+  await expect(parentRow.locator(".task-row-main").first()).toBeFocused();
+  await page.keyboard.press("l");
+  await expect(childRow).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(childRow.locator(".task-row-main")).toBeFocused();
+  await page.getByRole("heading", { name: secondTag.name }).click();
+  await page.keyboard.press("j");
+  await expect(otherRow.locator(".task-row-main")).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(childRow.locator(".task-row-main")).toBeFocused();
+  await page.keyboard.press("m");
+  await expect(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
 });
 
 test("Later task actions confirm in-view and are disabled after a stale task read", async ({ page, isMobile }) => {
@@ -273,7 +369,7 @@ test("Later task actions confirm in-view and are disabled after a stale task rea
   await expect(row).toBeVisible();
 
   let failedReads = 0;
-  await page.route("**/api/search?includeTerminal=true", async route => {
+  await page.route("**/api/search?includeTerminal=true&compact=true", async route => {
     failedReads += 1;
     await route.fulfill({
       status: 503,
@@ -286,7 +382,12 @@ test("Later task actions confirm in-view and are disabled after a stale task rea
   await expect(page.getByRole("alert")).toBeVisible();
   const laterSection = page.locator('[data-project-section="later"]');
   await expect(laterSection.locator("[inert]")).toHaveCount(1);
-  if (!isMobile) await row.locator(".task-row-checkbox").first().click({ force: true });
+  if (!isMobile) {
+    await page.getByLabel("Suchen").blur();
+    await page.keyboard.press("j");
+    await expect(row.locator(".task-row-main").first()).not.toBeFocused();
+    await row.locator(".task-row-checkbox").first().click({ force: true });
+  }
   expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("someday");
 });
 

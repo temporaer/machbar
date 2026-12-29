@@ -17,10 +17,12 @@ export function useViewTaskCommandEligibility({
   accessResource,
   enabled,
   readUnavailable,
+  interactionKey,
 }: {
   accessResource: ReadAccessResource;
   enabled: boolean;
   readUnavailable: boolean;
+  interactionKey?: unknown;
 }): {
   scope: TaskCommandEligibility;
   accessGeneration: number;
@@ -39,7 +41,7 @@ export function useViewTaskCommandEligibility({
       id: Symbol("view-command"),
       active: enabled && !readUnavailable && accessAvailable,
     }),
-    [accessAvailable, accessGeneration, accessResource],
+    [accessAvailable, accessGeneration, accessResource, interactionKey],
   );
   const capability = useMemo<TaskCommandEligibility>(() => ({
     id: scope.id,

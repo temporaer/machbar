@@ -1001,7 +1001,7 @@ When the person ends the reflection, provide a concise human-readable summary an
     oneWeek: "1 week",
     noDate: "No date",
   },
-  projectDeferQuestion: "How long should it stay under Later?",
+  projectDeferQuestion: "When would you like to reconsider this plan?",
   projectDeferWithoutRevisit: "Without revisit",
   projectDeferShortcutLabels: {
     tomorrow: "Tomorrow",

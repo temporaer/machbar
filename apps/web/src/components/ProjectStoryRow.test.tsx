@@ -988,7 +988,7 @@ describe("ProjectStoryRow – left-swipe/kebab command rail", () => {
       within(deferSheet).getByRole("heading", { name: "Wiedervorlage" }),
     ).toBeInTheDocument();
     expect(
-      within(deferSheet).getByText("Bis wann soll es unter Später bleiben?"),
+      within(deferSheet).getByText("Wann möchtest du das Vorhaben erneut prüfen?"),
     ).toBeInTheDocument();
     expect(
       within(deferSheet).queryByRole("button", { name: "+ Deadline hinzufügen" }),

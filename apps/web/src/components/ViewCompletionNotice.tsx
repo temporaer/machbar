@@ -46,21 +46,23 @@ export function ViewCompletionNotice({
   accessResource,
   enabled,
   readUnavailable,
+  interactionKey,
   children,
 }: {
   accessResource: ReadAccessResource;
   enabled: boolean;
   readUnavailable: boolean;
+  interactionKey?: unknown;
   children: ReactNode;
 }) {
   const strings = useStrings();
   const client = useQueryClient();
   const { registerCompletionFeedback, pendingIds } = useTaskActions();
   const { accessGeneration, accessAvailable, scope: commandEligibility } =
-    useViewTaskCommandEligibility({ accessResource, enabled, readUnavailable });
+    useViewTaskCommandEligibility({ accessResource, enabled, readUnavailable, interactionKey });
   const owner = useMemo<CompletionFeedbackOwner>(
     () => Symbol("view-completion"),
-    [accessGeneration, accessResource],
+    [accessGeneration, accessResource, interactionKey],
   );
   const available = enabled && accessAvailable;
   const availableRef = useRef(available);
@@ -70,31 +72,23 @@ export function ViewCompletionNotice({
   const pendingIdsRef = useRef(pendingIds);
   const deniedTaskIds = useRef(new Set<number>());
   const inlineTimers = useRef(new Map<number, { query: Query; timer: ReturnType<typeof setTimeout> }>());
-  const previousResource = useRef(accessResource);
-  const previousAccessGeneration = useRef(accessGeneration);
+  const previousLifetime = useRef({ accessResource, accessGeneration, interactionKey });
   noticeRef.current = notice;
   pendingIdsRef.current = pendingIds;
   availableRef.current = available;
   useLayoutEffect(() => {
-    if (previousResource.current === accessResource) return;
-    previousResource.current = accessResource;
+    const previous = previousLifetime.current;
+    if (previous.accessResource === accessResource &&
+        previous.accessGeneration === accessGeneration &&
+        previous.interactionKey === interactionKey) return;
+    previousLifetime.current = { accessResource, accessGeneration, interactionKey };
     deniedTaskIds.current.clear();
     noticeRef.current = null;
     setNotice(null);
     for (const { timer } of inlineTimers.current.values()) clearTimeout(timer);
     inlineTimers.current.clear();
     setInlineAcknowledgements(new Set());
-  }, [accessResource]);
-  useLayoutEffect(() => {
-    if (previousAccessGeneration.current === accessGeneration) return;
-    previousAccessGeneration.current = accessGeneration;
-    deniedTaskIds.current.clear();
-    noticeRef.current = null;
-    setNotice(null);
-    for (const { timer } of inlineTimers.current.values()) clearTimeout(timer);
-    inlineTimers.current.clear();
-    setInlineAcknowledgements(new Set());
-  }, [accessGeneration]);
+  }, [accessResource, accessGeneration, interactionKey]);
   useLayoutEffect(() => {
     if (!available) {
       noticeRef.current = null;

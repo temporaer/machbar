@@ -684,6 +684,33 @@ describe("TaskRow – calm shared card presentation", () => {
     mockedApi.updateTask.mockResolvedValue(makeTask());
   });
 
+  it.each([
+    ["de", "Durch Hierarchie zurückgestellt", "Später", "Verfügbarkeit unklar"],
+    ["en", "Deferred by hierarchy", "Later", "Availability unknown"],
+  ] as const)("presents inherited, explicit, unknown and terminal availability consistently in %s", async (locale, inherited, later, unknown) => {
+    const tasks = [
+      makeTask({ id: 1001, title: "Inherited", status: "actionable", effectivelyDeferred: true }),
+      makeTask({ id: 1002, title: "Explicit", status: "someday", effectivelyDeferred: true }),
+      makeTask({ id: 1003, title: "Unknown", status: "actionable", effectivelyDeferred: null }),
+      makeTask({ id: 1004, title: "Done", status: "done", effectivelyDeferred: true }),
+      makeTask({ id: 1005, title: "Cancelled", status: "cancelled", effectivelyDeferred: null }),
+    ];
+    const { container } = renderWithProviders(<TaskOutline tasks={tasks} emptyMessage="empty" />, { locale });
+    await screen.findByText("Inherited");
+    const row = (id: number) => container.querySelector<HTMLElement>(`[data-workitem-id="${id}"]`)!;
+    expect(row(1001).querySelector(".task-row-main")).toHaveAttribute("aria-label", `Inherited — ${inherited}`);
+    expect(row(1001).querySelector(".task-row-meta")).toHaveTextContent(inherited);
+    expect(row(1002).querySelector(".task-row-main")).toHaveAttribute("aria-label", `Explicit — ${later}`);
+    expect(within(row(1002)).getAllByText(later)).toHaveLength(1);
+    expect(row(1003).querySelector(".task-row-main")).toHaveAttribute("aria-label", `Unknown — ${unknown}`);
+    for (const id of [1004, 1005]) {
+      expect(row(id).querySelector(".task-row-meta")).not.toHaveTextContent(inherited);
+      expect(row(id).querySelector(".task-row-meta")).not.toHaveTextContent(unknown);
+      expect(row(id).querySelector(".task-row-main")?.getAttribute("aria-label")).not.toContain(inherited);
+      expect(row(id).querySelector(".task-row-main")?.getAttribute("aria-label")).not.toContain(unknown);
+    }
+  });
+
   it("uses the title/tag header and omits the routine actionable label", async () => {
     const task = makeTask({
       id: 20,

@@ -1383,17 +1383,22 @@ directly and searches project title/notes as well as tasks.
 `ProjectStoryRow` presentation and combines deferred projects with standalone
 deferred task roots in one collapsed-by-default **Später (Later)** section,
 grouped into projects and standalone tasks. It composes the existing
-`getProjects()` and `searchTasks({ includeTerminal: true })` reads; both
-projections expose the server-derived `effectivelyDeferred: boolean | null`.
+`getProjects()` and terminal-inclusive search reads; the latter opts into a
+compact flat projection whose direct parent is included only when visible.
+Plans rebuilds authorized task children for lifecycle commands without
+repeating subtrees in the response. Both projections expose the server-derived
+`effectivelyDeferred: boolean | null`.
 The nullable value preserves uncertainty when an ancestor is hidden from the
 viewer. The client treats only explicit `backlog`/`someday` status or confirmed
 effective deferral as Later work, and never uses an opaque ancestor to hide an
 otherwise visible item or disclose that ancestor.
 
-The inventory counts only visible roots: a deferred descendant is suppressed
-when its deferred ancestor is also visible, while a child whose parent is
-filtered out can be promoted as a root. An explicit task search remains
-discoverable even when its visible project also matches; with no search,
+The inventory counts only visible roots: a deferred project is suppressed
+when a continuous, viewer-visible, scope- and query-matching path reaches a
+deferred project root, while a child whose parent is filtered or opaque can
+be promoted as a root. Task roots do not suppress projects they cannot render;
+task descendants are deduplicated against visible task roots. An explicit task
+search remains discoverable even when its visible project also matches; with no search,
 project-owned tasks stay in the project hierarchy instead of duplicating
 project rows. Task roots reuse `TaskOutline`, pruning nested task rows by the
 same query and ownership scope as their roots. Nested projects remain reachable
@@ -1406,6 +1411,8 @@ Later. Scope and search filters apply to both groups, with unassigned household
 work retained in the default personal scope. If the task inventory read fails,
 the project list and its actions remain available, the error is retryable, and
 incomplete task data is not reported as an empty result.
+Changing only the local scope reuses the task read while retiring its
+scope-bound decisions and feedback; read failures still retire task commands.
 
 - **Right swipe / primary button** runs the status-appropriate next step: only `active → abschließen` and `backlog → aktivieren` have a primary/forward action. Completed and archived projects are terminal and offer no primary swipe — reopening and restoring are deliberate actions from the status rail instead, never the one-tap default. Activation remains available from Later, Review, Alles, and project detail where applicable. The button (`.story-row-primary`, `aria-label` = the action, or the disabled generic "Workflow-Schritt" glyph for terminal statuses) is the explicit non-gesture equivalent and stays available on touch.
 - **Left swipe / ⋯** asks what should happen next with the item, revealing up to three contextual interventions in one horizontal row. Lifecycle transitions remain in the separate right-swipe rail.

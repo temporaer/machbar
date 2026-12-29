@@ -12,6 +12,7 @@ export interface LaterInventoryOptions {
   currentMemberId: number | null;
   locale?: Locale;
   projectsComplete?: boolean;
+  tasksComplete?: boolean;
 }
 
 export interface LaterInventoryRoots {
@@ -53,15 +54,27 @@ function hasVisibleLaterProjectAncestor(
   projectId: number,
   laterProjectIds: ReadonlySet<number>,
   projectsById: ReadonlyMap<number, ProjectWithActions>,
+  visibleProjectIds: ReadonlySet<number>,
+  tasksById: ReadonlyMap<number, Task & { inventoryParentId?: number | null }>,
+  scope: ProjectVisibilityScope,
+  currentMemberId: number | null,
+  foldedQuery: string,
 ): boolean {
   const visited = new Set<number>([projectId]);
   let ancestorId = projectsById.get(projectId)?.parentId ?? null;
   while (ancestorId !== null && !visited.has(ancestorId)) {
-    const ancestor = projectsById.get(ancestorId);
-    if (!ancestor) return false;
-    if (laterProjectIds.has(ancestorId)) return true;
     visited.add(ancestorId);
-    ancestorId = ancestor.parentId;
+    const project = projectsById.get(ancestorId);
+    if (project) {
+      if (!visibleProjectIds.has(ancestorId)) return false;
+      if (laterProjectIds.has(ancestorId)) return true;
+      ancestorId = project.parentId;
+      continue;
+    }
+    const task = tasksById.get(ancestorId);
+    if (!task || !taskMatchesScope(task, scope, currentMemberId) ||
+        !taskMatchesQuery(task, foldedQuery)) return false;
+    ancestorId = task.inventoryParentId ?? null;
   }
   return false;
 }
@@ -121,6 +134,7 @@ export function selectLaterInventoryRoots(
     currentMemberId,
     locale = "de",
     projectsComplete = true,
+    tasksComplete = true,
   }: LaterInventoryOptions,
 ): LaterInventoryRoots {
   const foldedQuery = fold(query.trim());
@@ -159,6 +173,7 @@ export function selectLaterInventoryRoots(
 
   const projectsById = new Map(allProjects.map((project) => [project.id, project]));
   const tasksById = new Map(allTasks.map((task) => [task.id, task]));
+  const taskAncestors = tasksComplete ? tasksById : new Map<number, Task>();
   const laterProjectIds = new Set(laterProjects.map((project) => project.id));
   const laterTaskIds = new Set(laterTasks.map((task) => task.id));
   return {
@@ -168,6 +183,11 @@ export function selectLaterInventoryRoots(
           project.id,
           laterProjectIds,
           projectsById,
+          visibleProjectIds,
+          taskAncestors,
+          scope,
+          currentMemberId,
+          foldedQuery,
         ),
     ),
     tasks: laterTasks.filter(

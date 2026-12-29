@@ -1019,7 +1019,7 @@ export const api = {
     request<void>(`/integrations/mcp/agents/${id}`, {
       method: "DELETE",
     }),
-  searchTasks: (filters: SearchFilters, signal?: AbortSignal) =>
+  searchTasks: (filters: SearchFilters, signal?: AbortSignal, compact = false) =>
     request<Task[]>(
       `/search${query({
         text: filters.text,
@@ -1034,6 +1034,7 @@ export const api = {
         blocked: filters.blocked,
         externalWait: filters.externalWait,
         includeTerminal: filters.includeTerminal,
+        compact: compact || undefined,
         kinds: filters.kinds?.join(","),
       })}`,
       signal ? { signal } : undefined,
