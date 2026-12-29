@@ -267,7 +267,7 @@ test("Later task actions confirm in-view and are disabled after a stale task rea
     data: { status: "someday", expectedRevision: 2 },
   });
   expect(deferredResponse.ok()).toBe(true);
-  await page.reload();
+  await openProjectsAfterIdentitySettles(page);
   await page.getByLabel("Suchen").fill(marker);
   await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
   await expect(row).toBeVisible();
