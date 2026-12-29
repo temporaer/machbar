@@ -281,7 +281,7 @@ class SnapshotPublisher:
             self._entry.options.get("ai_task_entity_id"),
             self._entry.options.get("calendar_entity_id"),
         }
-        configured.update(self._registered_source_ids())
+        configured.update(self._source_ids)
         if not entity_id.startswith(("person.", "zone.")) and entity_id not in configured:
             return
         if (

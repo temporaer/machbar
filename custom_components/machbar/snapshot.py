@@ -23,6 +23,14 @@ from .const import (
 _ATTR_IN_ZONES = "in_zones"
 
 
+def valid_context_name(name: str) -> bool:
+    """Match the API's UTF-16 string-length limit."""
+    name = name.strip("\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680"
+                      "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+                      "\u2028\u2029\u202f\u205f\u3000\ufeff")
+    return bool(name) and len(name.encode("utf-16-le", errors="surrogatepass")) // 2 <= 255
+
+
 def _name(state: State) -> str:
     return str(state.attributes.get("friendly_name") or state.name)
 
@@ -100,8 +108,7 @@ def build_snapshot(
             raise ValueError("Invalid boolean context registration") from err
         source_key = ("registry", registry_id) if registry_id else ("unbound", entity_id)
         if (
-            not name
-            or not isinstance(entity_id, str)
+            not isinstance(entity_id, str)
             or (registry_id is not None and (not isinstance(registry_id, str) or not registry_id))
             or not entity_id.startswith(("binary_sensor.", "input_boolean."))
             or applicability not in ("household", "person")
@@ -120,6 +127,9 @@ def build_snapshot(
             raise ValueError("Invalid boolean context registration")
         seen_registration_ids.add(registration_id)
         seen_sources.add(source_key)
+        if not valid_context_name(name):
+            name = f"Invalid context ({registration_id})"
+            active = False
         current_entity_id = source_entity_id(hass, context) if active else None
         state = hass.states.get(current_entity_id) if current_entity_id else None
         state_value = (

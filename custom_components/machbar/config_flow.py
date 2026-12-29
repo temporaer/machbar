@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from uuid import uuid4
 from typing import Any
 
@@ -31,7 +32,7 @@ from .const import (
     CONF_BOOLEAN_CONTEXTS,
     CONF_RETIRED_BOOLEAN_CONTEXTS,
 )
-from .snapshot import source_entity_id
+from .snapshot import source_entity_id, valid_context_name
 
 
 def normalize_origin(value: str) -> str:
@@ -177,6 +178,8 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
             "notify": "Ja" if german else "Yes",
             "quiet": "Nein" if german else "No",
             "missing": "Quelle fehlt" if german else "Source missing",
+            "unbound": "Quelle nicht gebunden" if german else "Source unbound",
+            "invalid_name": "Name ungültig" if german else "Invalid name",
             "unknown": "Unbekannt" if german else "Unknown",
             "off": "Aus" if german else "Off",
             "on": "An" if german else "On",
@@ -189,10 +192,13 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
             entity_id = source_entity_id(self.hass, context)
             state = self.hass.states.get(entity_id) if entity_id else None
             source_state = (
-                labels["missing"]
+                labels["unbound"] if not context.get("source_registry_id")
+                else labels["missing"]
                 if state is None
                 else labels.get(state.state, state.state)
             )
+            if not valid_context_name(str(context.get("name", "")).strip()):
+                source_state += f' · {labels["invalid_name"]}'
             person_id = context.get("person_entity_id")
             applies = labels["household"]
             if context["applicability"] == "person":
@@ -256,8 +262,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         context: dict[str, Any] | None = None,
     ) -> vol.Schema:
         defaults = context or {}
-        return vol.Schema(
-            {
+        fields = {
                 vol.Required(
                     "entity_id",
                     default=source_entity_id(self.hass, defaults) or defaults.get("entity_id"),
@@ -285,7 +290,9 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                     default=defaults.get("notify_on_available", False),
                 ): selector.BooleanSelector(),
             }
-        )
+        if context is not None and source_entity_id(self.hass, context) is None:
+            fields[vol.Optional("confirm_source", default=False)] = selector.BooleanSelector()
+        return vol.Schema(fields)
 
     def _valid_context_input(
         self,
@@ -302,12 +309,17 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         person_id = user_input.get("person_entity_id") or None
         if not name:
             errors["name"] = "name_required"
+        elif not valid_context_name(name):
+            errors["name"] = "name_too_long"
+        previous_source = source_entity_id(self.hass, previous) if previous else None
+        unchanged = previous is not None and entity_id == (previous_source or previous.get("entity_id"))
+        selecting_source = not unchanged or user_input.get("confirm_source", False)
         if not entity_id.startswith(("binary_sensor.", "input_boolean.")):
             errors["entity_id"] = "invalid_entity"
-        elif self.hass.states.get(entity_id) is None and (
-            previous is None or entity_id != previous.get("entity_id")
-        ):
+        elif self.hass.states.get(entity_id) is None and selecting_source:
             errors["entity_id"] = "entity_missing"
+        elif selecting_source and er.async_get(self.hass).async_get(entity_id) is None:
+            errors["entity_id"] = "entity_unregistered"
         if any(
             (source_entity_id(self.hass, existing) or existing.get("entity_id")) == entity_id
             and existing.get("id") != (previous or {}).get("id")
@@ -317,7 +329,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         if applicability == "household" and person_id is not None:
             errors["person_entity_id"] = "person_not_applicable"
         elif applicability == "person":
-            if not isinstance(person_id, str) or not person_id.startswith("person."):
+            if not isinstance(person_id, str) or len(person_id) > 255 or not re.fullmatch(r"person\.[a-z0-9_]+", person_id):
                 errors["person_entity_id"] = "person_required"
             elif self.hass.states.get(person_id) is None and (
                 previous is None or person_id != previous.get("person_entity_id")
@@ -410,7 +422,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 old_source = source_entity_id(self.hass, current)
                 selected_source = user_input["entity_id"]
-                if selected_source != (old_source or current["entity_id"]) or not current.get("source_registry_id"):
+                if selected_source != (old_source or current["entity_id"]) or user_input.get("confirm_source", False):
                     source = er.async_get(self.hass).async_get(selected_source)
                     current["source_registry_id"] = source.id if source else None
                 current.update(

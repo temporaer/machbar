@@ -83,8 +83,13 @@ Sources are bound to their Home Assistant entity-registry identity, so renaming
 an entity does not switch the context to a different entity that reuses its old
 ID. Sources without a registry identity (including older registrations made
 before identity binding) remain unknown until explicitly edited to select a
-registered entity. Deleted registry entries also remain unknown; restoring a
-different entity requires an explicit edit.
+registered entity. New sources must have a registry identity. When repairing
+an unbound or missing source at the same entity ID, explicitly confirm binding
+in the edit form; editing a name alone never rebinds it. Deleted registry
+entries also remain unknown. Context names are limited to 255 UTF-16 units.
+An invalid legacy name remains in HA for repair; its snapshot uses a temporary
+inactive/unknown placeholder, preserving the registration identity and other
+snapshot data.
 
 Assign contexts in the existing task and project context pickers. Multiple
 required contexts use AND semantics and continue to inherit or override through

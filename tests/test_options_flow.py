@@ -131,7 +131,7 @@ async def test_options_manager_adds_edits_removes_and_restores_context(hass, ent
         assert entry.data["token"] == "t"
 
 
-async def test_context_add_edit_remove_and_restore_preserve_registration_id(hass):
+async def test_context_add_edit_remove_and_restore_preserve_registration_id(hass, entity_registry):
     registration = {
         "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
         "entity_id": "binary_sensor.solar",
@@ -150,6 +150,7 @@ async def test_context_add_edit_remove_and_restore_preserve_registration_id(hass
         },
     )
     hass.states.async_set("binary_sensor.solar", "off")
+    entity_registry.async_get_or_create("binary_sensor", "example", "pv", suggested_object_id="pv_surplus")
     hass.states.async_set("binary_sensor.pv_surplus", "on")
     hass.states.async_set("person.alex", "home")
     flow = MachbarOptionsFlow(entry)
@@ -229,4 +230,88 @@ async def test_context_options_reject_duplicate_sources_and_show_missing_sources
     assert result["type"] is FlowResultType.FORM
     assert result["errors"]["entity_id"] == "duplicate_entity"
     summary = await flow.async_step_contexts()
-    assert "Source missing" in summary["description_placeholders"]["registered_contexts"]
+    assert "Source unbound" in summary["description_placeholders"]["registered_contexts"]
+
+
+async def test_manager_rejects_unregistered_and_overlong_sources_without_saving(hass, entity_registry):
+    source = entity_registry.async_get_or_create("binary_sensor", "example", "pv", suggested_object_id="pv")
+    hass.states.async_set(source.entity_id, "on")
+    hass.states.async_set("binary_sensor.unregistered", "on")
+    entry = MockConfigEntry(domain=DOMAIN, data={"origin": "http://x", "token": "t"})
+    entry.add_to_hass(hass)
+    with patch("custom_components.machbar.async_setup_entry", AsyncMock(return_value=True)):
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "contexts"})
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "add_context"})
+        payload = {"entity_id": "binary_sensor.unregistered", "name": "PV", "applicability": "household", "notify_on_available": False}
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], payload)
+        assert result["errors"]["entity_id"] == "entity_unregistered"
+        assert not entry.options.get(CONF_BOOLEAN_CONTEXTS)
+        payload["entity_id"] = "binary_sensor.missing"
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], payload)
+        assert result["errors"]["entity_id"] == "entity_missing"
+        assert not entry.options.get(CONF_BOOLEAN_CONTEXTS)
+        payload.update(entity_id=source.entity_id, applicability="person", person_entity_id="person.missing")
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], payload)
+        assert result["errors"]["person_entity_id"] == "person_missing"
+        assert not entry.options.get(CONF_BOOLEAN_CONTEXTS)
+        payload.pop("person_entity_id")
+        payload["applicability"] = "household"
+        payload.update(entity_id=source.entity_id, name="😀" * 128)
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], payload)
+        assert result["errors"]["name"] == "name_too_long"
+        assert not entry.options.get(CONF_BOOLEAN_CONTEXTS)
+        payload["name"] = "😀" * 127 + "x"
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], payload)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["name"] == payload["name"]
+        before = dict(entry.options[CONF_BOOLEAN_CONTEXTS][0])
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "contexts"})
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "edit_context"})
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"registration_id": before["id"]})
+        payload["name"] = "x" * 256
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], payload)
+        assert result["errors"]["name"] == "name_too_long"
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0] == before
+
+
+async def test_manager_unbound_same_id_requires_explicit_repair(hass, entity_registry):
+    source = entity_registry.async_get_or_create("binary_sensor", "example", "new", suggested_object_id="solar")
+    hass.states.async_set(source.entity_id, "on")
+    registration = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92", "entity_id": source.entity_id,
+        "name": "Old", "applicability": "household", "person_entity_id": None,
+        "notify_on_available": False,
+    }
+    entry = MockConfigEntry(domain=DOMAIN, data={"origin": "http://x", "token": "t"}, options={CONF_BOOLEAN_CONTEXTS: [registration]})
+    entry.add_to_hass(hass)
+    with patch("custom_components.machbar.async_setup_entry", AsyncMock(return_value=True)):
+        async def edit(confirm):
+            menu = await hass.config_entries.options.async_init(entry.entry_id)
+            await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "contexts"})
+            await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "edit_context"})
+            await hass.config_entries.options.async_configure(menu["flow_id"], {"registration_id": registration["id"]})
+            return await hass.config_entries.options.async_configure(menu["flow_id"], {
+                "entity_id": source.entity_id, "name": "Renamed", "applicability": "household",
+                "notify_on_available": False, "confirm_source": confirm,
+            })
+        result = await edit(False)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert not entry.options[CONF_BOOLEAN_CONTEXTS][0].get("source_registry_id")
+        result = await edit(True)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == source.id
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["id"] == registration["id"]
+
+        entity_registry.async_remove(source.entity_id)
+        hass.states.async_remove(source.entity_id)
+        replacement = entity_registry.async_get_or_create("binary_sensor", "example", "replacement", suggested_object_id="other")
+        entity_registry.async_update_entity(replacement.entity_id, new_entity_id=source.entity_id)
+        hass.states.async_set(source.entity_id, "on")
+        result = await edit(False)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == source.id
+        result = await edit(True)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == replacement.id

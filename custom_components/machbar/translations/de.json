@@ -146,7 +146,8 @@
           "name": "Machbar-Kontextname",
           "applicability": "Gilt für",
           "person_entity_id": "Home-Assistant-Person",
-          "notify_on_available": "Bei neu verfügbarer Arbeit benachrichtigen"
+          "notify_on_available": "Bei neu verfügbarer Arbeit benachrichtigen",
+          "confirm_source": "Ausgewählte Quelle mit diesem Kontext verbinden"
         }
       },
       "remove_context": {
@@ -166,8 +167,10 @@
       "ai_task_no_generate_data": "Die ausgewählte AI-Task-Entität unterstützt keine strukturierte Datengenerierung.",
       "calendar_not_writable": "Der ausgewählte Kalender kann keine Termine erstellen.",
       "name_required": "Gib einen Namen für diesen Kontext ein.",
+      "name_too_long": "Verwende einen Namen mit höchstens 255 UTF-16-Einheiten.",
       "invalid_entity": "Wähle eine binary_sensor- oder input_boolean-Entität.",
       "entity_missing": "Die ausgewählte Entität ist nicht vorhanden.",
+      "entity_unregistered": "Wähle eine Entität mit stabiler Home-Assistant-Entitätsregister-Identität.",
       "duplicate_entity": "Diese Entität ist bereits registriert oder stillgelegt. Stelle ihren Kontext wieder her oder bearbeite ihn.",
       "person_required": "Wähle eine Home-Assistant-Person aus.",
       "person_missing": "Die ausgewählte Home-Assistant-Person ist nicht vorhanden.",

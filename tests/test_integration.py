@@ -163,6 +163,23 @@ def test_snapshot_refreshes_observation_time_without_a_state_change(hass):
     )
 
 
+def test_invalid_legacy_names_do_not_poison_snapshot_or_modify_options(hass):
+    registration = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92", "entity_id": "binary_sensor.pv",
+        "name": "😀" * 128, "applicability": "household", "person_entity_id": None,
+        "notify_on_available": True,
+    }
+    retired = {**registration, "id": "f1f48dad-e98a-47eb-a464-c18303164596", "entity_id": "binary_sensor.old"}
+    entry = MockConfigEntry(domain=DOMAIN, data={"origin": "http://x", "token": "t"},
+        options={CONF_BOOLEAN_CONTEXTS: [registration], "retired_boolean_contexts": [retired]})
+    hass.states.async_set("zone.home", "0", {"friendly_name": "Home"})
+    snapshot = build_snapshot(hass, entry)
+    assert snapshot["contexts"][0]["externalId"] == "zone.home"
+    assert [item["registrationId"] for item in snapshot["booleanContexts"]] == [registration["id"], retired["id"]]
+    assert all(not item["active"] and item["state"] == "unknown" and len(item["name"]) <= 255 for item in snapshot["booleanContexts"])
+    assert registration["name"] == "😀" * 128 and retired["name"] == "😀" * 128
+
+
 def test_snapshot_tracks_registry_identity_after_rename_and_id_reuse(hass, entity_registry):
     source = entity_registry.async_get_or_create(
         "binary_sensor", "example", "original", suggested_object_id="solar"
@@ -284,8 +301,12 @@ async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass, e
     ):
         await publisher.async_start()
         push.reset_mock()
-        hass.states.async_set("input_boolean.unregistered", "on")
-        await hass.async_block_till_done()
+        with patch.object(publisher, "_registered_source_ids", wraps=publisher._registered_source_ids) as lookup:
+            for index in range(50):
+                hass.states.async_set(f"sensor.unrelated_{index}", "on")
+            hass.states.async_set("input_boolean.unregistered", "on")
+            await hass.async_block_till_done()
+            lookup.assert_not_called()
         push.assert_not_awaited()
 
         hass.states.async_set("input_boolean.pv_surplus", "on")

@@ -13,6 +13,8 @@ import pytest
 
 from custom_components.machbar.client import MachbarClient, InvalidAuth
 from custom_components.machbar.const import PROTOCOL_VERSION
+from custom_components.machbar.snapshot import build_snapshot
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED") == "1",
@@ -94,6 +96,28 @@ async def test_python_client_rejects_real_api_invalid_auth(live_api):
     client = MachbarClient(session, origin, "invalid_test_token")
     with pytest.raises(InvalidAuth):
         await client.next_request(0)
+
+
+async def test_invalid_legacy_names_do_not_block_real_snapshot_ingestion(live_api, hass):
+    session, origin = live_api
+    async with session.post(origin + "/api/integrations/home-assistant/pairing-code", json={}) as response:
+        code = (await response.json())["code"]
+    pairing = await MachbarClient(session, origin).pair(code)
+    registration = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+        "entity_id": "binary_sensor.pv", "name": "😀" * 128,
+        "applicability": "household", "person_entity_id": None, "notify_on_available": True,
+    }
+    entry = MockConfigEntry(domain="machbar", data={}, options={
+        "boolean_contexts": [registration],
+        "retired_boolean_contexts": [{**registration, "id": "f1f48dad-e98a-47eb-a464-c18303164596", "entity_id": "binary_sensor.old"}],
+    })
+    hass.states.async_set("zone.home", "0", {"friendly_name": "Home"})
+    snapshot = build_snapshot(hass, entry)
+    assert len(snapshot["booleanContexts"]) == 2
+    assert all(not context["active"] and context["state"] == "unknown" for context in snapshot["booleanContexts"])
+    await MachbarClient(session, origin, pairing["token"]).push_snapshot(snapshot)
+    assert entry.options["boolean_contexts"][0]["name"] == "😀" * 128
 
 
 async def test_python_occurrence_client_preserves_completed_history_and_week_identity(live_api):
