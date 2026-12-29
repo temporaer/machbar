@@ -243,6 +243,18 @@ export function applyHomeAssistantSnapshot(
     const priorContextsByExternalId = new Map(
       priorContexts.map((context) => [context.externalId, context]),
     );
+    if (
+      snapshot.booleanContexts?.some((context) => {
+        const previous = priorContextsByExternalId.get(`ha-boolean:${context.registrationId}`);
+        if (!previous || !isFresh(previous.observedAt, now)) return false;
+        const previousTime = new Date(previous.observedAt!).getTime();
+        const incomingTime = new Date(context.observedAt).getTime();
+        return incomingTime < previousTime ||
+          (incomingTime === previousTime && context.state !== previous.state);
+      })
+    ) {
+      return;
+    }
     const priorPeople = tx
       .select()
       .from(schema.homeAssistantPeople)

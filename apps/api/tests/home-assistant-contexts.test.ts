@@ -104,6 +104,10 @@ describe("Home Assistant physical contexts", () => {
       expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
       expect(ctx.handle.db.select().from(schema.homeAssistantIntegrations).get()!.lastUpdateAt).toBe(integration.lastUpdateAt);
     }
+    const partialReplay = snapshot(base + 1000, "off");
+    partialReplay.booleanContexts[0]!.observedAt = new Date(base - 1000).toISOString();
+    expect((await post("/api/integrations/home-assistant/context", partialReplay, token)).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
   });
 
   it("inherits, overrides, and clears project context requirements", async () => {

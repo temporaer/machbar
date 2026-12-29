@@ -53,7 +53,7 @@ test("registered boolean context is selectable, gates Today, and stays separate 
   const registrationId = randomUUID();
   const signalName = `PV surplus ${registrationId.slice(0, 8)}`;
   let observedSequence = 0;
-  const publish = async (state: "on" | "off") => {
+  const publish = async (state: "on" | "off" | "unknown", active = true) => {
     const observedAt = new Date(Date.now() + observedSequence++).toISOString();
     const response = await page.request.post(`${root}/context`, {
       headers: { authorization: ["Bearer", token].join(" ") },
@@ -80,7 +80,7 @@ test("registered boolean context is selectable, gates Today, and stays separate 
             applicability: "household",
             personExternalId: null,
             notifyOnAvailable: false,
-            active: true,
+            active,
             state,
             observedAt,
           },
@@ -155,9 +155,12 @@ test("registered boolean context is selectable, gates Today, and stays separate 
     const saved = await (await page.request.get(`/api/tasks/${task.id}`)).json();
     return saved.effectiveContexts.map((context: { name: string }) => context.name);
   }).toEqual([signalName]);
-  await expect(picker.getByRole("button", { name: "Schließen", exact: true })).toBeEnabled();
+  await expect(picker.locator("button.btn", { hasText: "Schließen" })).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(picker).toHaveCount(0);
+  const taskDetails = page.getByRole("dialog", { name: "Details", exact: true });
+  await taskDetails.getByRole("button", { name: "Schließen", exact: true }).click();
+  await expect(taskDetails).toHaveCount(0);
 
   await publish("off");
   const offCatalog = await (await page.request.get(`${root}/status`)).json();
@@ -169,11 +172,31 @@ test("registered boolean context is selectable, gates Today, and stays separate 
     await page.request.get(`/api/agenda/today?scope=mine&memberId=${member.id}`)
   ).json();
   expect(JSON.stringify(offAgenda)).not.toContain(title);
+  await page.goto("/#/waiting");
+  await expect(page.getByText(title, { exact: true })).toBeVisible();
   await page.goto("/#/today");
   await page.reload();
   await expect(page.getByText(title, { exact: true })).toHaveCount(0);
   await publish("on");
   await page.reload();
+  await expect(page.getByText(title, { exact: true })).toBeVisible();
+  await page.goto("/#/waiting");
+  await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+
+  await publish("unknown", false);
+  await page.goto(`/#/tasks/${task.id}`);
+  await page.getByRole("button", { name: new RegExp(signalName) }).click();
+  const retiredPicker = page.getByRole("dialog", { name: "Kontexte", exact: true });
+  await expect(retiredPicker.getByRole("button", {
+    name: `${signalName} (inaktiv)`,
+    exact: true,
+  })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(retiredPicker).toHaveCount(0);
+  const details = page.getByRole("dialog", { name: "Details", exact: true });
+  await details.getByRole("button", { name: "Schließen", exact: true }).click();
+  await expect(details).toHaveCount(0);
+  await page.goto("/#/today");
   await expect(page.getByText(title, { exact: true })).toBeVisible();
 
   await page.goto("/#/more/integrations/home-assistant");

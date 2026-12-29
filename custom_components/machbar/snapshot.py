@@ -82,7 +82,7 @@ def build_snapshot(
     options = entry.options if entry else {}
     boolean_contexts: list[dict[str, Any]] = []
     seen_registration_ids: set[str] = set()
-    seen_entity_ids: set[str] = set()
+    seen_sources: set[tuple[str, str]] = set()
     registrations = [
         *((context, True) for context in options.get(CONF_BOOLEAN_CONTEXTS, [])),
         *((context, False) for context in options.get(CONF_RETIRED_BOOLEAN_CONTEXTS, [])),
@@ -92,14 +92,17 @@ def build_snapshot(
             registration_id = str(UUID(context["id"]))
             name = str(context["name"]).strip()
             entity_id = context["entity_id"]
+            registry_id = context.get("source_registry_id")
             applicability = context["applicability"]
             person_entity_id = context.get("person_entity_id")
             notify = context["notify_on_available"]
         except (AttributeError, KeyError, TypeError, ValueError) as err:
             raise ValueError("Invalid boolean context registration") from err
+        source_key = ("registry", registry_id) if registry_id else ("unbound", entity_id)
         if (
             not name
             or not isinstance(entity_id, str)
+            or (registry_id is not None and (not isinstance(registry_id, str) or not registry_id))
             or not entity_id.startswith(("binary_sensor.", "input_boolean."))
             or applicability not in ("household", "person")
             or (applicability == "person") != (person_entity_id is not None)
@@ -112,11 +115,11 @@ def build_snapshot(
             )
             or not isinstance(notify, bool)
             or registration_id in seen_registration_ids
-            or entity_id in seen_entity_ids
+            or source_key in seen_sources
         ):
             raise ValueError("Invalid boolean context registration")
         seen_registration_ids.add(registration_id)
-        seen_entity_ids.add(entity_id)
+        seen_sources.add(source_key)
         current_entity_id = source_entity_id(hass, context) if active else None
         state = hass.states.get(current_entity_id) if current_entity_id else None
         state_value = (

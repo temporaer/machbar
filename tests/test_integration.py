@@ -183,12 +183,20 @@ def test_snapshot_tracks_registry_identity_after_rename_and_id_reuse(hass, entit
     )
     old_id = source.entity_id
     entity_registry.async_update_entity(old_id, new_entity_id="binary_sensor.renamed")
-    entity_registry.async_get_or_create(
+    hass.states.async_remove(old_id)
+    replacement = entity_registry.async_get_or_create(
         "binary_sensor", "example", "replacement", suggested_object_id="solar"
     )
+    assert replacement.entity_id == old_id
     hass.states.async_set(old_id, "off")
     hass.states.async_set("binary_sensor.renamed", "on")
     assert build_snapshot(hass, entry)["booleanContexts"][0]["state"] == "on"
+    entry.options[CONF_BOOLEAN_CONTEXTS].append({
+        **entry.options[CONF_BOOLEAN_CONTEXTS][0],
+        "id": "f1f48dad-e98a-47eb-a464-c18303164596",
+        "source_registry_id": replacement.id,
+    })
+    assert [context["state"] for context in build_snapshot(hass, entry)["booleanContexts"]] == ["on", "off"]
     entity_registry.async_remove("binary_sensor.renamed")
     assert build_snapshot(hass, entry)["booleanContexts"][0]["state"] == "unknown"
 
