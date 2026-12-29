@@ -9,7 +9,12 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.machbar import SnapshotPublisher, async_setup_entry
-from custom_components.machbar.client import CannotConnect, InvalidAuth
+from custom_components.machbar.client import (
+    ApplicationError,
+    CannotConnect,
+    InvalidAuth,
+    UnsupportedVersion,
+)
 from custom_components.machbar.const import CONF_BOOLEAN_CONTEXTS, DOMAIN
 from custom_components.machbar.snapshot import build_snapshot
 
@@ -431,6 +436,88 @@ async def test_events_and_heartbeat_preserve_retry_head_and_backoff(hass, entity
         assert push.await_args_list[0].args[0] == push.await_args_list[1].args[0]
         assert push.await_args_list[3].args[0]["allowTransitionNotifications"] is False
         assert push.await_args_list[3].args[0]["observedAt"] > original_head["observedAt"]
+        await publisher.async_stop()
+
+
+async def test_permanent_snapshot_rejection_drops_only_the_rejected_head(
+    hass, entity_registry
+):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
+    publisher = SnapshotPublisher(hass, entry)
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    snapshots = []
+
+    async def push(snapshot):
+        snapshots.append(snapshot)
+        if len(snapshots) == 1:
+            first_started.set()
+            await release_first.wait()
+            raise ApplicationError("invalid_snapshot")
+
+    with patch(
+        "custom_components.machbar.client.MachbarClient.push_snapshot",
+        AsyncMock(),
+    ):
+        await publisher.async_start()
+        publisher._async_push = push
+        publisher._scheduled_push(None)
+        await first_started.wait()
+        hass.states.async_set(source.entity_id, "on")
+        release_first.set()
+        await hass.async_block_till_done()
+        assert len(snapshots) == 2
+        assert snapshots[0] is not snapshots[1]
+        assert snapshots[0]["allowTransitionNotifications"] is False
+        assert snapshots[1]["booleanContexts"][0]["state"] == "on"
+        assert publisher._cancel_retry is None
+        assert not publisher._queued_snapshots
+        await publisher.async_stop()
+
+
+@pytest.mark.parametrize(
+    ("failure", "reauth"),
+    [(InvalidAuth(), True), (UnsupportedVersion(), False)],
+)
+async def test_terminal_snapshot_errors_stop_publisher(failure, reauth, hass):
+    publisher = SnapshotPublisher(hass, _entry())
+    with (
+        patch(
+            "custom_components.machbar.client.MachbarClient.push_snapshot",
+            AsyncMock(),
+        ),
+        patch.object(publisher._entry, "async_start_reauth") as start_reauth,
+    ):
+        await publisher.async_start()
+        publisher._async_push = AsyncMock(side_effect=failure)
+        publisher._scheduled_push(None)
+        await hass.async_block_till_done()
+
+        assert publisher._stopped is True
+        assert publisher._cancel_listener is None
+        assert publisher._cancel_refresh is None
+        if reauth:
+            start_reauth.assert_called_once_with(hass)
+        else:
+            start_reauth.assert_not_called()
         await publisher.async_stop()
 
 

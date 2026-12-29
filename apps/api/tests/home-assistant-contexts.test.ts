@@ -83,6 +83,23 @@ describe("Home Assistant physical contexts", () => {
     }
   });
 
+  it("allows all supported poll versions before snapshots while rejecting unsupported versions", async () => {
+    const token = (await connect()).token;
+    const poll = (version: number, tokenValue = token) =>
+      ctx.app.inject({
+        method: "GET",
+        url: `/api/integrations/home-assistant/requests/next?protocolVersion=${version}&waitSeconds=0`,
+        headers: { authorization: ["Bearer", tokenValue].join(" ") },
+      });
+
+    expect((await poll(4)).statusCode).toBe(204);
+    expect((await poll(3)).statusCode).toBe(204);
+    const unsupported = await poll(5);
+    expect(unsupported.statusCode).toBe(400);
+    expect(unsupported.json().error.code).toBe("unsupported_protocol_version");
+    expect((await poll(4, "invalid-token")).statusCode).toBe(401);
+  });
+
   it("does not apply older or duplicate snapshots or refresh their freshness", async () => {
     const token = (await connect()).token;
     const base = Date.now();
