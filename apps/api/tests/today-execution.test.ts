@@ -17,7 +17,7 @@ const inside: AvailabilityRule = {
 const outside: AvailabilityRule = { ...inside, match: "outside" };
 const flatten = (tasks: Task[]): Task[] => tasks.flatMap(task => [task, ...flatten(task.children)]);
 const roots = (agenda: ReturnType<typeof buildAgenda>) =>
-  [agenda.overdue, agenda.dueToday, agenda.planned, agenda.revisit, agenda.dueSoon, agenda.shared, agenda.unscheduled].flat();
+  [agenda.overdue, agenda.dueToday, agenda.missedPlans, agenda.planned, agenda.revisit, agenda.dueSoon, agenda.shared, agenda.unscheduled].flat();
 const ids = (agenda: ReturnType<typeof buildAgenda>) => flatten(roots(agenda)).map(task => task.id);
 
 // These are compiled read invariants: fixture rows deliberately include states
@@ -156,6 +156,18 @@ describe("Today execution eligibility across task and project containers", () =>
     expect(agenda.dueToday[0]?.children).toEqual([]);
     expect(agenda.overdue[0]?.children.map(item => item.id)).toEqual([ready.id]);
     expect(ids(agenda)).toEqual([child.id, ready.id, parent.id]);
+    expect(new Set(ids(agenda)).size).toBe(ids(agenda).length);
+  });
+
+  it("keeps independently missed parent and child attention unique with ordinary descendants", () => {
+    const parent = task({ title: "Missed parent", scheduledDate: "2026-07-12" });
+    const child = task({ title: "Missed child", parentTaskId: parent.id, scheduledDate: "2026-07-11" });
+    const ready = task({ title: "Ready descendant", parentTaskId: child.id });
+    const agenda = compile();
+    expect(agenda.missedPlans.map(item => item.id)).toEqual([child.id, parent.id]);
+    expect(agenda.missedPlans.find(item => item.id === parent.id)?.children).toEqual([]);
+    expect(agenda.missedPlans.find(item => item.id === child.id)?.children.map(item => item.id)).toEqual([ready.id]);
+    expect(ids(agenda).sort()).toEqual([parent.id, child.id, ready.id].sort());
     expect(new Set(ids(agenda)).size).toBe(ids(agenda).length);
   });
 

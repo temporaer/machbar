@@ -52,6 +52,7 @@ const mockedDeletePendingShareTarget = vi.mocked(deletePendingShareTarget);
 const mockedReadPendingShareTarget = vi.mocked(readPendingShareTarget);
 
 const emptyAgenda = {
+  missedPlans: [],
   projects: [],
   planned: [],
   overdue: [],

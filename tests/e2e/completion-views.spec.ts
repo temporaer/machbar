@@ -59,6 +59,24 @@ async function completeRow(page: Page, taskId: number, mobile: boolean) {
   await touch.detach();
 }
 
+test("missed plans remain distinct from hard deadlines and can be completed", async ({ page, isMobile }) => {
+  const task = await createTask(page, `Missed ${randomUUID()}`, { scheduledDate: "2000-01-02" });
+  const deadline = await createTask(page, `Deadline ${randomUUID()}`, { scheduledDate: "2000-01-02", dueDate: "2000-01-03" });
+  await page.goto("/#/today");
+  const missedSection = page.locator(".section").filter({ has: page.getByText("Verpasste Planung", { exact: true }) });
+  const row = missedSection.locator(`[data-workitem-id="${task.id}"]`);
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("Geplant für:");
+  await expect(row).toContainText("02.01.2000");
+  await expect(page.locator(`[data-workitem-id="${deadline.id}"]`)).toHaveCount(1);
+  const deadlineRow = page.locator(`[data-workitem-id="${deadline.id}"]`);
+  await expect(deadlineRow).toContainText("Geplant für:");
+  await expect(deadlineRow).toContainText("Fällig:");
+  await completeRow(page, task.id, isMobile);
+  await expect.poll(async () => (await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("done");
+  expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).scheduledDate).toBe("2000-01-02");
+});
+
 const views = [
   {
     name: "Today",

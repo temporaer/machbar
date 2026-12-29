@@ -118,6 +118,7 @@ describe("Heute agenda: query-derived planned + blocked revisit reminders", () =
   }
 
   const bucketKeys = [
+    "missedPlans",
     "planned",
     "overdue",
     "dueToday",
@@ -229,7 +230,7 @@ describe("Heute agenda: query-derived planned + blocked revisit reminders", () =
     );
   });
 
-  it("places today's plan in planned and an expired one-off plan in available work", async () => {
+  it("distinguishes missed, current and future one-off plans", async () => {
     await createTask({ title: "Heute geplant", scheduledDate: today });
     await createTask({ title: "Gestern geplant, noch offen", scheduledDate: yesterday });
     await createTask({ title: "Erst morgen geplant", scheduledDate: tomorrow });
@@ -238,7 +239,8 @@ describe("Heute agenda: query-derived planned + blocked revisit reminders", () =
     const plannedTitles = titlesOf(agenda.planned);
     expect(plannedTitles).toContain("Heute geplant");
     expect(plannedTitles).not.toContain("Gestern geplant, noch offen");
-    expect(titlesOf(agenda.shared)).toContain("Gestern geplant, noch offen");
+    expect(titlesOf(agenda.missedPlans)).toContain("Gestern geplant, noch offen");
+    expect(titlesOf(agenda.shared)).not.toContain("Gestern geplant, noch offen");
     expect(plannedTitles).not.toContain("Erst morgen geplant");
 
     // The future-scheduled task doesn't land in planned (or any date-based
@@ -267,7 +269,7 @@ describe("Heute agenda: query-derived planned + blocked revisit reminders", () =
       expect(agenda.missedPlans).toEqual([
         expect.objectContaining({ id: missed.id, scheduledDate: yesterday }),
       ]);
-      const all = [...agenda.missedPlans, ...bucketKeys.flatMap((key) => agenda[key])];
+      const all = bucketKeys.flatMap((key) => agenda[key]);
       expect(all.filter((task) => task.id === missed.id)).toHaveLength(1);
       expect(all.filter((task) => task.id === deadline.id)).toHaveLength(1);
       expect((date === today ? agenda.dueToday : agenda.overdue)).toContainEqual(
@@ -276,6 +278,54 @@ describe("Heute agenda: query-derived planned + blocked revisit reminders", () =
     }
     expect(ctx.handle.sqlite.serialize()).toEqual(before);
     vi.setSystemTime(new Date(TEST_NOW));
+  });
+
+  it.each(["clear", "reschedule", "complete", "cancel"])(
+    "removes a missed plan after explicit %s",
+    async (resolution) => {
+      const task = await createTask({ title: resolution, scheduledDate: yesterday });
+      expect((await getAgenda()).missedPlans.map((item: { id: number }) => item.id)).toContain(task.id);
+      const response = resolution === "clear" || resolution === "reschedule"
+        ? await ctx.app.inject({
+            method: "PATCH", url: `/api/tasks/${task.id}`,
+            payload: { expectedRevision: task.revision, scheduledDate: resolution === "clear" ? null : tomorrow },
+          })
+        : await ctx.app.inject({
+            method: "POST", url: `/api/tasks/${task.id}/${resolution}`,
+            payload: { expectedRevision: task.revision },
+          });
+      expect(response.statusCode, response.body).toBe(200);
+      const agenda = await getAgenda();
+      expect(agenda.missedPlans.map((item: { id: number }) => item.id)).not.toContain(task.id);
+      const read = await ctx.app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
+      expect(read.json().scheduledDate).toBe(
+        resolution === "clear" ? null : resolution === "reschedule" ? tomorrow : yesterday,
+      );
+    },
+  );
+
+  it("treats a blocked missed plan as attention, while waiting, deferred and recurring work retain their semantics", async () => {
+    const dependency = await createTask({ title: "Blocker" });
+    const blocked = await createTask({ title: "Blocked plan", scheduledDate: yesterday });
+    await addDependency(blocked.id, dependency.id);
+    const waiting = await createTask({ title: "Waiting plan", scheduledDate: yesterday });
+    await addExternalWait(waiting.id);
+    const deferred = await createTask({ title: "Deferred plan", scheduledDate: yesterday, status: "someday" });
+    const recurring = await createTask({
+      title: "Recurring", scheduledDate: yesterday, repeatAfterDays: 7, allowedDeviationDays: 2,
+    });
+    const revisit = insertTestTask(ctx.handle.db, { title: "Missed and revisit", scheduledDate: yesterday, revisitAt: `${yesterday}T08:00:00Z`, dueDate: tomorrow });
+    const agenda = await getAgenda();
+    expect(agenda.missedPlans).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: blocked.id, blocked: true, executable: false }),
+      expect.objectContaining({ id: revisit.id }),
+    ]));
+    for (const task of [waiting, deferred, recurring]) {
+      expect(agenda.missedPlans.map((item: { id: number }) => item.id)).not.toContain(task.id);
+    }
+    expect(agenda.planned).toContainEqual(expect.objectContaining({ id: recurring.id }));
+    expect(agenda.revisit).not.toContainEqual(expect.objectContaining({ id: revisit.id }));
+    expect(agenda.dueSoon).not.toContainEqual(expect.objectContaining({ id: revisit.id }));
   });
 
   it("includes assigned actionable tasks without a scheduled date", async () => {

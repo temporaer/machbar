@@ -168,7 +168,7 @@ describe("effective deferral read projections", () => {
     expect(await read()).toEqual(unknownAcknowledged);
   });
 
-  it("keeps actual deadlines and reconsideration, but not past one-off plans", () => {
+  it("keeps deadlines under deferral and restores missed-plan attention after activation", () => {
     const db = ctx.handle.db;
     const parkedProject = db.insert(schema.workItems).values({ role: "story", title: "Parked due", status: "backlog", dueDate: today, revisitAt: now }).returning().get();
     const parkedTask = db.insert(schema.workItems).values({ role: "task", title: "Parked task due", status: "backlog", dueDate: today }).returning().get();
@@ -176,7 +176,7 @@ describe("effective deferral read projections", () => {
     const past = db.insert(schema.workItems).values({ role: "task", title: "Past plan", status: "active", scheduledDate: "2026-09-06" }).returning().get();
     const future = db.insert(schema.workItems).values({ role: "task", title: "Future plan", status: "active", scheduledDate: "2026-09-08" }).returning().get();
     db.update(schema.workItems).set({ status: "backlog" }).where(eq(schema.workItems.id, past.id)).run();
-    expect(buildAgenda(Graph.load(db, today, undefined, now), { today, now }).planned.map((task) => task.id)).not.toContain(past.id);
+    expect(buildAgenda(Graph.load(db, today, undefined, now), { today, now }).missedPlans.map((task) => task.id)).not.toContain(past.id);
     db.update(schema.workItems).set({ status: "active" }).where(eq(schema.workItems.id, past.id)).run();
     const graph = Graph.load(db, today, undefined, now);
     expect(graph.tasksById.get(past.id)?.scheduledDate).toBe("2026-09-06");
@@ -187,7 +187,8 @@ describe("effective deferral read projections", () => {
     expect(agenda.dueToday.find((task) => task.id === parkedTask.id)?.effectivelyDeferred).toBe(true);
     expect(agenda.dueToday.map((task) => task.id)).toContain(recurring.id);
     expect(agenda.planned.map((task) => task.id)).not.toContain(past.id);
-    expect(agenda.shared.map((task) => task.id)).toContain(past.id);
+    expect(agenda.missedPlans.map((task) => task.id)).toContain(past.id);
+    expect(agenda.shared.map((task) => task.id)).not.toContain(past.id);
     expect([...agenda.planned, ...agenda.shared].map((task) => task.id)).not.toContain(future.id);
     expect(buildReviewItems(graph, { today, now }).map((item) => item.reason)).toContain("backlog_revisit_reached");
     const week = buildWeekAgenda(graph, { start: today, today });

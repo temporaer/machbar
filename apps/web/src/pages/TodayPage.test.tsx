@@ -47,6 +47,7 @@ const mockedApi = vi.mocked(api, true);
 function makeEmptyAgenda(): Agenda {
   return {
     projects: [],
+    missedPlans: [],
     planned: [],
     overdue: [],
     dueToday: [],
@@ -289,6 +290,7 @@ describe("TodayPage", () => {
       ...makeEmptyAgenda(),
       overdue: [makeTask({ id: 501, title: "Overdue task" })],
       dueToday: [makeTask({ id: 502, title: "Due today task" })],
+      missedPlans: [makeTask({ id: 508, title: "Missed task", projectTitle: "House project", scheduledDate: "2020-01-02", priority: null })],
       planned: [makeTask({ id: 503, title: "Planned task" })],
       revisit: [makeTask({ id: 504, title: "Revisit task" })],
       dueSoon: [makeTask({ id: 505, title: "Due soon task" })],
@@ -303,12 +305,17 @@ describe("TodayPage", () => {
     const orderedLabels = [
       screen.getByText("Überfällig"),
       screen.getByText("Heute fällig"),
+      screen.getByText("Verpasste Planung"),
       screen.getByText("Für heute geplant"),
       screen.getByText("Wiedervorlage"),
       screen.getByText("Bald fällig"),
       screen.getByText(/Weitere machbare Aufgaben/),
       screen.getByText(/Heute erledigt/),
     ];
+    const missedRow = screen.getByRole("button", { name: "Missed task — House project" }).closest("[data-workitem-id]")!;
+    expect(missedRow).toHaveTextContent("House project");
+    expect(missedRow).toHaveTextContent(/Geplant für:.*02\.01\.2020/);
+    expect(missedRow).not.toHaveTextContent("Dringend");
     expect(
       orderedLabels.every(
         (label, index) =>

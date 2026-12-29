@@ -316,8 +316,12 @@ selection.
 Shared and self-assigned tasks remain unlabeled, and household views list each
 task once.
 
-Urgent overdue and due-today deadlines precede planned work; planned work
-precedes due Wiedervorlagen, which precede upcoming deadlines. Each task appears
+Urgent overdue and due-today deadlines precede **Verpasste Planung**: an open,
+actionable one-off task whose planned day has passed remains there until it is
+completed, cancelled, rescheduled, or its plan is cleared. Its original planned
+date remains visible; this is attention, not a deadline or an automatic plan for
+today. Missed plans precede planned work, which precedes due Wiedervorlagen and
+upcoming deadlines. A task in a hard-deadline section retains both dates. Each task appears
 in only one section, while its row retains secondary deadline, revisit, and
 external-wait context. A due revisit exposes the next decision directly:
 start work today (clearing the revisit and scheduling today atomically), open
@@ -347,6 +351,10 @@ Optional physical-context requirements come from Home Assistant. Fresh known
 presence can hide otherwise executable work from Today; unavailable work appears
 under **Kontext** in Waiting and returns automatically. Missing, stale, unknown,
 or unmapped presence fails open.
+Like today's explicit plans, missed plans remain visible as attention when their
+physical context is unavailable or dependencies block them, without becoming
+executable. An unavailable execution window, effective deferral, or direct
+external wait excludes them from missed-plan attention.
 
 The goal is not to display every open task. Ordinary unscheduled project work
 is pulled in canonical outline order: **Meine** selects the first action owned
@@ -365,7 +373,8 @@ the same agenda eligibility rules as Heute;
 unlike Heute's "today" framing, Week's window can be paged forward/back, but
 like Heute it carries overdue deadlines and reached reconsideration dates forward
 instead of losing those attention signals. A past one-off planned date does not
-become an execution backlog; recurring occurrences retain their normal
+become an execution backlog or a Week placement; Today shows it separately as
+missed planning attention. Recurring occurrences retain their normal
 completion-relative behavior. The stored source date is never mutated by this
 projection and stays visible on the card as metadata. Effective deferral excludes
 scheduled execution and unplanned work, while real deadlines and reconsideration

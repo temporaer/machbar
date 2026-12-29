@@ -65,6 +65,7 @@ function createLocalStorageMock() {
 const localStorageMock = createLocalStorageMock();
 
 const emptyAgenda = {
+  missedPlans: [],
   projects: [],
   planned: [],
   overdue: [],

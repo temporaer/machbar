@@ -212,7 +212,7 @@ export function TodayPage() {
     "missedPlans" | "planned" | "overdue" | "dueToday" | "dueSoon",
     AttentionTone
   > = {
-    missedPlans: "available",
+    missedPlans: "missed-plan",
     planned: "planned",
     overdue: "overdue",
     dueToday: "due-today",

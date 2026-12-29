@@ -7,6 +7,7 @@ import { addIsoCalendarDays } from "./naturalDate";
  */
 export type AttentionTone =
   | "planned"
+  | "missed-plan"
   | "overdue"
   | "due-today"
   | "due-soon"

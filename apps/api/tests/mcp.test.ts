@@ -2638,6 +2638,39 @@ describe("MCP integration", () => {
     }
   });
 
+  it("projects missed plans consistently with Today for the selected member", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Missed plan", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      scheduledDate: "2026-09-20",
+    });
+    insertTestTask(ctx.handle.db, {
+      title: "Other plan", ownerMemberId: other.id, ownerInheritanceMode: "explicit",
+      scheduledDate: "2026-09-20",
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const apiResult = await ctx.app.inject({
+        method: "GET", url: `/api/agenda/today?date=2026-09-21&memberId=${member.id}&scope=mine`,
+      });
+      expect(apiResult.statusCode).toBe(200);
+      const today = await client.callTool({
+        name: "machbar_today", arguments: { date: "2026-09-21", memberId: member.id },
+      });
+      expect(today.isError).not.toBe(true);
+      const result = (today.structuredContent as { result: { missedPlans: Array<{ id: number; scheduledDate: string }> } }).result;
+      expect(result.missedPlans).toEqual([
+        expect.objectContaining({ id: task.id, scheduledDate: "2026-09-20" }),
+      ]);
+      expect(result.missedPlans.map(({ id, scheduledDate }) => ({ id, scheduledDate })))
+        .toEqual(apiResult.json().missedPlans.map(({ id, scheduledDate }: { id: number; scheduledDate: string }) => ({ id, scheduledDate })));
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it.each(["owned", "shared"] as const)("retains a due project's independently due %s next action in MCP Today", async (owner) => {
     const member = await createMember();
     const project = insertTestProject(ctx.handle.db, {
