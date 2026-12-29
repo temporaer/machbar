@@ -271,6 +271,7 @@ function ProjectsPageContent() {
       enabled={tasks !== null}
       readUnavailable={taskReadUnavailable}
       interactionKey={scope}
+      sharedAcrossInteractions
     >
     <WorkItemKeyboardNavMount />
     <div className="projects-page">

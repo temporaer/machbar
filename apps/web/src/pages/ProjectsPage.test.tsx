@@ -985,6 +985,35 @@ describe("ProjectsPage – workflow sections", () => {
     expect(row.querySelector(".task-row-main")).toHaveAttribute("aria-label", task.title);
   });
 
+  it.each(["before", "after"] as const)("keeps a completed task inert across a scope change %s the response until its read catches up", async (order) => {
+    const task = { ...makeTask({ id: 519, title: "Completion across scopes", status: "someday" }), inventoryParentId: null };
+    let commit!: (value: typeof task) => void;
+    let releaseRead!: (value: typeof task[]) => void;
+    let completed = false;
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(async () => completed
+      ? new Promise(resolve => { releaseRead = resolve; })
+      : [task]);
+    mockedApi.completeTask.mockImplementation(() => new Promise(resolve => { commit = resolve; }));
+
+    const { container } = renderWithProviders(<ProjectsPage />);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    const row = container.querySelector<HTMLElement>('[data-workitem-id="519"]')!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    if (order === "before") await userEvent.click(screen.getByRole("button", { name: "Projekte aller Personen anzeigen" }));
+    completed = true;
+    await act(async () => { commit({ ...task, status: "done", revision: task.revision + 1 }); });
+    await waitFor(() => expect(row.querySelector(".task-row-state-done")).toHaveTextContent("Erledigt"));
+    if (order === "after") await userEvent.click(screen.getByRole("button", { name: "Projekte aller Personen anzeigen" }));
+    expect(row.querySelector(".task-row-state-done")).toHaveTextContent("Erledigt");
+    expect(row.querySelector<HTMLButtonElement>(".task-row-checkbox")).toBeDisabled();
+    await waitFor(() => expect(releaseRead).toBeDefined(), { timeout: 5000 });
+    expect(row.querySelector<HTMLButtonElement>(".task-row-checkbox")).toBeDisabled();
+    await act(async () => { releaseRead([{ ...task, status: "done", revision: task.revision + 1 }]); });
+    await waitFor(() => expect(container.querySelector('[data-workitem-id="519"]')).not.toBeInTheDocument());
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+  }, 8000);
+
   it("owns one child-policy prompt across grouped Later task outlines", async () => {
     const areaA = makeTag({ id: 507, name: "Area A", kind: "area" });
     const areaB = makeTag({ id: 508, name: "Area B", kind: "area" });

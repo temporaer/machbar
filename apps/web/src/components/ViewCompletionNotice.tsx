@@ -47,12 +47,14 @@ export function ViewCompletionNotice({
   enabled,
   readUnavailable,
   interactionKey,
+  sharedAcrossInteractions = false,
   children,
 }: {
   accessResource: ReadAccessResource;
   enabled: boolean;
   readUnavailable: boolean;
   interactionKey?: unknown;
+  sharedAcrossInteractions?: boolean;
   children: ReactNode;
 }) {
   const strings = useStrings();
@@ -60,9 +62,10 @@ export function ViewCompletionNotice({
   const { registerCompletionFeedback, pendingIds } = useTaskActions();
   const { accessGeneration, accessAvailable, scope: commandEligibility } =
     useViewTaskCommandEligibility({ accessResource, enabled, readUnavailable, interactionKey });
+  const feedbackKey = sharedAcrossInteractions ? undefined : interactionKey;
   const owner = useMemo<CompletionFeedbackOwner>(
     () => Symbol("view-completion"),
-    [accessGeneration, accessResource, interactionKey],
+    [accessGeneration, accessResource, feedbackKey],
   );
   const available = enabled && accessAvailable;
   const availableRef = useRef(available);
@@ -72,7 +75,7 @@ export function ViewCompletionNotice({
   const pendingIdsRef = useRef(pendingIds);
   const deniedTaskIds = useRef(new Set<number>());
   const inlineTimers = useRef(new Map<number, { query: Query; timer: ReturnType<typeof setTimeout> }>());
-  const previousLifetime = useRef({ accessResource, accessGeneration, interactionKey });
+  const previousLifetime = useRef({ accessResource, accessGeneration, feedbackKey });
   noticeRef.current = notice;
   pendingIdsRef.current = pendingIds;
   availableRef.current = available;
@@ -80,15 +83,15 @@ export function ViewCompletionNotice({
     const previous = previousLifetime.current;
     if (previous.accessResource === accessResource &&
         previous.accessGeneration === accessGeneration &&
-        previous.interactionKey === interactionKey) return;
-    previousLifetime.current = { accessResource, accessGeneration, interactionKey };
+        previous.feedbackKey === feedbackKey) return;
+    previousLifetime.current = { accessResource, accessGeneration, feedbackKey };
     deniedTaskIds.current.clear();
     noticeRef.current = null;
     setNotice(null);
     for (const { timer } of inlineTimers.current.values()) clearTimeout(timer);
     inlineTimers.current.clear();
     setInlineAcknowledgements(new Set());
-  }, [accessResource, accessGeneration, interactionKey]);
+  }, [accessResource, accessGeneration, feedbackKey]);
   useLayoutEffect(() => {
     if (!available) {
       noticeRef.current = null;
@@ -134,6 +137,7 @@ export function ViewCompletionNotice({
           const startTimer = (taskId: number) => inlineTimers.current.set(taskId, {
             query: sourceQuery,
             timer: setTimeout(() => {
+              if (sharedAcrossInteractions) return;
               inlineTimers.current.delete(taskId);
               setInlineAcknowledgements(current => {
                 const next = new Set(current);
@@ -162,12 +166,14 @@ export function ViewCompletionNotice({
     registerCompletionFeedback,
     strings,
     client,
-    accessResource,
+    sharedAcrossInteractions,
   ]);
   useLayoutEffect(() => {
     const unsubscribe = client.getQueryCache().subscribe(event => {
       if (event.type !== "updated") return;
-      if (event.query.state.fetchStatus === "fetching") {
+      if (sharedAcrossInteractions
+        ? event.action.type === "success"
+        : event.query.state.fetchStatus === "fetching") {
         const retiredIds: number[] = [];
         for (const [taskId, entry] of inlineTimers.current) {
           if (entry.query !== event.query) continue;
@@ -193,7 +199,7 @@ export function ViewCompletionNotice({
       }
     });
     return unsubscribe;
-  }, [client]);
+  }, [client, sharedAcrossInteractions]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => {
