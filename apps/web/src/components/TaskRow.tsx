@@ -69,6 +69,8 @@ export interface TaskRowProps {
   attentionTone?: AttentionTone;
   /** Calendar date used by the loaded Today agenda projection. */
   attentionDate?: string;
+  /** Viewer-authorized task data used by lifecycle decisions independently of the rendered tree projection. */
+  commandTasks?: ReadonlyMap<number, Task>;
 }
 
 /** Short, status-like label for the primary-swipe reveal background. */
@@ -99,6 +101,7 @@ export function TaskRow({
   compactDescendants = false,
   attentionTone,
   attentionDate,
+  commandTasks,
 }: TaskRowProps) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -135,6 +138,7 @@ export function TaskRow({
   const busy = isPending(taskProp.id) || outlineRefreshing || inlineCompletionAcknowledged;
 
   const task = taskProp;
+  const commandTask = commandTasks?.get(taskProp.id) ?? taskProp;
   const isReference = task.kind === "reference";
   const displayedStatus = attentionTone && inlineCompletionAcknowledged ? "done" : task.status;
   const classifiedEmphasis = !isReference && attentionTone &&
@@ -288,7 +292,7 @@ export function TaskRow({
     disabled: busy || organize?.activeId != null || isReference,
     onPrimary: () => dispatch({
       type: "task.primaryAction",
-      task,
+      task: commandTask,
       // Primary swipe means "complete" for actionable tasks, but clarify for
       // captured tasks and reopen for terminal ones. Only completion uses the
       // inline acknowledgement.
@@ -434,7 +438,7 @@ export function TaskRow({
               className={`task-row-checkbox${isDone ? " done" : ""}${isCancelled ? " cancelled" : ""}`}
               aria-label={isDone || isCancelled ? strings.reopen : strings.done}
               disabled={busy}
-              onClick={() => dispatch({ type: "task.toggleDone", task, inlineCompletion: true })}
+              onClick={() => dispatch({ type: "task.toggleDone", task: commandTask, inlineCompletion: true })}
             >
               {isDone ? "✓" : isCancelled ? "×" : ""}
             </button>
@@ -687,7 +691,7 @@ export function TaskRow({
               aria-current={task.status === status ? "true" : undefined}
               onClick={() => {
                 scope.setOpenLifecycle(null);
-                dispatch({ type: "task.setStatus", task, status });
+                dispatch({ type: "task.setStatus", task: commandTask, status });
               }}
             >
               {strings.taskStatusLabels[status]}
@@ -725,6 +729,7 @@ export function TaskRow({
               parentTask={task}
               depth={depth + 1}
               compactDescendants={compactDescendants}
+              {...(commandTasks ? { commandTasks } : {})}
               {...(attentionTone ? { attentionTone } : {})}
               {...(attentionDate ? { attentionDate } : {})}
             />
@@ -737,6 +742,7 @@ export function TaskRow({
                   parentTask={task}
                   depth={depth + 1}
                   compactDescendants={compactDescendants}
+                  {...(commandTasks ? { commandTasks } : {})}
                   {...(attentionTone ? { attentionTone } : {})}
                   {...(attentionDate ? { attentionDate } : {})}
                 />

@@ -1476,6 +1476,7 @@ When the person ends the reflection, provide a concise human-readable summary an
   laterSection: (count: number) => `Later (${count})`,
   laterSectionIncomplete: "Later (incomplete inventory)",
   laterInventoryPartial: "Part of the inventory is still loading; displayed items and counts may be incomplete.",
+  laterInventoryFailed: "Part of the inventory could not be loaded; displayed items and counts may be incomplete.",
   laterInventoryStale: "Refresh failed; displayed items and counts may be out of date.",
   laterProjectsGroup: (count: number) => `Plans (${count})`,
   laterTasksGroup: (count: number) => `Standalone tasks (${count})`,

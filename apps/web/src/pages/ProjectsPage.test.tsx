@@ -796,7 +796,7 @@ describe("ProjectsPage – workflow sections", () => {
     expect(await screen.findByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
     expect(await screen.findByText(standalone.title)).toBeInTheDocument();
     expect(screen.queryByText(projectTask.title)).not.toBeInTheDocument();
-    expect(screen.getByText("Ein Teil des Bestands wird noch geladen; angezeigte Einträge und Anzahl sind möglicherweise unvollständig.")).toBeVisible();
+    expect(screen.getByText("Ein Teil des Bestands konnte nicht geladen werden; angezeigte Einträge und Anzahl sind möglicherweise unvollständig.")).toBeVisible();
     expect(screen.getByText("Projects unavailable")).toBeVisible();
   });
 
@@ -826,6 +826,34 @@ describe("ProjectsPage – workflow sections", () => {
     await userEvent.click(retries[0]!);
     await waitFor(() => expect(screen.getByRole("heading", { name: "Später (1)" })).toBeVisible());
     expect(screen.queryByText("Der angezeigte Bestand ist veraltet; angezeigte Einträge und Anzahl können veraltet sein.")).not.toBeInTheDocument();
+  });
+
+  it("does not classify a task as standalone against stale project membership", async () => {
+    const staleProject = makeProject({ id: 512, title: "Previously loaded plan", status: "backlog" });
+    const newlyProjectOwnedTask = makeTask({
+      id: 513,
+      title: "Task in an unseen project",
+      projectId: 999,
+      status: "someday",
+    });
+    let failRefresh = false;
+    mockedApi.getProjects.mockImplementation(async () => {
+      if (failRefresh) throw new Error("Project refresh unavailable");
+      return [staleProject];
+    });
+    mockedApi.searchTasks.mockImplementation(async () => failRefresh ? [newlyProjectOwnedTask] : []);
+
+    renderWithProviders(
+      <>
+        <ProjectsPage />
+        <RefreshTrigger onRefresh={() => { failRefresh = true; }} />
+      </>,
+    );
+    expect(await screen.findByText(staleProject.title)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    expect(await screen.findByText("Project refresh unavailable")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+    expect(screen.queryByText(newlyProjectOwnedTask.title)).not.toBeInTheDocument();
   });
 
   it("keeps Later task lifecycle commands unavailable after a stale task refresh", async () => {
@@ -928,6 +956,36 @@ describe("ProjectsPage – workflow sections", () => {
     fireEvent.click(screen.getByRole("heading", { name: "Area A" }));
     expect(prompt).toBeInTheDocument();
     await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+  });
+
+  it("uses the authorized descendant tree for a parent matched without its child", async () => {
+    const hiddenChild = makeTask({ id: 515, title: "Nonmatching open child", status: "actionable" });
+    const matchingParent = makeTask({
+      id: 514,
+      title: "Matching deferred parent",
+      status: "someday",
+      children: [hiddenChild],
+    });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([matchingParent, hiddenChild]);
+    mockedApi.completeTask.mockResolvedValue(matchingParent);
+
+    const { container } = renderWithProviders(<ProjectsPage />);
+    fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "matching deferred parent" } });
+    await screen.findByRole("heading", { name: "Später (1)" });
+    expect(screen.queryByText(hiddenChild.title)).not.toBeInTheDocument();
+    const row = container.querySelector<HTMLElement>('[data-workitem-id="514"]')!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+
+    const prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    expect(screen.getAllByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toHaveLength(1);
+    await userEvent.click(within(prompt).getByRole("button", { name: /^Abbrechen$/ }));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const nextPrompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(nextPrompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
     await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
   });
 

@@ -51,6 +51,8 @@ export interface TaskOutlineProps {
   attentionDate?: string;
   /** Render the shared child-policy prompt here; compiled multi-outline views may own it once above their groups. */
   renderChildPolicyPrompt?: boolean;
+  /** Viewer-authorized task data used by lifecycle decisions independently of the rendered tree projection. */
+  commandTasks?: ReadonlyMap<number, Task>;
 }
 
 export function TaskOutline({
@@ -65,6 +67,7 @@ export function TaskOutline({
   attentionTone,
   attentionDate,
   renderChildPolicyPrompt = true,
+  commandTasks,
 }: TaskOutlineProps) {
   const strings = useStrings();
   const taskActions = useTaskActions();
@@ -90,6 +93,7 @@ export function TaskOutline({
         {roots.map(task => {
           const row = <TaskRow task={task} parentTask={null} depth={0}
             showRevisitDate={showRevisitDate} compactDescendants={compactDescendants}
+            {...(commandTasks ? { commandTasks } : {})}
             {...(attentionTone ? { attentionTone } : {})}
             {...(attentionDate ? { attentionDate } : {})} />;
           return <OutlineOrganizeProvider key={task.id} value={actualIds.has(task.id) ? organize.value : null}>{row}</OutlineOrganizeProvider>;

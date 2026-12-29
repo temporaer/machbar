@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
+const memberIds = new WeakMap<Page, number>();
+
 async function completeTaskRow(page: Page, taskId: number, mobile: boolean) {
   const row = page.locator(`[data-workitem-id="${taskId}"]`).first();
   await expect(row).toBeVisible();
@@ -32,9 +34,11 @@ test.beforeEach(async ({ page }) => {
   const member = await (await page.request.post("/api/members", {
     data: { name: `Conversion ${randomUUID()}` },
   })).json();
+  memberIds.set(page, member.id);
   await page.addInitScript(id => {
     localStorage.setItem("machbar:identity-member-id", String(id));
     localStorage.setItem("machbar:locale", "de");
+    sessionStorage.setItem("machbar:today-scope", "mine");
   }, member.id);
 });
 
@@ -301,3 +305,88 @@ test("grouped Later completion owns one child decision and preserves descendants
   expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status).toBe("done");
   expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
 });
+
+for (const filteredBy of ["search", "owner scope"] as const) {
+  for (const action of ["complete", "cancel"] as const) {
+    test(`${action} prompts for an open child hidden by ${filteredBy}`, async ({ page, isMobile }) => {
+      const marker = randomUUID();
+      const currentMemberId = memberIds.get(page)!;
+      const otherMemberResponse = await page.request.post("/api/members", {
+        data: { name: `Other owner ${marker}` },
+      });
+      expect(otherMemberResponse.status()).toBe(201);
+      const otherMember = await otherMemberResponse.json();
+      const parentResponse = await page.request.post("/api/tasks", {
+        data: {
+          title: `Deferred parent ${marker}`,
+          status: "someday",
+          ownerMemberId: currentMemberId,
+          ownerInheritanceMode: "explicit",
+        },
+      });
+      expect(parentResponse.status()).toBe(201);
+      const parent = await parentResponse.json();
+      const childResponse = await page.request.post(`/api/tasks/${parent.id}/children`, {
+        data: {
+          title: filteredBy === "search" ? `Hidden child ${randomUUID()}` : `Other-owned child ${marker}`,
+          status: "actionable",
+          ...(filteredBy === "owner scope"
+            ? { ownerMemberId: otherMember.id, ownerInheritanceMode: "explicit" }
+            : {}),
+        },
+      });
+      expect(childResponse.status()).toBe(201);
+      const child = await childResponse.json();
+
+      await page.goto("/#/projects");
+      if (filteredBy === "search") await page.getByLabel("Suchen").fill(marker);
+      const later = page.getByRole("heading", { name: "Später (1)" });
+      await expect(later).toBeVisible();
+      const laterSection = page.locator('[data-project-section="later"]');
+      if (!(await laterSection.evaluate(element => (element as HTMLDetailsElement).open))) {
+        await later.click();
+      }
+      const parentRow = page.locator(`[data-workitem-id="${parent.id}"]`).first();
+      await expect(parentRow).toBeVisible();
+      await expect(page.getByText(child.title)).toHaveCount(0);
+
+      const beginAction = async () => {
+        if (action === "complete") {
+          await completeTaskRow(page, parent.id, isMobile);
+          return;
+        }
+        await parentRow.getByRole("button", { name: parent.title }).click();
+        const detail = page.getByRole("dialog", { name: "Details", exact: true });
+        await detail.getByRole("button", { name: /^Status / }).click();
+        await detail.getByRole("button", { name: "Verwerfen", exact: true }).click();
+      };
+
+      await beginAction();
+      let prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+      await expect(prompt).toHaveCount(1);
+      await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+      await expect(prompt).toHaveCount(0);
+      if (action === "cancel") {
+        await page.getByRole("button", { name: "Schließen", exact: true }).click();
+      }
+      expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status).toBe("someday");
+      expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
+
+      await beginAction();
+      prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+      await expect(prompt).toHaveCount(1);
+      const mutationPath = `/api/tasks/${parent.id}/${action === "complete" ? "complete" : "cancel"}`;
+      const mutation = page.waitForResponse(response =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === mutationPath,
+      );
+      await prompt.getByRole("button", {
+        name: action === "complete" ? /Nur diese Aufgabe erledigen/ : /Nur diese Aufgabe verwerfen/,
+      }).click();
+      expect((await mutation).ok()).toBe(true);
+      await expect(prompt).toHaveCount(0);
+      expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status)
+        .toBe(action === "complete" ? "done" : "cancelled");
+      expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
+    });
+  }
+}

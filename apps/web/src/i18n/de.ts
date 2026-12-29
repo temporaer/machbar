@@ -1421,6 +1421,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   laterSection: (count: number) => `Später (${count})`,
   laterSectionIncomplete: "Später (Bestand unvollständig)",
   laterInventoryPartial: "Ein Teil des Bestands wird noch geladen; angezeigte Einträge und Anzahl sind möglicherweise unvollständig.",
+  laterInventoryFailed: "Ein Teil des Bestands konnte nicht geladen werden; angezeigte Einträge und Anzahl sind möglicherweise unvollständig.",
   laterInventoryStale: "Die Aktualisierung ist fehlgeschlagen; angezeigte Einträge und Anzahl können veraltet sein.",
   laterProjectsGroup: (count: number) => `Projekte (${count})`,
   laterTasksGroup: (count: number) => `Einzelaufgaben (${count})`,

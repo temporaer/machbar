@@ -1,5 +1,5 @@
 import { localizedErrorMessage } from "../lib/errorMessage";
-import type { Tag } from "@machbar/shared";
+import type { Tag, Task } from "@machbar/shared";
 import type { ProjectWithActions, CreationIntent } from "../lib/api";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -121,6 +121,16 @@ function ProjectsPageContent() {
 
   const allProjects = projects ?? [];
   const allTasks = tasks ?? [];
+  const commandTasksById = useMemo(() => {
+    const byId = new Map<number, Task>();
+    const visit = (task: Task) => {
+      if (byId.has(task.id)) return;
+      byId.set(task.id, task);
+      task.children.forEach(visit);
+    };
+    allTasks.forEach(visit);
+    return byId;
+  }, [allTasks]);
 
   const now = new Date();
   const filteredProjects = filterAndSortProjects(allProjects, {
@@ -139,7 +149,7 @@ function ProjectsPageContent() {
     scope,
     currentMemberId,
     locale,
-    projectsComplete: projects !== null,
+    projectsComplete: projects !== null && refreshError === null,
   });
   const laterProjects = laterInventory.projects;
   const laterTasks = laterInventory.tasks;
@@ -338,7 +348,11 @@ function ProjectsPageContent() {
       {tasksRefreshError ? <ErrorState message={tasksRefreshError} onRetry={reloadTasks} /> : null}
       {inventoryIncomplete ? (
         <p className="text-muted" role="status">
-          {refreshError || tasksRefreshError ? strings.laterInventoryStale : strings.laterInventoryPartial}
+          {refreshError || tasksRefreshError
+            ? strings.laterInventoryStale
+            : error || tasksError
+              ? strings.laterInventoryFailed
+              : strings.laterInventoryPartial}
         </p>
       ) : null}
       {projects !== null || tasks !== null ? (
@@ -412,6 +426,7 @@ function ProjectsPageContent() {
                               showSwipeHint={false}
                               preserveRootOrder
                               renderChildPolicyPrompt={false}
+                              commandTasks={commandTasksById}
                             />
                           </CollapsibleGroup>
                         ) : (
@@ -422,6 +437,7 @@ function ProjectsPageContent() {
                             showSwipeHint={false}
                             preserveRootOrder
                             renderChildPolicyPrompt={false}
+                            commandTasks={commandTasksById}
                           />
                         ),
                       )}
