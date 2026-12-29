@@ -224,11 +224,8 @@ export function buildAgenda(
   // uses the same eligibility as an independent Today recommendation.
   const todayProjection = { promoteUnavailableChildren: true };
   const pruneTask = (task: TaskRecord | null): TaskRecord | null =>
-    task && !attentionRootIds.has(task.id) && selection.isExecutableWork(task)
-      ? pruneReferenceContainers(task, selection.isExecutableWork, {
-          ...todayProjection,
-          excludedSubtrees: attentionRootIds,
-        }) : null;
+    task && selection.isExecutableWork(task)
+      ? pruneReferenceContainers(task, selection.isExecutableWork, todayProjection) : null;
   const pruneAttentionTask = (task: TaskRecord): TaskRecord => ({
     ...pruneReferenceContainers(task, selection.isExecutableWork, {
       ...todayProjection, excludedSubtrees: attentionRootIds,

@@ -2638,6 +2638,39 @@ describe("MCP integration", () => {
     }
   });
 
+  it("retains a due project's independently due next action in MCP Today", async () => {
+    const member = await createMember();
+    const project = insertTestProject(ctx.handle.db, {
+      title: "Due project", status: "active", ownerMemberId: member.id,
+      dueDate: "2026-09-21",
+    });
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Due next action", projectId: project.id,
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      dueDate: "2026-09-21",
+    });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const today = await client.callTool({
+        name: "machbar_today",
+        arguments: { date: "2026-09-21", memberId: member.id },
+      });
+      expect(today.isError).not.toBe(true);
+      expect(today.structuredContent).toMatchObject({
+        result: {
+          projects: [expect.objectContaining({
+            project: expect.objectContaining({ id: project.id }),
+            nextAction: expect.objectContaining({ id: task.id }),
+          })],
+          dueToday: [expect.objectContaining({ id: task.id })],
+        },
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("filters Today by a selected household member and validates calendar dates", async () => {
     const authenticated = await createMember();
     const other = await createMember("Alex");
