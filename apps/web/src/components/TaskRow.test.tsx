@@ -474,7 +474,7 @@ describe("TaskRow – primary swipe direction mapping", () => {
     ).toEqual(["Nachhaken", "Planen"]);
     expect(within(rail).queryByRole("button", { name: "Für Besprechung vormerken" })).not.toBeInTheDocument();
     expect(within(rail).queryByRole("button", { name: "Erledigt" })).not.toBeInTheDocument();
-    expect(within(rail).queryByRole("button", { name: "Irgendwann" })).not.toBeInTheDocument();
+    expect(within(rail).queryByRole("button", { name: "Später" })).not.toBeInTheDocument();
   });
 
   it("offers clarification, clarification deferral and structure for captured tasks", async () => {
@@ -684,6 +684,33 @@ describe("TaskRow – calm shared card presentation", () => {
     mockedApi.updateTask.mockResolvedValue(makeTask());
   });
 
+  it.each([
+    ["de", "Durch Hierarchie zurückgestellt", "Später", "Verfügbarkeit unklar"],
+    ["en", "Deferred by hierarchy", "Later", "Availability unknown"],
+  ] as const)("presents inherited, explicit, unknown and terminal availability consistently in %s", async (locale, inherited, later, unknown) => {
+    const tasks = [
+      makeTask({ id: 1001, title: "Inherited", status: "actionable", effectivelyDeferred: true }),
+      makeTask({ id: 1002, title: "Explicit", status: "someday", effectivelyDeferred: true }),
+      makeTask({ id: 1003, title: "Unknown", status: "actionable", effectivelyDeferred: null }),
+      makeTask({ id: 1004, title: "Done", status: "done", effectivelyDeferred: true }),
+      makeTask({ id: 1005, title: "Cancelled", status: "cancelled", effectivelyDeferred: null }),
+    ];
+    const { container } = renderWithProviders(<TaskOutline tasks={tasks} emptyMessage="empty" />, { locale });
+    await screen.findByText("Inherited");
+    const row = (id: number) => container.querySelector<HTMLElement>(`[data-workitem-id="${id}"]`)!;
+    expect(row(1001).querySelector(".task-row-main")).toHaveAttribute("aria-label", `Inherited — ${inherited}`);
+    expect(row(1001).querySelector(".task-row-meta")).toHaveTextContent(inherited);
+    expect(row(1002).querySelector(".task-row-main")).toHaveAttribute("aria-label", `Explicit — ${later}`);
+    expect(within(row(1002)).getAllByText(later)).toHaveLength(1);
+    expect(row(1003).querySelector(".task-row-main")).toHaveAttribute("aria-label", `Unknown — ${unknown}`);
+    for (const id of [1004, 1005]) {
+      expect(row(id).querySelector(".task-row-meta")).not.toHaveTextContent(inherited);
+      expect(row(id).querySelector(".task-row-meta")).not.toHaveTextContent(unknown);
+      expect(row(id).querySelector(".task-row-main")?.getAttribute("aria-label")).not.toContain(inherited);
+      expect(row(id).querySelector(".task-row-main")?.getAttribute("aria-label")).not.toContain(unknown);
+    }
+  });
+
   it("uses the title/tag header and omits the routine actionable label", async () => {
     const task = makeTask({
       id: 20,
@@ -758,7 +785,7 @@ describe("TaskRow – calm shared card presentation", () => {
   });
 
   it.each([
-    ["someday", "Irgendwann"],
+    ["someday", "Später"],
     ["done", "Erledigt"],
     ["cancelled", "Verworfen"],
   ] as const)("keeps the exceptional %s status as quiet metadata", async (status, label) => {
@@ -769,6 +796,37 @@ describe("TaskRow – calm shared card presentation", () => {
 
     expect(await screen.findByText(label)).toHaveClass("task-row-state");
     expect(container.querySelector(".task-row")).toHaveClass(`task-row-surface-${status}`);
+  });
+
+  it("labels inherited deferral without changing the stored task status", async () => {
+    const task = makeTask({
+      id: 25,
+      title: "Geerbte Zurückstellung",
+      status: "captured",
+      effectivelyDeferred: true,
+    });
+    const { container } = renderWithProviders(
+      <TaskOutline tasks={[task]} emptyMessage="Nichts da" />,
+    );
+
+    expect(await screen.findByText("Durch Hierarchie zurückgestellt")).toBeVisible();
+    expect(container.querySelector(".task-row")).toHaveClass(
+      "task-row-surface-captured",
+    );
+    expect(screen.getByText("Erfasst")).toHaveClass("task-row-state");
+  });
+
+  it("does not confirm inherited deferral when task deferral is unknown", async () => {
+    const task = makeTask({
+      id: 26,
+      title: "Unbekannte Zurückstellung",
+      status: "actionable",
+      effectivelyDeferred: null,
+    });
+    renderWithProviders(<TaskOutline tasks={[task]} emptyMessage="Nichts da" />);
+
+    expect(await screen.findByText("Verfügbarkeit unklar")).toBeVisible();
+    expect(screen.queryByText("Durch Hierarchie zurückgestellt")).not.toBeInTheDocument();
   });
 
   it("shows assigned owners as labeled lower-right avatars without owner text", async () => {

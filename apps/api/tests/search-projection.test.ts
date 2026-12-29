@@ -5,7 +5,7 @@ import { Graph } from "../src/domain/graph.js";
 import { createProject } from "../src/domain/storyCrud.js";
 import { createChildTask, createTask } from "../src/domain/taskCrud.js";
 import { searchTaskRecords, searchTasks } from "../src/domain/search.js";
-import type { SearchFilters } from "@machbar/shared";
+import { ACTIVITY_ACTOR_HEADER, type SearchFilters } from "@machbar/shared";
 import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
 
 describe("search task projection", () => {
@@ -13,6 +13,80 @@ describe("search task projection", () => {
 
   beforeEach(() => { ctx = createTestContext(); });
   afterEach(async () => { await closeTestContext(ctx); });
+
+  it("serializes an opt-in inventory as one record per task with direct visible parents", async () => {
+    const root = createTask(ctx.handle.db, { title: "Inventory root" });
+    const child = createChildTask(ctx.handle.db, root.id, { title: "Inventory child" });
+    const grandchild = createChildTask(ctx.handle.db, child.id, { title: "Inventory terminal" });
+    ctx.handle.db.update(schema.workItems).set({ status: "done" })
+      .where(eq(schema.workItems.id, grandchild.id)).run();
+
+    const response = await ctx.app.inject({ method: "GET", url: "/api/search?includeTerminal=true&compact=true" });
+    expect(response.statusCode).toBe(200);
+    const tasks = response.json<Array<{ id: number; inventoryParentId: number | null; children: unknown[] }>>();
+    expect(tasks.map(task => task.id)).toEqual(expect.arrayContaining([root.id, child.id, grandchild.id]));
+    expect(tasks.find(task => task.id === root.id)).toMatchObject({ inventoryParentId: null, children: [] });
+    expect(tasks.find(task => task.id === child.id)).toMatchObject({ inventoryParentId: root.id, children: [] });
+    expect(tasks.find(task => task.id === grandchild.id)).toMatchObject({ inventoryParentId: child.id, children: [] });
+    expect(response.body.match(/Inventory terminal/g)).toHaveLength(1);
+    const normal = (await ctx.app.inject({ method: "GET", url: "/api/search?includeTerminal=true" })).json<Array<{ id: number; children: Array<{ id: number }> }>>();
+    expect(normal.find(task => task.id === root.id)?.children.map(task => task.id)).toContain(child.id);
+  });
+
+  it("does not reveal an opaque direct parent in compact search", async () => {
+    const db = ctx.handle.db;
+    const owner = db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+    const viewer = db.insert(schema.members).values({ name: "Viewer", color: "#654321" }).returning().get();
+    const hidden = db.insert(schema.workItems).values({
+      role: "task", title: "Hidden parent", status: "backlog", scope: "work", ownerMemberId: owner.id,
+      ownerInheritanceMode: "explicit",
+    }).returning().get();
+    const child = db.insert(schema.workItems).values({
+      role: "task", title: "Visible child", status: "active", parentId: hidden.id, scope: "household",
+    }).returning().get();
+    const read = async () => {
+      const response = await ctx.app.inject({
+        method: "GET", url: "/api/search?includeTerminal=true&compact=true",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(viewer.id) },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain("Hidden parent");
+      return response.json<Array<{ id: number; inventoryParentId: number | null; effectivelyDeferred: boolean | null }>>();
+    };
+    const deferred = await read();
+    expect(deferred.some(task => task.id === hidden.id)).toBe(false);
+    expect(deferred.find(task => task.id === child.id)).toMatchObject({
+      inventoryParentId: null, effectivelyDeferred: null,
+    });
+    db.update(schema.workItems).set({ status: "active" }).where(eq(schema.workItems.id, hidden.id)).run();
+    expect(await read()).toEqual(deferred);
+  });
+
+  it("omits unauthorized children but includes them for their owner", async () => {
+    const db = ctx.handle.db;
+    const owner = db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+    const other = db.insert(schema.members).values({ name: "Other", color: "#654321" }).returning().get();
+    const parent = createTask(db, { title: "Public parent" });
+    const hidden = db.insert(schema.workItems).values({
+      role: "task", title: "Hidden child", status: "done", parentId: parent.id,
+      scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit",
+    }).returning().get();
+    const read = async (viewer: number) => {
+      const response = await ctx.app.inject({
+        method: "GET", url: "/api/search?includeTerminal=true&compact=true",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(viewer) },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<Array<{ id: number; inventoryParentId: number | null; children: unknown[] }>>();
+    };
+    const otherResults = await read(other.id);
+    expect(otherResults.some(task => task.id === hidden.id)).toBe(false);
+    expect(JSON.stringify(otherResults)).not.toContain("Hidden child");
+    const ownerResults = await read(owner.id);
+    expect(ownerResults.find(task => task.id === hidden.id)).toMatchObject({
+      inventoryParentId: parent.id, children: [],
+    });
+  });
 
   it("matches the full Graph search projection for filters, inheritance, hierarchy, terminal work, and viewers", async () => {
     const member = (name: string) => ctx.handle.db.insert(schema.members)

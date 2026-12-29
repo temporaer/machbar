@@ -206,6 +206,60 @@ function EligibilityHarness({ enabled }: { enabled: boolean }) {
   );
 }
 
+function SharedFeedbackHarness({ interactionKey }: { interactionKey: string }) {
+  return (
+    <ViewCompletionNotice accessResource={accessResource} enabled readUnavailable={false}
+      interactionKey={interactionKey} sharedAcrossInteractions>
+      <SharedFeedbackControls />
+    </ViewCompletionNotice>
+  );
+}
+
+function SharedFeedbackControls() {
+  const actions = useTaskActions();
+  return <button onClick={() => actions.requestCancel(recoverableTask)}>Cancel task</button>;
+}
+
+function FailedReadHarness() {
+  const failing = useRef(false);
+  const read = useQuery({
+    queryKey: ["read", "completion-recovery"],
+    meta: { accessResource },
+    queryFn: async () => {
+      if (failing.current) throw new Error("Read unavailable");
+      return true;
+    },
+  });
+  return (
+    <ViewCompletionNotice accessResource={accessResource} enabled={read.data === true}
+      readUnavailable={read.isError} interactionKey="same" sharedAcrossInteractions>
+      <FailedReadControls
+        readState={read.isError ? "unavailable" : read.isSuccess ? "available" : "loading"}
+        failRead={() => { failing.current = true; void read.refetch(); }}
+        retryRead={() => { failing.current = false; void read.refetch(); }}
+      />
+    </ViewCompletionNotice>
+  );
+}
+
+function FailedReadControls({ readState, failRead, retryRead }: {
+  readState: string;
+  failRead: () => void;
+  retryRead: () => void;
+}) {
+  const actions = useTaskActions();
+  const eligibility = useTaskCommandEligibility();
+  return (
+    <>
+      <output>{readState}</output>
+      <output>{eligibility?.active ? "commands-enabled" : "commands-disabled"}</output>
+      <button onClick={() => actions.requestCancel(recoverableTask)}>Cancel task</button>
+      <button onClick={failRead}>Fail read</button>
+      <button onClick={retryRead}>Retry read</button>
+    </>
+  );
+}
+
 function UnscopedResolver() {
   const actions = useTaskActions();
   unscopedActions.current = actions;
@@ -217,6 +271,46 @@ function UnscopedResolver() {
 }
 describe("child-policy command eligibility", () => {
   afterEach(() => vi.clearAllMocks());
+
+  it("confirms a pending cancellation after an ordinary same-scope read failure", async () => {
+    let commit!: (task: typeof recoverableTask) => void;
+    mockedApi.cancelTask.mockImplementation(() => new Promise(resolve => { commit = resolve; }));
+    render(<FailedReadHarness />, { wrapper: TestWrapper });
+    await screen.findByText("commands-enabled");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(mockedApi.cancelTask).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole("button", { name: "Fail read" }));
+    await screen.findByText("unavailable");
+    expect(screen.getByText("commands-disabled")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(mockedApi.cancelTask).toHaveBeenCalledOnce();
+    await act(async () => { commit({ ...recoverableTask, status: "cancelled" }); });
+    expect(await screen.findByText("„Recovered task“ verworfen.")).toBeVisible();
+    expect(screen.getByText("unavailable")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry read" }));
+    await screen.findByText("commands-enabled");
+    expect(mockedApi.cancelTask).toHaveBeenCalledOnce();
+  });
+
+  it("retires an ordinary notice on a shared-read scope change", async () => {
+    mockedApi.cancelTask.mockResolvedValue({ ...recoverableTask, status: "cancelled" });
+    const rendered = render(<SharedFeedbackHarness interactionKey="one" />, { wrapper: TestWrapper });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(await screen.findByText("„Recovered task“ verworfen.")).toBeVisible();
+    rendered.rerender(<SharedFeedbackHarness interactionKey="two" />);
+    expect(screen.queryByText("„Recovered task“ verworfen.")).not.toBeInTheDocument();
+  });
+
+  it("does not deliver an ordinary late result to a replacement shared-read scope", async () => {
+    let commit!: (task: typeof recoverableTask) => void;
+    mockedApi.cancelTask.mockImplementation(() => new Promise(resolve => { commit = resolve; }));
+    const rendered = render(<SharedFeedbackHarness interactionKey="one" />, { wrapper: TestWrapper });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    rendered.rerender(<SharedFeedbackHarness interactionKey="two" />);
+    await act(async () => { commit({ ...recoverableTask, status: "cancelled" }); });
+    expect(screen.queryByText("„Recovered task“ verworfen.")).not.toBeInTheDocument();
+    expect(mockedApi.cancelTask).toHaveBeenCalledOnce();
+  });
 
   it("keeps commands ineligible until the view has authoritative data", async () => {
     mockedApi.completeTask.mockResolvedValue(recoverableTask);

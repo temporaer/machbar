@@ -17,10 +17,12 @@ export function useViewTaskCommandEligibility({
   accessResource,
   enabled,
   readUnavailable,
+  interactionKey,
 }: {
   accessResource: ReadAccessResource;
   enabled: boolean;
   readUnavailable: boolean;
+  interactionKey?: unknown;
 }): {
   scope: TaskCommandEligibility;
   accessGeneration: number;
@@ -38,13 +40,17 @@ export function useViewTaskCommandEligibility({
     () => ({
       id: Symbol("view-command"),
       active: enabled && !readUnavailable && accessAvailable,
+      feedbackActive: true,
     }),
-    [accessAvailable, accessGeneration, accessResource],
+    [accessAvailable, accessGeneration, accessResource, interactionKey],
   );
   const capability = useMemo<TaskCommandEligibility>(() => ({
     id: scope.id,
     get active() {
       return scope.active;
+    },
+    get feedbackActive() {
+      return scope.feedbackActive ?? scope.active;
     },
     set active(value: boolean) {
       scope.active = value;
@@ -62,6 +68,7 @@ export function useViewTaskCommandEligibility({
   useLayoutEffect(() => {
     if (previousResource.current !== accessResource) {
       previousScope.current.active = false;
+      previousScope.current.feedbackActive = false;
       retirePendingDecisions(previousScope.current);
       previousResource.current = accessResource;
       accessAvailableRef.current = true;
@@ -70,6 +77,7 @@ export function useViewTaskCommandEligibility({
     }
     if (previousScope.current !== scope) {
       previousScope.current.active = false;
+      previousScope.current.feedbackActive = false;
       retirePendingDecisions(previousScope.current);
     }
     previousScope.current = scope;
@@ -88,6 +96,7 @@ export function useViewTaskCommandEligibility({
         }
         if (!accessAvailableRef.current) return;
         setScopeActive(false);
+        scope.feedbackActive = false;
         retirePendingDecisions(scope);
         accessAvailableRef.current = false;
         successfulReadAfterAccessLoss.current = false;

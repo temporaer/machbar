@@ -1,7 +1,7 @@
 import { localizedErrorMessage } from "../lib/errorMessage";
-import type { Tag } from "@machbar/shared";
+import type { Tag, Task } from "@machbar/shared";
 import type { ProjectWithActions, CreationIntent } from "../lib/api";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
@@ -13,6 +13,7 @@ import {
   classifyProjectListItem,
   countScopeHiddenMatches,
   filterAndSortProjects,
+  foldForSearch,
   type ProjectVisibilityScope,
 } from "../lib/projectListFilter";
 import {
@@ -21,6 +22,7 @@ import {
 } from "../lib/tagGrouping";
 import { LoadingState, ErrorState, EmptyState } from "../components/AsyncStates";
 import { ProjectStoryRow } from "../components/ProjectStoryRow";
+import { TaskOutline } from "../components/TaskOutline";
 import { BottomSheet } from "../components/BottomSheet";
 import { TagGroupingOptions } from "../components/TagGroupingControl";
 import { ListOptionDisclosureTrigger } from "../components/ListOptionDisclosure";
@@ -31,9 +33,15 @@ import { IconActionGlyph } from "../components/IconActionButton";
 import { InteractionScopeProvider } from "../lib/interactionScope";
 import { nextAgendaScope, readTodayScope, writeTodayScope } from "../lib/todayScope";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
+import { selectLaterInventoryRoots } from "../lib/laterInventory";
+import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
+import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
+import { ChildPolicyPrompt } from "../components/ChildPolicyPrompt";
+import { WorkItemKeyboardNavMount } from "../components/WorkItemKeyboardNavMount";
+import { flattenTasks, sameDecisionTree } from "../lib/taskHelpers";
 
 /**
- * The Projekte tab: current and terminal projects are user stories, and every
+ * The Vorhaben tab: current and terminal projects are user stories, and every
  * row carries the full Scrum-style workflow directly — right swipe (or the dedicated primary
  * button on larger screens) performs the status-appropriate next step, while
  * left swipe or ⋯ reveals the targeted chips plus the remaining legal
@@ -54,17 +62,35 @@ function ProjectsPageContent() {
   const { data: homeAssistant } = useHomeAssistantStatus();
   const { locale } = useLocale();
   const navigate = useNavigate();
-  const { data: projects, loading, error, reload } = useAsync(() => api.getProjects(), []);
-  const { bump } = useRefresh();
   const { currentMemberId } = useIdentity();
+  const [scope, setScope] = useState<ProjectVisibilityScope>(readTodayScope);
+  const [query, setQuery] = useState("");
+  const { data: projects, loading, error, refreshError, reload } = useAsync(
+    () => api.getProjects(),
+    [currentMemberId],
+  );
+  const accessResource = useMemo(
+    () => ({ type: "view" as const, key: `projects-later:${currentMemberId}` }),
+    [currentMemberId],
+  );
+  const {
+    data: tasks,
+    loading: tasksLoading,
+    error: tasksError,
+    refreshError: tasksRefreshError,
+    reload: reloadTasks,
+  } = useAsync(
+    (signal) => api.searchTasks({ includeTerminal: true }, signal, true),
+    [currentMemberId],
+    accessResource,
+  );
+  const { bump } = useRefresh();
   const actions = useProjectActions();
   const [creating, setCreating] = useState(false);
   const createFormId = useId();
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [creationError, setCreationError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [scope, setScope] = useState<ProjectVisibilityScope>(readTodayScope);
   const selectScope = (nextScope: ProjectVisibilityScope) => {
     setScope(nextScope);
     writeTodayScope(nextScope);
@@ -97,6 +123,28 @@ function ProjectsPageContent() {
   };
 
   const allProjects = projects ?? [];
+  const allTasks = useMemo(() => {
+    const source = tasks ?? [];
+    const items = source.map((task) => ({ ...task, children: [] as Task[] }));
+    const byId = new Map(items.map((task) => [task.id, task]));
+    for (const task of items) {
+      if (task.parentTaskId !== null) byId.get(task.parentTaskId)?.children.push(task);
+    }
+    for (const task of items) {
+      task.children.sort((a, b) => a.position - b.position || a.id - b.id);
+    }
+    return items;
+  }, [tasks]);
+  const commandTasksById = useMemo(() => {
+    const byId = new Map<number, Task>();
+    const visit = (task: Task) => {
+      if (byId.has(task.id)) return;
+      byId.set(task.id, task);
+      task.children.forEach(visit);
+    };
+    allTasks.forEach(visit);
+    return byId;
+  }, [allTasks]);
 
   const now = new Date();
   const filteredProjects = filterAndSortProjects(allProjects, {
@@ -110,6 +158,21 @@ function ProjectsPageContent() {
     scope === "mine"
       ? countScopeHiddenMatches(allProjects, query, currentMemberId)
       : 0;
+  const laterInventory = selectLaterInventoryRoots(allProjects, allTasks, {
+    query,
+    scope,
+    currentMemberId,
+    locale,
+    projectsComplete: projects !== null && refreshError === null,
+    tasksComplete: tasks !== null && tasksError === null && tasksRefreshError === null,
+  });
+  const laterProjects = laterInventory.projects;
+  const laterTasks = laterInventory.tasks;
+  const laterTaskGroups = groupBy
+    ? groupItemsByTagKind(laterTasks, groupBy, locale)
+    : laterTasks.length
+      ? [{ tag: null, items: laterTasks }]
+      : [];
   // Keep workflow meaning ahead of tag grouping: actionable, review, and
   // stuck work stays in the foreground; healthy waiting and deferred work
   // share one quiet folded section, and terminal work remains folded below.
@@ -122,15 +185,15 @@ function ProjectsPageContent() {
       classification === "active-actionable" ||
       classification === "active-review" ||
       classification === "active-stuck"
-    );
+    ) && project.effectivelyDeferred !== true;
   });
   const quietCandidates = filteredProjects.filter((project) => {
     const classification = classifications.get(project.id);
-    return classification === "active-waiting" || classification === "active-deferred";
+    return (
+      (classification === "active-waiting" || classification === "active-deferred") &&
+      project.effectivelyDeferred !== true
+    );
   });
-  const backlogCandidates = filteredProjects.filter(
-    (project) => classifications.get(project.id) === "backlog",
-  );
   const terminalCandidates = filteredProjects.filter((project) => {
     const classification = classifications.get(project.id);
     return classification === "completed" || classification === "archived";
@@ -144,7 +207,7 @@ function ProjectsPageContent() {
   };
   const sections = {
     active: groupCandidates("active", activeCandidates), quiet: groupCandidates("quiet", quietCandidates),
-    backlog: groupCandidates("backlog", backlogCandidates), terminal: groupCandidates("terminal", terminalCandidates),
+    backlog: groupCandidates("backlog", laterProjects), terminal: groupCandidates("terminal", terminalCandidates),
   };
   const groupsFor = (section: Section) => sections[section].flatMap(node => {
     const items = (node.children ?? []).flatMap(child => child.project ? [child.project] : []);
@@ -155,6 +218,7 @@ function ProjectsPageContent() {
   const quietProjects = projectsFor("quiet");
   const backlogProjects = projectsFor("backlog");
   const terminalProjects = projectsFor("terminal");
+  const laterCount = backlogProjects.length + laterTasks.length;
   const renderGroups = (
     sectionKey: Section,
     headingLevel: 2 | 3,
@@ -193,8 +257,34 @@ function ProjectsPageContent() {
   // search (or no terminal matches) the section stays folded by default.
   const revealTerminalProjects = query.trim() !== "" && terminalProjects.length > 0;
   const revealQuietProjects = query.trim() !== "" && quietProjects.length > 0;
+  const revealLater = query.trim() !== "" && laterCount > 0;
+  const readError = error ?? tasksError;
+  const readsLoading = loading || tasksLoading;
+  const inventoryComplete = projects !== null && tasks !== null &&
+    refreshError === null && tasksRefreshError === null;
+  const inventoryIncomplete = !inventoryComplete &&
+    (projects !== null || tasks !== null || readError !== null ||
+      refreshError !== null || tasksRefreshError !== null);
+  const taskReadUnavailable = tasksError !== null || tasksRefreshError !== null;
+  const inventoryEmpty = inventoryComplete && allProjects.length === 0 && laterCount === 0 &&
+    (["all", "work"] as const).every((inventoryScope) =>
+      selectLaterInventoryRoots(allProjects, allTasks, {
+        query: "",
+        scope: inventoryScope,
+        currentMemberId,
+        locale,
+      }).tasks.length === 0,
+    );
 
   return (
+    <ViewCompletionNotice
+      accessResource={accessResource}
+      enabled={tasks !== null}
+      readUnavailable={taskReadUnavailable}
+      interactionKey={JSON.stringify([scope, foldForSearch(query.trim())])}
+      sharedAcrossInteractions
+    >
+    <WorkItemKeyboardNavMount />
     <div className="projects-page">
       <PageHeader
         title={strings.projects}
@@ -279,12 +369,24 @@ function ProjectsPageContent() {
           </div>
         </div>
       </div>
-      {loading ? <LoadingState /> : null}
-      {error ? <ErrorState message={error} onRetry={reload} /> : null}
-      {projects ? (
-        allProjects.length === 0 && activeProjects.length + quietProjects.length + backlogProjects.length + terminalProjects.length === 0 ? (
+      {readsLoading ? <LoadingState /> : null}
+      {readError ? <ErrorState message={readError} onRetry={() => { reload(); reloadTasks(); }} /> : null}
+      {refreshError ? <ErrorState message={refreshError} onRetry={reload} /> : null}
+      {tasksRefreshError ? <ErrorState message={tasksRefreshError} onRetry={reloadTasks} /> : null}
+      {inventoryIncomplete ? (
+        <p className="text-muted" role="status">
+          {refreshError || tasksRefreshError
+            ? strings.laterInventoryStale
+            : error || tasksError
+              ? strings.laterInventoryFailed
+              : strings.laterInventoryPartial}
+        </p>
+      ) : null}
+      {projects !== null || tasks !== null ? (
+        inventoryEmpty ? (
           <EmptyState message={strings.noProjects} />
-        ) : activeProjects.length + quietProjects.length + backlogProjects.length + terminalProjects.length === 0 ? (
+        ) : inventoryComplete &&
+          activeProjects.length + quietProjects.length + laterCount + terminalProjects.length === 0 ? (
           <EmptyState message={strings.noMatchingProjects} />
         ) : (
           <>
@@ -312,18 +414,63 @@ function ProjectsPageContent() {
                 {renderGroups("quiet", 3)}
               </details>
             ) : null}
-            {backlogProjects.length > 0 ? (
+            {laterCount > 0 || !inventoryComplete ? (
               <details
                 className="section"
-                data-project-section="backlog"
-                aria-labelledby="backlog-projects-heading"
+                data-project-section="later"
+                aria-labelledby="later-heading"
+                open={revealLater}
               >
                 <summary className="section-title disclosure-summary">
-                  <span id="backlog-projects-heading" role="heading" aria-level={2}>
-                    {strings.backlogProjectsSection}
+                  <span id="later-heading" role="heading" aria-level={2}>
+                    {inventoryComplete ? strings.laterSection(laterCount) : strings.laterSectionIncomplete}
                   </span>
                 </summary>
-                {renderGroups("backlog", 3)}
+                {backlogProjects.length > 0 ? (
+                  <section aria-labelledby="later-projects-heading">
+                    <h3 id="later-projects-heading" className="section-title">
+                      {strings.laterProjectsGroup(backlogProjects.length)}
+                    </h3>
+                    {renderGroups("backlog", 3)}
+                  </section>
+                ) : null}
+                {laterTasks.length > 0 ? (
+                  <section aria-labelledby="later-tasks-heading">
+                    <h3 id="later-tasks-heading" className="section-title">
+                      {strings.laterTasksGroup(laterTasks.length)}
+                    </h3>
+                    <div {...(taskReadUnavailable ? { inert: "" } : {})}>
+                      {laterTaskGroups.map((group) =>
+                        groupBy ? (
+                          <CollapsibleGroup
+                            key={`later-task-${groupBy}-${group.tag?.id ?? "none"}`}
+                            title={group.tag?.name ?? strings.withoutTagKindLabels[groupBy]}
+                            headingLevel={3}
+                          >
+                            <TaskOutline
+                              tasks={group.items}
+                              emptyMessage={strings.noMatchingProjects}
+                              showSwipeHint={false}
+                              preserveRootOrder
+                              renderChildPolicyPrompt={false}
+                              commandTasks={commandTasksById}
+                            />
+                          </CollapsibleGroup>
+                        ) : (
+                          <TaskOutline
+                            key="later-task-all"
+                            tasks={group.items}
+                            emptyMessage={strings.noMatchingProjects}
+                            showSwipeHint={false}
+                            preserveRootOrder
+                            renderChildPolicyPrompt={false}
+                            commandTasks={commandTasksById}
+                          />
+                        ),
+                      )}
+                    </div>
+                  </section>
+                ) : null}
               </details>
             ) : null}
             {terminalProjects.length > 0 ? (
@@ -341,6 +488,7 @@ function ProjectsPageContent() {
           </>
         )
       ) : null}
+      <LaterTaskDecision taskIds={new Set(flattenTasks(laterTasks).map(task => task.id))} commandTasks={commandTasksById} />
       <button
         type="button"
         className="quick-add-fab"
@@ -383,5 +531,41 @@ function ProjectsPageContent() {
         </BottomSheet>
       ) : null}
     </div>
+    </ViewCompletionNotice>
+  );
+}
+
+function LaterTaskDecision({ taskIds, commandTasks }: {
+  taskIds: ReadonlySet<number>;
+  commandTasks: ReadonlyMap<number, Task>;
+}) {
+  const actions = useTaskActions();
+  const eligibility = useTaskCommandEligibility();
+  const pendingId = actions.pendingTask?.id;
+  const ownsDecision = actions.pendingDecisionOwner === null &&
+    actions.pendingCommandEligibilityId === eligibility?.id;
+  const isVisible = pendingId !== undefined && taskIds.has(pendingId);
+  const currentTask = pendingId === undefined ? undefined : commandTasks.get(pendingId);
+  const isCurrent = !!currentTask && !!actions.pendingTask && sameDecisionTree(actions.pendingTask, currentTask);
+  useLayoutEffect(() => {
+    if (eligibility && ownsDecision && pendingId !== undefined && (!isVisible || !isCurrent)) {
+      actions.retirePendingDecisions(eligibility, pendingId);
+    }
+  }, [actions.retirePendingDecisions, eligibility, isCurrent, isVisible, ownsDecision, pendingId]);
+  if (
+    !eligibility?.active ||
+    !ownsDecision ||
+    !isVisible ||
+    !isCurrent ||
+    !actions.pendingTask ||
+    !actions.pendingAction
+  ) return null;
+  return (
+    <ChildPolicyPrompt
+      taskTitle={actions.pendingTask.title}
+      action={actions.pendingAction}
+      onChoose={actions.resolvePolicy}
+      onClose={actions.cancelPrompt}
+    />
   );
 }

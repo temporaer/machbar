@@ -648,6 +648,7 @@ function ReviewPageContent({
         ) : null}
       </details>
       {!readUnavailable && taskActions.pendingTask && taskActions.pendingAction &&
+      taskActions.pendingDecisionOwner === null &&
       taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) ? (
         <ChildPolicyPrompt
           taskTitle={taskActions.pendingTask.title}

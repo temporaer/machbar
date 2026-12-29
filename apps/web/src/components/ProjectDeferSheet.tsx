@@ -18,9 +18,7 @@ function toRevisitAt(
 
 /**
  * The canonical `story.defer` workflow, separate from deadline editing.
- * `revisitAt` has explicit semantics for a project
- * ("before this instant, this project is intentionally not relevant"), so
- * the question is "Bis wann zurückstellen?" with convenience shortcuts.
+ * `revisitAt` schedules reconsideration; activation remains a manual decision.
  */
 export function ProjectDeferSheet({
   story,

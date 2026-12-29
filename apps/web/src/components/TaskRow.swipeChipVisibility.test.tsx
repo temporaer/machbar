@@ -47,6 +47,20 @@ describe("TaskRow – left-swipe reveals a visible, interactable chip strip (reg
     mockedApi.getTags.mockResolvedValue([makeTag({ id: 20 })]);
   });
 
+  it.each([
+    ["de", "Wiedervorlage planen", "Wiedervorlage"],
+    ["en", "Plan a revisit", "Revisit"],
+  ] as const)("distinguishes revisit planning from Later in %s", async (locale, accessible, visible) => {
+    const task = makeTask({ id: 901, title: "Revisit task", status: "actionable" });
+    const { container } = renderWithProviders(
+      <TaskOutline tasks={[task]} emptyMessage="Empty" attentionTone="revisit" />,
+      { locale },
+    );
+    await screen.findByText(task.title);
+    swipe(container, -100);
+    expect(screen.getByRole("button", { name: accessible })).toHaveTextContent(visible);
+  });
+
   it.each([-64, -63, 63, 64, 127, 128])("keeps row actions at their exact thresholds (%ipx), including starts on the title button", async (distance) => {
     const task = makeTask({ status: "actionable" });
     mockedApi.completeTask.mockResolvedValue(makeTask({ ...task, status: "done" }));

@@ -1,6 +1,6 @@
 {
   "name": "@machbar/web",
-  "version": "0.48.3",
+  "version": "0.48.6",
   "private": true,
   "type": "module",
   "scripts": {

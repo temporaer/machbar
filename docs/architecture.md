@@ -783,7 +783,10 @@ task workflows inherit them. This removes owner/scope parameters from row,
 keyboard, detail, and workflow callers. `useTaskActions` validates the
 capability at the canonical mutation boundary and again when resolving
 child-policy decisions, so a stale portalled prompt cannot bypass view read
-failure. A null capability is allowed only for actions with no read-bound
+failure. `ChildPolicyOwnerProvider` distinguishes a detail opening's decisions
+from its originating outline while preserving the same capability. Closing or
+replacing that detail retires its decision; a Later row decision also retires
+when its target leaves the rendered inventory. A null capability is allowed only for actions with no read-bound
 originating view; independent task-detail entry points must load their own task
 before rendering commands and close on access denial. Actions opened from a
 guarded view retain its capability through detail/workflow handoffs, and a
@@ -805,7 +808,7 @@ ancestor, sibling, section or destination. Its noninteractive body portal stays
 outside inert page/modal roots. A newer lifecycle confirmation replaces the notice and
 restarts its three-second timer; no notification backlog is stored.
 
-Identity, route, filter, member/scope, and access retirement clears the
+Identity, route, filter, member/scope, and access retirement normally clears the
 originating notice and retires the corresponding capability. A matching access
 denial from an independently open task/detail/workflow read also retires the
 view owner through the native Query cache subscription, even if the view read
@@ -1377,14 +1380,47 @@ Project descendants are reached through project detail rather than duplicated
 beside the project. Active search/filtering may return a matching nested task
 directly and searches project title/notes as well as tasks.
 
-### Projects tab — `/projects`
+### Vorhaben tab — `/projects`
 
-`ProjectsPage` renders the same `ProjectStoryRow` (card variant) for active,
-backlog, completed, and archived projects. Active stories stay primary, backlog
-stories render in their own visible but collapsed-by-default **Später / noch
-nicht aktiv** section, and completed/archived stories remain folded.
+`ProjectsPage` keeps active, completed, and archived projects in the existing
+`ProjectStoryRow` presentation and combines deferred projects with standalone
+deferred task roots in one collapsed-by-default **Später (Later)** section,
+grouped into projects and standalone tasks. It composes the existing
+`getProjects()` and terminal-inclusive search reads; the latter opts into a
+compact flat projection whose direct parent is included only when visible.
+Plans rebuilds authorized task children for lifecycle commands without
+repeating subtrees in the response. Both projections expose the server-derived
+`effectivelyDeferred: boolean | null`.
+The nullable value preserves uncertainty when an ancestor is hidden from the
+viewer. The client treats only explicit `backlog`/`someday` status or confirmed
+effective deferral as Later work, and never uses an opaque ancestor to hide an
+otherwise visible item or disclose that ancestor.
 
-- **Right swipe / primary button** runs the status-appropriate next step: only `active → abschließen` and `backlog → aktivieren` have a primary/forward action. Completed and archived projects are terminal and offer no primary swipe — reopening and restoring are deliberate actions from the status rail instead, never the one-tap default. Backlog activation is also offered from Review, Alles, and project detail where applicable. The button (`.story-row-primary`, `aria-label` = the action, or the disabled generic "Workflow-Schritt" glyph for terminal statuses) is the explicit non-gesture equivalent and stays available on touch.
+The inventory counts only visible roots: a deferred project is suppressed
+when a continuous, viewer-visible, scope- and query-matching path reaches a
+deferred project root, while a child whose parent is filtered or opaque can
+be promoted as a root. Task roots do not suppress projects they cannot render;
+task descendants are deduplicated against visible task roots. An explicit task
+search remains discoverable even when its visible project also matches; with no search,
+project-owned tasks stay in the project hierarchy instead of duplicating
+project rows. Task roots reuse `TaskOutline`, pruning nested task rows by the
+same query and ownership scope as their roots. Nested projects remain reachable
+through their parent project or task detail. Tag grouping applies within both
+the project and task groups, while the Later count remains a count of roots.
+An active project with confirmed inherited deferral retains its active status
+but shows a neutral hierarchy-deferral indication; unknown deferral is not
+presented as confirmed. Active standalone tasks remain in Today/Available, not
+Later. Scope and search filters apply to both groups, with unassigned household
+work retained in the default personal scope. If the task inventory read fails,
+the project list and its actions remain available, the error is retryable, and
+incomplete task data is not reported as an empty result.
+Changing only the local scope reuses the task read while retiring its
+scope-bound decisions. Completion feedback belongs to that shared read, so an
+inline acknowledgement survives a scope switch until the source read succeeds;
+read failures still retire task commands. Explicit task searches remain
+available when only the project read is incomplete.
+
+- **Right swipe / primary button** runs the status-appropriate next step: only `active → abschließen` and `backlog → aktivieren` have a primary/forward action. Completed and archived projects are terminal and offer no primary swipe — reopening and restoring are deliberate actions from the status rail instead, never the one-tap default. Activation remains available from Later, Review, Alles, and project detail where applicable. The button (`.story-row-primary`, `aria-label` = the action, or the disabled generic "Workflow-Schritt" glyph for terminal statuses) is the explicit non-gesture equivalent and stays available on touch.
 - **Left swipe / ⋯** asks what should happen next with the item, revealing up to three contextual interventions in one horizontal row. Lifecycle transitions remain in the separate right-swipe rail.
 - The candidate action is always intersected with `availableActions`; `lib/projectWorkflow.ts` mirrors the backend's `workflowActionsByStatus` map (and is reused by the test fixtures) so the UI never offers an illegal step. `archived` only ever offers `return_to_backlog`; there is no direct `archived → active` shortcut anywhere in the UI.
 - Activation requires a driver plus an executable progress path or intentional
