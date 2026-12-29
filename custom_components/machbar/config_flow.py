@@ -470,12 +470,17 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
             selected_registry_id = selected_source.id if selected_source else None
             confirmation = (user_input["entity_id"], selected_registry_id)
             if (
-                self._selected_source_registry_id is not None
-                and user_input["entity_id"] == self._selected_source_entity_id
-                and selected_registry_id != self._selected_source_registry_id
+                user_input["entity_id"] == self._selected_source_entity_id
                 and (
-                    not user_input.get("confirm_source", False)
-                    or self._confirmation_source != confirmation
+                    (
+                        self._selected_source_registry_id is not None
+                        and selected_registry_id != self._selected_source_registry_id
+                        and not user_input.get("confirm_source", False)
+                    )
+                    or (
+                        user_input.get("confirm_source", False)
+                        and self._confirmation_source != confirmation
+                    )
                 )
             ):
                 errors["entity_id"] = "source_changed"

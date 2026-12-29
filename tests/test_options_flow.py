@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
+import pytest
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant.components.ai_task.const import AITaskEntityFeature
@@ -320,6 +321,55 @@ async def test_manager_unbound_same_id_requires_explicit_repair(hass, entity_reg
         result = await edit(True)
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == replacement.id
+
+
+@pytest.mark.parametrize("initially_present", [True, False])
+async def test_manager_unbound_repair_reconfirms_each_changed_identity(hass, entity_registry, initially_present):
+    source = entity_registry.async_get_or_create(
+        "binary_sensor", "example", "first", suggested_object_id="solar"
+    )
+    entity_id = source.entity_id
+    hass.states.async_set(entity_id, "on")
+    if not initially_present:
+        entity_registry.async_remove(entity_id)
+        hass.states.async_remove(entity_id)
+    registration = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+        "entity_id": entity_id, "name": "Solar", "applicability": "household",
+        "person_entity_id": None, "notify_on_available": False,
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"origin": "http://x", "token": "t"},
+        options={CONF_BOOLEAN_CONTEXTS: [registration], CONF_CALENDAR_ENTITY: "calendar.family"},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.machbar.async_setup_entry", AsyncMock(return_value=True)):
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "contexts"})
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "edit_context"})
+        await hass.config_entries.options.async_configure(menu["flow_id"], {"registration_id": registration["id"]})
+        fields = {
+            "entity_id": entity_id, "name": "Updated", "applicability": "household",
+            "notify_on_available": False, "confirm_source": True,
+        }
+        for unique_id in ("second", "third"):
+            if entity_registry.async_get(entity_id):
+                entity_registry.async_remove(entity_id)
+            hass.states.async_remove(entity_id)
+            replacement = entity_registry.async_get_or_create(
+                "binary_sensor", "example", unique_id, suggested_object_id="solar"
+            )
+            assert replacement.entity_id == entity_id
+            hass.states.async_set(entity_id, "on")
+            result = await hass.config_entries.options.async_configure(menu["flow_id"], fields)
+            assert result["type"] is FlowResultType.FORM
+            assert result["errors"]["entity_id"] == "source_changed"
+            assert entry.options[CONF_BOOLEAN_CONTEXTS] == [registration]
+            assert entry.options[CONF_CALENDAR_ENTITY] == "calendar.family"
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], fields)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == replacement.id
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["id"] == registration["id"]
 
 
 async def test_manager_reconfirms_reused_source_identity_before_rebinding(hass, entity_registry):

@@ -394,6 +394,86 @@ async def test_publisher_transition_order_controls_real_notification_outbox(
         await publisher.async_stop()
 
 
+async def test_zone_catalog_recovery_restores_real_availability_quietly(live_api, hass, tmp_path):
+    session, origin = live_api
+    async with session.post(origin + "/api/integrations/home-assistant/pairing-code", json={}) as response:
+        code = (await response.json())["code"]
+    pairing = await MachbarClient(session, origin).pair(code)
+    hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+    hass.states.async_set("person.alex", "not_home", {"friendly_name": "Alex", "in_zones": []})
+    entry = MockConfigEntry(domain=DOMAIN, data={"origin": origin, "token": pairing["token"]})
+    with patch("custom_components.machbar.async_get_clientsession", return_value=session), patch(
+        "custom_components.machbar.PUSH_DELAY_SECONDS", 0.01
+    ):
+        publisher = SnapshotPublisher(hass, entry)
+        try:
+            await publisher.async_start()
+            async with session.post(origin + "/api/members", json={"name": "Alex"}) as response:
+                member = await response.json()
+            async with session.put(
+                origin + "/api/integrations/home-assistant/people/person.alex/mapping",
+                json={"memberId": member["id"]},
+                headers={"Authorization": "Bearer " + pairing["token"]},
+            ) as response:
+                assert response.status == 204, await response.text()
+            async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+                status = await response.json()
+            office_id = next(c["id"] for c in status["contexts"] if c["externalId"] == "zone.office")
+            async with session.post(origin + "/api/tasks", json={
+                "title": "Work at office", "status": "actionable",
+                "ownerMemberId": member["id"], "ownerInheritanceMode": "explicit",
+                "contextInheritanceMode": "explicit", "contextIds": [office_id],
+            }) as response:
+                assert response.status == 201, await response.text()
+                task = await response.json()
+            agenda_url = (
+                f"{origin}/api/agenda/today?memberId={member['id']}"
+                f"&date={datetime.now(UTC).date().isoformat()}"
+            )
+
+            async def check(restored):
+                async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+                    status = await response.json()
+                assert [
+                    context["externalId"] for context in status["people"][0]["contexts"]
+                ] == (["zone.office"] if restored else [])
+                if restored:
+                    async with session.get(agenda_url) as response:
+                        assert response.status == 200
+                        agenda = await response.json()
+                    assert task["id"] in [
+                        item["id"] for item in [*agenda["shared"], *agenda["unscheduled"]]
+                    ]
+                with sqlite3.connect(tmp_path / "machbar.db") as db:
+                    assert db.execute(
+                        "SELECT COUNT(*) FROM notification_events WHERE entity_id = ?", (task["id"],)
+                    ).fetchone()[0] == 0
+
+            hass.states.async_remove("zone.office")
+            await asyncio.sleep(0.05)
+            await hass.async_block_till_done()
+            hass.states.async_set("person.alex", "office", {
+                "friendly_name": "Alex", "in_zones": ["zone.office"],
+            })
+            await asyncio.sleep(0.05)
+            await hass.async_block_till_done()
+            await check(False)
+            for _ in range(2):
+                hass.states.async_set("zone.office", "1", {"friendly_name": "Office"})
+                await asyncio.sleep(0.05)
+                await hass.async_block_till_done()
+                await check(True)
+                publisher._scheduled_refresh(None)
+                await hass.async_block_till_done()
+                await check(True)
+                hass.states.async_remove("zone.office")
+                await asyncio.sleep(0.05)
+                await hass.async_block_till_done()
+                await check(False)
+        finally:
+            await publisher.async_stop()
+
+
 async def test_restart_retries_ignored_baseline_before_zone_entry_can_notify(
     live_api, hass, entity_registry, tmp_path
 ):
