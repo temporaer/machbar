@@ -822,6 +822,8 @@ export type AvailabilityRule = {
 export interface Task {
   /** Today deadline attention: null means an ancestor is not visible. */
   effectivelyDeferred?: boolean | null;
+  /** This view includes the task's deadline for project accountability, not execution ownership. */
+  delegatedDeadline?: boolean;
   /** Legacy upgrade/input compatibility; current API projections omit these. */
   notBeforeAt?: string | null;
   notBeforeDate?: string | null;

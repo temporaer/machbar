@@ -18,6 +18,8 @@ export interface AgendaSelectionOptions {
   householdTimezone?: string;
   memberId?: number;
   scope?: AgendaScope;
+  /** Include another member's deadlines when they drive its nearest project. */
+  includeProjectDriverDeadlines?: boolean;
   ignoreContextAvailability?: boolean;
   contextAvailability?: (
     task: TaskRecord,
@@ -124,17 +126,17 @@ export function createAgendaSelection(
   const isOperationalTask = (task: TaskRecord) =>
     !graph.isEffectivelyDeferred(task.id) &&
     isTaskInWorkingSystem(task, projectStatusById);
-  const isAttentionTask = (task: TaskRecord) =>
+  const isAttentionEligibleTask = (task: TaskRecord) =>
     task.kind === "action" &&
     isOpenTask(task) &&
     (isTaskInWorkingSystem(task, projectStatusById) ||
       (graph.isEffectivelyDeferred(task.id) &&
         (task.projectId === null ||
           !["completed", "archived"].includes(projectStatusById.get(task.projectId) ?? "")))) &&
-    matchesOwner(task) &&
     matchesScope(task);
-  const isDeadlineAttentionTask = (task: TaskRecord) =>
-    isAttentionTask(task) &&
+  const isAttentionTask = (task: TaskRecord) =>
+    isAttentionEligibleTask(task) && matchesOwner(task);
+  const isDeadlineEligibleTask = (task: TaskRecord) =>
     (task.status === "actionable" ||
       (task.status === "captured" && task.dueDate !== null) ||
       (task.status === "someday" && graph.isEffectivelyDeferred(task.id))) &&
@@ -147,8 +149,35 @@ export function createAgendaSelection(
         reminders: task.reminders,
       }) ||
       (task.externalWait !== null && task.revisitAt !== null));
+  const isProjectDriverDeadlineOwner = (task: TaskRecord) => {
+    if (
+      !options.includeProjectDriverDeadlines ||
+      memberId === undefined ||
+      scope === "all" ||
+      task.dueDate === null ||
+      task.effectiveOwnerId === null ||
+      task.effectiveOwnerId === memberId ||
+      !matchesScope(task)
+    ) {
+      return false;
+    }
+    const project = task.projectId === null
+      ? undefined
+      : graph.projectsById.get(task.projectId);
+    return project?.ownerMemberId === memberId;
+  };
+  const isProjectDriverDeadlineTask = (task: TaskRecord) =>
+    isProjectDriverDeadlineOwner(task) &&
+    isAttentionEligibleTask(task) &&
+    isDeadlineEligibleTask(task);
+  const isDeadlineAttentionTask = (task: TaskRecord) =>
+    isDeadlineEligibleTask(task) &&
+    (isAttentionTask(task) || isProjectDriverDeadlineTask(task));
   const isAgendaTask = (task: TaskRecord) =>
-    task.status === "actionable" && isDeadlineAttentionTask(task) && isOperationalTask(task);
+    task.status === "actionable" &&
+    isDeadlineAttentionTask(task) &&
+    matchesOwner(task) &&
+    isOperationalTask(task);
   const isReconsiderationAttentionTask = (task: TaskRecord) =>
     task.revisitAt !== null &&
     (graph.isEffectivelyDeferred(task.id) ? isAttentionTask(task) : isAgendaTask(task));
@@ -219,6 +248,7 @@ export function createAgendaSelection(
     matchesOwner,
     matchesScope,
     isOperationalTask,
+    isProjectDriverDeadlineTask,
     isDeadlineAttentionTask,
     isReconsiderationAttentionTask,
     isAgendaTask,

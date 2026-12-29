@@ -55,7 +55,7 @@ export function pruneProjectForCompiledView(
   ): TaskRecord | null | undefined =>
     task === undefined
       ? undefined
-      : task === null || !isAvailable(task)
+      : task === null || options.excludedSubtrees?.has(task.id) || !isAvailable(task)
         ? null
         : pruneReferenceContainers(task, isAvailable, options);
 
@@ -63,7 +63,9 @@ export function pruneProjectForCompiledView(
     ...project,
     nextAction: pruneOptionalTask(project.nextAction),
     deferredNextAction: pruneOptionalTask(project.deferredNextAction),
-    additionalNextActions: project.additionalNextActions?.filter(isAvailable).map(
+    additionalNextActions: project.additionalNextActions?.filter(
+      (task) => !options.excludedSubtrees?.has(task.id) && isAvailable(task),
+    ).map(
       (task) => pruneReferenceContainers(task, isAvailable, options),
     ),
     childStories: project.childStories.map((child) => pruneProjectForCompiledView(child, isAvailable, options)),

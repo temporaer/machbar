@@ -36,6 +36,7 @@ function isWeekDatedTask(
   graph: Graph,
   selection: ReturnType<typeof createAgendaSelection>,
 ): boolean {
+  const delegatedDeadline = selection.isProjectDriverDeadlineTask(task);
   if (graph.isEffectivelyDeferred(task.id) && selection.isReconsiderationAttentionTask(task)) return true;
   if (task.status === "captured") return selection.isDeadlineAttentionTask(task);
   if (
@@ -43,11 +44,12 @@ function isWeekDatedTask(
     (task.status !== "actionable" &&
       !(task.status === "someday" && graph.isEffectivelyDeferred(task.id))) ||
     (task.needsClarification && task.scheduledDate === null && task.dueDate === null) ||
-    !selection.matchesOwner(task) ||
+    (!selection.matchesOwner(task) && !delegatedDeadline) ||
     !selection.matchesScope(task)
   ) {
     return false;
   }
+  if (delegatedDeadline) return selection.isDeadlineAttentionTask(task);
   if (graph.isEffectivelyDeferred(task.id)) {
     return selection.isDeadlineAttentionTask(task);
   }
@@ -93,6 +95,9 @@ function taskSummary(
   graph: Graph,
   placement: WeekWorkItemPlacement,
   attentionDate: string | null,
+  delegatedDeadline = false,
+  excludedTaskIds: ReadonlySet<number> = new Set(),
+  isAvailable: (task: TaskRecord) => boolean = () => true,
 ): WeekWorkItemSummary {
   const parent =
     task.parentTaskId !== null ? graph.tasksById.get(task.parentTaskId) ?? null : null;
@@ -117,7 +122,13 @@ function taskSummary(
     blocked: task.blocked,
     executable: task.executable,
     stuckReason: null,
-    task: pruneReferenceContainers(task),
+    task: {
+      ...pruneReferenceContainers(task, isAvailable, {
+        excludedSubtrees: excludedTaskIds,
+        promoteUnavailableChildren: delegatedDeadline,
+      }),
+      ...(delegatedDeadline ? { delegatedDeadline: true } : {}),
+    },
     project: null,
   };
 }
@@ -127,6 +138,7 @@ function storySummary(
   graph: Graph,
   placement: WeekWorkItemPlacement,
   attentionDate: string | null,
+  excludedTaskIds: ReadonlySet<number>,
 ): WeekWorkItemSummary {
   const parent =
     story.parentId !== null ? graph.projectsById.get(story.parentId) ?? null : null;
@@ -152,7 +164,9 @@ function storySummary(
     executable: story.nextAction !== null,
     stuckReason: story.stuckReason ?? null,
     task: null,
-    project: pruneProjectForCompiledView(story),
+    project: pruneProjectForCompiledView(story, () => true, {
+      excludedSubtrees: excludedTaskIds,
+    }),
   };
 }
 
@@ -160,6 +174,7 @@ export interface BuildWeekAgendaOptions {
   start: string;
   memberId?: number;
   scope?: "mine" | "all" | "work";
+  includeProjectDriverDeadlines?: boolean;
   today?: string;
   householdTimezone?: string;
   contextAvailability?: (
@@ -182,6 +197,11 @@ export function buildWeekAgenda(
   const unplanned: WeekWorkItemSummary[] = [];
   const selection = createAgendaSelection(graph, options);
   const placedIds = new Set<number>();
+  const datedTasks: Array<{
+    task: TaskRecord;
+    projection: WeekAttentionProjection;
+    delegatedDeadline: boolean;
+  }> = [];
 
   const place = (
     item: WeekWorkItemSummary,
@@ -195,25 +215,62 @@ export function buildWeekAgenda(
     if (!isWeekDatedTask(task, graph, selection)) continue;
     const waiting = isWeekDirectExternalWaitAttention(task, graph, selection);
     const deferred = graph.isEffectivelyDeferred(task.id);
+    const delegatedDeadline = selection.isProjectDriverDeadlineTask(task);
     // Directly-waiting tasks ignore scheduledDate: a wait's revisit date
     // (or its deadline) drives attention, not an incidental schedule.
     const projection = projectWeekAttention(
-        {
-          scheduledDate: waiting || deferred || task.status === "captured" ||
+      {
+        scheduledDate: delegatedDeadline || waiting || deferred || task.status === "captured" ||
             (task.repeatAfterDays === null && task.scheduledDate !== null && task.scheduledDate < today)
             ? null : task.scheduledDate,
-          revisitDate:
-            task.status === "captured" && !deferred
-              ? null : calendarDateForInstant(task.revisitAt, options.householdTimezone) ?? null,
+        revisitDate:
+          delegatedDeadline || (task.status === "captured" && !deferred)
+            ? null : calendarDateForInstant(task.revisitAt, options.householdTimezone) ?? null,
         dueDate: task.dueDate,
       },
       today,
     );
     if (!projection || !dateSet.has(projection.attentionDate)) continue;
-    place(
-      taskSummary(task, graph, projection.placement, projection.attentionDate),
-      projection,
-    );
+    datedTasks.push({ task, projection, delegatedDeadline });
+    placedIds.add(task.id);
+  }
+
+  const available = selectCurrentAvailableWork(graph, {
+    ...options,
+    // Availability for the unplanned pool is evaluated as of this week's
+    // own start, not the real wall-clock date, so a week view keeps
+    // showing consistent results regardless of when it happens to be
+    // requested relative to the (test or real) calendar dates involved.
+    today: options.today ?? options.start,
+    ignoreContextAvailability: true,
+  });
+  const unplannedTasks = [...available.shared, ...available.unscheduled]
+    .filter((task) => !placedIds.has(task.id));
+  const delegatedDescendants = new Set<number>();
+  const visited = new Set<number>();
+  const pending = datedTasks.filter((item) => item.delegatedDeadline).map((item) => item.task);
+  while (pending.length > 0) {
+    const task = pending.pop()!;
+    if (visited.has(task.id)) continue;
+    visited.add(task.id);
+    for (const child of task.children) {
+      delegatedDescendants.add(child.id);
+      if (!visited.has(child.id)) pending.push(child);
+    }
+  }
+  const projectedRootIds = new Set([
+    ...placedIds,
+    ...unplannedTasks.filter((task) => delegatedDescendants.has(task.id)).map((task) => task.id),
+  ]);
+
+  for (const { task, projection, delegatedDeadline } of datedTasks) {
+    place(taskSummary(
+      task, graph, projection.placement, projection.attentionDate, delegatedDeadline,
+      delegatedDeadline ? projectedRootIds : placedIds,
+      delegatedDeadline
+        ? (child) => selection.matchesOwner(child) && selection.matchesScope(child)
+        : () => true,
+    ), projection);
   }
 
   for (const story of graph.listProjectsWithComputed()) {
@@ -240,24 +297,19 @@ export function buildWeekAgenda(
     );
     if (!projection || !dateSet.has(projection.attentionDate)) continue;
     place(
-      storySummary(story, graph, projection.placement, projection.attentionDate),
+      storySummary(
+        story,
+        graph,
+        projection.placement,
+        projection.attentionDate,
+        projectedRootIds,
+      ),
       projection,
     );
   }
 
-  const available = selectCurrentAvailableWork(graph, {
-    ...options,
-    // Availability for the unplanned pool is evaluated as of this week's
-    // own start, not the real wall-clock date, so a week view keeps
-    // showing consistent results regardless of when it happens to be
-    // requested relative to the (test or real) calendar dates involved.
-    today: options.today ?? options.start,
-    ignoreContextAvailability: true,
-  });
   unplanned.push(
-    ...[...available.shared, ...available.unscheduled]
-      .filter((task) => !placedIds.has(task.id))
-      .map((task) => taskSummary(task, graph, "unplanned", null)),
+    ...unplannedTasks.map((task) => taskSummary(task, graph, "unplanned", null, false, placedIds)),
   );
 
   for (const day of days) day.items.sort(compareItems);

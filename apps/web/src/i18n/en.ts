@@ -57,6 +57,7 @@ const assessmentBandLabels: Record<AssessmentBand, string> = {
 
 const en = {
   attentionDeferred: "Later",
+  delegatedDeadline: "Delegated",
   deferredByHierarchy: "Deferred by hierarchy",
   attentionUnavailable: "Availability unknown",
   createProjectAction: "Create project",

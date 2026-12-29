@@ -34,6 +34,21 @@ describe("Today execution eligibility across task and project containers", () =>
   const project = (values: Parameters<typeof insertTestProject>[1]) => insertTestProject(ctx.handle.db, values);
   const state = () => ctx.handle.db.select().from(schema.workItems).all();
 
+  it("keeps due action metadata and availability separate from the deduplicated project outline", () => {
+    const story = project({ title: "Due project", status: "active", dueDate: today });
+    const action = task({ title: "Due action", projectId: story.id, dueDate: today });
+    const availability = { status: "available" as const, availableNow: true, missingContexts: [] };
+    for (const includeProjectDriverDeadlines of [false, true]) {
+      const agenda = compile({ includeProjectDriverDeadlines, contextAvailability: () => availability });
+      expect(agenda.projects[0]).toMatchObject({
+        nextAction: { id: action.id },
+        nextActionContextAvailability: availability,
+        project: { nextAction: null },
+      });
+      expect(agenda.dueToday.map(item => item.id)).toEqual([action.id]);
+    }
+  });
+
   it.each([false, true])("suppresses an undated parent with only future work (project=%s)", inProject => {
     const story = inProject ? project({ title: "Project", status: "active" }) : null;
     const parent = task({ title: "Prepare submission", projectId: story?.id });

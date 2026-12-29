@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "react-router-dom";
-import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   calendarDateForInstant,
   moveRevisitToCalendarDate,
@@ -20,6 +20,7 @@ import { useWorkItemCommands } from "../lib/useWorkItemCommands";
 import { TaskCardTags } from "../components/TaskCardTags";
 import { MemberAvatar } from "../components/MemberAvatar";
 import { formatDate } from "../lib/format";
+import { formatExactLocalDate } from "../lib/relativeDate";
 import { QuickAdd } from "../components/QuickAdd";
 import { IconActionGlyph } from "../components/IconActionButton";
 import { readTodayScope, writeTodayScope, nextAgendaScope } from "../lib/todayScope";
@@ -49,6 +50,7 @@ function WeekCard({
   onOpen: (item: WeekPlanningItem) => void;
 }) {
   const strings = useStrings();
+  const delegatedDescriptionId = useId();
   const { locale } = useLocale();
   const taskActions = useTaskActions();
   const projectActions = useProjectActions();
@@ -75,7 +77,7 @@ function WeekCard({
   if (item.dueDate) {
     chipList.push({
       key: "due",
-      label: `⚑ ${formatDate(item.dueDate, locale) ?? item.dueDate}`,
+      label: `⚑ ${formatExactLocalDate(item.dueDate, locale) ?? item.dueDate}`,
       className: "week-card-chip week-card-chip-due",
     });
   }
@@ -124,6 +126,7 @@ function WeekCard({
       <button
         type="button"
         className="week-card-main"
+        aria-describedby={item.task?.delegatedDeadline ? delegatedDescriptionId : undefined}
         onClick={() => onOpen(item)}
       >
         <span className="week-card-title">{item.title}</span>
@@ -138,6 +141,9 @@ function WeekCard({
             <MemberAvatar member={owner} size="sm" />
             <span>{owner.name}</span>
           </span>
+        ) : null}
+        {item.task?.delegatedDeadline ? (
+          <span id={delegatedDescriptionId}>{strings.delegatedDeadline}</span>
         ) : null}
         {chipList.length > 0 ? (
           <div className="week-card-chips" aria-label={strings.weekPlanning}>
