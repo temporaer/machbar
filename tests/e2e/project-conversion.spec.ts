@@ -500,6 +500,61 @@ test("Later keyboard navigation spans grouped task outlines", async ({ page, isM
   await expect(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
 });
 
+test("a pending Later cancellation confirms after a background task read fails", async ({ page, isMobile }) => {
+  const marker = randomUUID();
+  const response = await page.request.post("/api/tasks", {
+    data: { title: `Pending cancellation ${marker}`, status: "someday" },
+  });
+  expect(response.status()).toBe(201);
+  const task = await response.json();
+  await openProjectsAfterIdentitySettles(page);
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+  const row = page.locator(`[data-workitem-id="${task.id}"]`).first();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const writeStarted = new Promise<void>(resolve => { started = resolve; });
+  let writes = 0;
+  let failRead = true;
+  await page.route(`**/api/tasks/${task.id}/cancel`, async route => {
+    writes += 1;
+    started();
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/search?includeTerminal=true&compact=true", async route => {
+    if (failRead) {
+      await route.fulfill({ status: 503, json: { error: { code: "internal_error", message: "Task read unavailable" } } });
+    } else {
+      await route.continue();
+    }
+  });
+  try {
+    await openTaskStatusRail(page, row, isMobile);
+    await row.getByRole("group", { name: "Status" })
+      .getByRole("button", { name: "Verworfen", exact: true }).click();
+    await writeStarted;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.locator('[data-project-section="later"] [inert]')).toHaveCount(1);
+    release();
+    await expect(page.locator(".view-completion-notice")).toHaveText(`„${task.title}“ verworfen.`);
+    await expect(page.getByRole("alert")).toBeVisible();
+    expect(writes).toBe(1);
+    expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("cancelled");
+    failRead = false;
+    await page.getByRole("button", { name: "Erneut versuchen", exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    expect(writes).toBe(1);
+  } finally {
+    release();
+    await page.unroute(`**/api/tasks/${task.id}/cancel`);
+    await page.unroute("**/api/search?includeTerminal=true&compact=true");
+  }
+});
+
 test("Later task actions confirm in-view and are disabled after a stale task read", async ({ page, isMobile }) => {
   const marker = randomUUID();
   const response = await page.request.post("/api/tasks", {
