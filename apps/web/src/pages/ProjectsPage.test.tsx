@@ -840,11 +840,15 @@ describe("ProjectsPage – workflow sections", () => {
     expect(await screen.findByText("Project refresh unavailable")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
     expect(screen.getByText(project.title)).toBeInTheDocument();
+    const section = screen.getByRole("heading", { name: "Später (Bestand unvollständig)" }).closest("details")!;
+    await userEvent.click(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" }));
+    expect(section).toHaveAttribute("open");
 
     failRefresh = false;
     const retries = screen.getAllByRole("button", { name: "Erneut versuchen" });
     await userEvent.click(retries[0]!);
     await waitFor(() => expect(screen.getByRole("heading", { name: "Später (1)" })).toBeVisible());
+    expect(section).toHaveAttribute("open");
     expect(screen.queryByText("Der angezeigte Bestand ist veraltet; angezeigte Einträge und Anzahl können veraltet sein.")).not.toBeInTheDocument();
   });
 
@@ -877,6 +881,10 @@ describe("ProjectsPage – workflow sections", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Suchen" }), "Task in an unseen project");
     expect(screen.getByText(newlyProjectOwnedTask.title)).toBeVisible();
     expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+    failRefresh = false;
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await screen.findByRole("heading", { name: "Später (1)" });
+    expect(screen.getByText(newlyProjectOwnedTask.title)).toBeVisible();
   });
 
   it.each(["projects", "tasks"] as const)("preserves an opened Later disclosure when the delayed %s read finishes", async (delayed) => {
