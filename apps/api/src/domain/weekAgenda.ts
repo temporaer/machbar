@@ -11,6 +11,7 @@ import type { Graph, ProjectRecord, TaskRecord } from "./graph.js";
 import {
   createAgendaSelection,
   selectCurrentAvailableWork,
+  taskDescendantIds,
 } from "./agendaSelection.js";
 import {
   pruneProjectForCompiledView,
@@ -234,6 +235,29 @@ export function buildWeekAgenda(
     );
   }
 
+  const available = selectCurrentAvailableWork(graph, {
+    ...options,
+    // Availability for the unplanned pool is evaluated as of this week's
+    // own start, not the real wall-clock date, so a week view keeps
+    // showing consistent results regardless of when it happens to be
+    // requested relative to the (test or real) calendar dates involved.
+    today: options.today ?? options.start,
+    ignoreContextAvailability: true,
+  });
+  const unplannedTasks = [...available.shared, ...available.unscheduled]
+    .filter((task) => !placedIds.has(task.id));
+  const delegatedDescendants = new Set(
+    days.flatMap((day) => day.items).flatMap((item) => {
+      const task = item.role === "task" ? graph.tasksById.get(item.id) : undefined;
+      return task && selection.isProjectDriverDeadlineTask(task)
+        ? taskDescendantIds(task) : [];
+    }),
+  );
+  const projectedRootIds = new Set([
+    ...placedIds,
+    ...unplannedTasks.filter((task) => delegatedDescendants.has(task.id)).map((task) => task.id),
+  ]);
+
   for (const day of days) {
     for (const item of day.items) {
       if (item.role !== "task" || !item.task) continue;
@@ -244,7 +268,7 @@ export function buildWeekAgenda(
         ...pruneReferenceContainers(task, delegated
           ? (child) => selection.matchesOwner(child) && selection.matchesScope(child)
           : () => true, {
-          excludedSubtrees: placedIds,
+          excludedSubtrees: delegated ? projectedRootIds : placedIds,
           promoteUnavailableChildren: delegated,
         }),
         ...(delegated
@@ -283,25 +307,14 @@ export function buildWeekAgenda(
         graph,
         projection.placement,
         projection.attentionDate,
-        placedIds,
+        projectedRootIds,
       ),
       projection,
     );
   }
 
-  const available = selectCurrentAvailableWork(graph, {
-    ...options,
-    // Availability for the unplanned pool is evaluated as of this week's
-    // own start, not the real wall-clock date, so a week view keeps
-    // showing consistent results regardless of when it happens to be
-    // requested relative to the (test or real) calendar dates involved.
-    today: options.today ?? options.start,
-    ignoreContextAvailability: true,
-  });
   unplanned.push(
-    ...[...available.shared, ...available.unscheduled]
-      .filter((task) => !placedIds.has(task.id))
-      .map((task) => taskSummary(task, graph, "unplanned", null, false, placedIds)),
+    ...unplannedTasks.map((task) => taskSummary(task, graph, "unplanned", null, false, placedIds)),
   );
 
   for (const day of days) day.items.sort(compareItems);

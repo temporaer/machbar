@@ -104,6 +104,50 @@ describe("project-driver deadline attention", () => {
     ];
   }
 
+  it.each([
+    ["owned", false, false],
+    ["shared", true, false],
+    ["owned through foreign and reference containers", false, true],
+    ["shared through foreign and reference containers", true, true],
+  ])("keeps an %s unplanned leaf only in its own Week root", async (_label, shared, mixed) => {
+    ctx.handle.db.update(schema.workItems)
+      .set({ dueDate: today }).where(eq(schema.workItems.id, projectId)).run();
+    const parent = task("Delegated deadline", { dueDate: today });
+    const foreign = mixed ? task("Foreign container", { parentTaskId: parent.id }) : null;
+    const reference = foreign
+      ? task("Reference container", { parentTaskId: foreign.id, kind: "reference" }) : null;
+    const child = task("Unplanned leaf", {
+      parentTaskId: reference?.id ?? parent.id,
+      ownerMemberId: shared ? null : driverId,
+      ownerInheritanceMode: shared ? "none" : "explicit",
+    });
+    const week = await weekAgenda(driverId);
+    const items = week.days.flatMap((day) => day.items);
+    const parentRow = items.find((item) => item.role === "task" && item.id === parent.id);
+    const projectRow = items.find((item) => item.role === "story" && item.id === projectId);
+    expect(parentRow?.task?.delegatedDeadline).toBe(true);
+    expect(projectRow?.project).toBeTruthy();
+    expect(week.unplanned.filter((item) => item.role === "task" && item.id === child.id)).toHaveLength(1);
+    const occurrences = [
+      ...items.filter((item) => item.role === "task").flatMap((item) => taskIds(item.task)),
+      ...week.unplanned.flatMap((item) => taskIds(item.task)),
+      ...projectTaskIds(projectRow!.project!),
+    ];
+    expect(occurrences.filter((id) => id === child.id)).toHaveLength(1);
+    const detail = await ctx.app.inject({ method: "GET", url: `/api/tasks/${parent.id}` });
+    expect(detail.statusCode).toBe(200);
+    expect(taskIds(detail.json())).toContain(child.id);
+
+    const ordinary = buildWeekAgenda(Graph.load(ctx.handle.db, today, driverId), {
+      start: monday, today, memberId: driverId, scope: "mine",
+    });
+    const ordinaryItems = ordinary.days.flatMap((day) => day.items);
+    expect(ordinaryItems.filter((item) => item.role === "task" && item.id === parent.id)).toHaveLength(0);
+    expect(ordinary.unplanned.filter((item) => item.id === child.id)).toHaveLength(1);
+    const ordinaryProject = ordinaryItems.find((item) => item.role === "story" && item.id === projectId);
+    expect(projectTaskIds(ordinaryProject!.project!)).toContain(child.id);
+  });
+
   it("does not embed a separately placed deadline as a dated project's next action", async () => {
     ctx.handle.db.update(schema.workItems)
       .set({ dueDate: "2030-05-12" })
@@ -131,7 +175,8 @@ describe("project-driver deadline attention", () => {
     expect(childIds).not.toContain(undated.id);
     expect(childIds).not.toContain(planned.id);
     expect(childIds).not.toContain(revisit.id);
-    expect(childIds).toContain(own.id);
+    expect(childIds).not.toContain(own.id);
+    expect(week.unplanned.filter((item) => item.id === own.id)).toHaveLength(1);
     expect(childIds).not.toContain(deadline.id);
     expect(items.filter((item) => item.role === "task" && item.id === deadline.id)).toHaveLength(1);
 
@@ -153,7 +198,10 @@ describe("project-driver deadline attention", () => {
     const week = await weekAgenda(driverId);
     const items = week.days.flatMap((day) => day.items);
     const parentRow = items.find((item) => item.role === "task" && item.id === parent.id);
-    expect(taskIds(parentRow?.task)).toEqual(expect.arrayContaining([parent.id, own.id, shared.id]));
+    expect(taskIds(parentRow?.task)).toEqual(expect.arrayContaining([parent.id, shared.id]));
+    expect(taskIds(parentRow?.task)).not.toContain(own.id);
+    expect(week.unplanned.filter((item) => item.id === own.id)).toHaveLength(1);
+    expect(week.unplanned.filter((item) => item.id === shared.id)).toHaveLength(0);
     for (const id of [foreign.id, reference.id, due.id]) {
       expect(taskIds(parentRow?.task)).not.toContain(id);
     }
