@@ -305,4 +305,11 @@ describe("selectLaterInventoryRoots", () => {
 
     expect(inventory.tasks.map((task) => task.id)).toEqual([standalone.id]);
   });
+
+  it("allows explicit matches from a valid task read when projects are incomplete", () => {
+    const task = makeTask({ id: 82, title: "Known project task", projectId: 99, status: "someday" });
+    const options = { scope: "all" as const, currentMemberId: null, projectsComplete: false };
+    expect(selectLaterInventoryRoots([], [task], { ...options, query: "" }).tasks).toEqual([]);
+    expect(selectLaterInventoryRoots([], [task], { ...options, query: "known project" }).tasks.map(item => item.id)).toEqual([82]);
+  });
 });

@@ -407,7 +407,7 @@ function ProjectsPageContent() {
                 className="section"
                 data-project-section="later"
                 aria-labelledby="later-heading"
-                open={revealLater || (inventoryIncomplete && laterCount > 0)}
+                open={revealLater}
               >
                 <summary className="section-title disclosure-summary">
                   <span id="later-heading" role="heading" aria-level={2}>

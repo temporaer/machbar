@@ -1062,7 +1062,7 @@ When the person ends the reflection, provide a concise human-readable summary an
     structure: "Structure",
     inspectBlocker: "Prerequisite",
     startToday: "Start today",
-    availability: "Later",
+    availability: "Revisit",
     planActivation: "Revisit",
     outcome: "Outcome",
     nextStep: "Next step",

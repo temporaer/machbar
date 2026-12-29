@@ -159,7 +159,7 @@ export function selectLaterInventoryRoots(
         (task.status === "someday" || task.effectivelyDeferred === true) &&
         taskMatchesScope(task, scope, currentMemberId) &&
         taskMatchesQuery(task, foldedQuery) &&
-        (projectsComplete || task.projectId === null) &&
+        (foldedQuery !== "" || projectsComplete || task.projectId === null) &&
         (foldedQuery !== "" ||
           task.projectId === null ||
           !visibleProjectIds.has(task.projectId)),

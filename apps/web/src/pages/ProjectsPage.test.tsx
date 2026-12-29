@@ -798,6 +798,9 @@ describe("ProjectsPage – workflow sections", () => {
     expect(screen.queryByText(projectTask.title)).not.toBeInTheDocument();
     expect(screen.getByText("Ein Teil des Bestands konnte nicht geladen werden; angezeigte Einträge und Anzahl sind möglicherweise unvollständig.")).toBeVisible();
     expect(screen.getByText("Projects unavailable")).toBeVisible();
+    await userEvent.type(screen.getByRole("textbox", { name: "Suchen" }), projectTask.title);
+    expect(screen.getByText(projectTask.title)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
   });
 
   it("shows project refresh failures and restores a fresh complete inventory on retry", async () => {
@@ -854,6 +857,29 @@ describe("ProjectsPage – workflow sections", () => {
     expect(await screen.findByText("Project refresh unavailable")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
     expect(screen.queryByText(newlyProjectOwnedTask.title)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "Suchen" }), "Task in an unseen project");
+    expect(screen.getByText(newlyProjectOwnedTask.title)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+  });
+
+  it.each(["projects", "tasks"] as const)("preserves an opened Later disclosure when the delayed %s read finishes", async (delayed) => {
+    const project = makeProject({ id: 521, title: "Partial plan", status: "backlog" });
+    const task = makeTask({ id: 522, title: "Partial task", status: "someday" });
+    let finish!: () => void;
+    const hold = new Promise<void>(resolve => { finish = resolve; });
+    mockedApi.getProjects.mockImplementation(async () => { if (delayed === "projects") await hold; return [project]; });
+    mockedApi.searchTasks.mockImplementation(async () => { if (delayed === "tasks") await hold; return [task]; });
+
+    const { container } = renderWithProviders(<ProjectsPage />);
+    const heading = await screen.findByRole("heading", { name: "Später (Bestand unvollständig)" });
+    await screen.findByText(delayed === "projects" ? task.title : project.title);
+    const section = container.querySelector<HTMLDetailsElement>('[data-project-section="later"]')!;
+    expect(section).not.toHaveAttribute("open");
+    await userEvent.click(heading);
+    expect(section).toHaveAttribute("open");
+    await act(async () => { finish(); });
+    await screen.findByRole("heading", { name: "Später (2)" });
+    expect(section).toHaveAttribute("open");
   });
 
   it("keeps Later task lifecycle commands unavailable after a stale task refresh", async () => {

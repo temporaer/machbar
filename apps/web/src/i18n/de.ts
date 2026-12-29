@@ -994,7 +994,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
     structure: "Struktur",
     inspectBlocker: "Voraussetzung",
     startToday: "Heute",
-    availability: "Später",
+    availability: "Wiedervorlage",
     planActivation: "Vormerken",
     outcome: "Ergebnis",
     nextStep: "Schritt",
