@@ -244,7 +244,7 @@ export function applyHomeAssistantSnapshot(
       priorContexts.map((context) => [context.externalId, context]),
     );
     if (
-      snapshot.booleanContexts?.some((context) => {
+      previousObservedAt !== undefined && snapshot.booleanContexts?.some((context) => {
         const previous = priorContextsByExternalId.get(`ha-boolean:${context.registrationId}`);
         if (!previous || !isFresh(previous.observedAt, now)) return false;
         const previousTime = new Date(previous.observedAt!).getTime();

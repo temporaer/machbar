@@ -541,7 +541,7 @@ export const homeAssistantSnapshotSchema = z
     booleanContexts: z.array(
       z
         .object({
-          registrationId: z.string().uuid(),
+          registrationId: z.string().uuid().transform((value) => value.toLowerCase()),
           name: z.string().trim().min(1).max(255),
           applicability: z.enum(["household", "person"]),
           personExternalId: z

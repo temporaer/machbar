@@ -108,6 +108,35 @@ describe("Home Assistant physical contexts", () => {
     partialReplay.booleanContexts[0]!.observedAt = new Date(base - 1000).toISOString();
     expect((await post("/api/integrations/home-assistant/context", partialReplay, token)).statusCode).toBe(204);
     expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
+    const duplicate = snapshot(base + 2000, "on");
+    duplicate.booleanContexts.push({
+      ...duplicate.booleanContexts[0]!, registrationId: id.toUpperCase(),
+    });
+    expect((await post("/api/integrations/home-assistant/context", duplicate, token)).statusCode).toBe(400);
+    expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
+  });
+
+  it("accepts fresh observations after re-pairing when the previous clock was ahead", async () => {
+    const first = await connect();
+    const id = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
+    const snapshot = (observedAt: string, state: "on" | "off") => ({
+      protocolVersion: 4, observedAt, allowTransitionNotifications: false, contexts: [], people: [],
+      booleanContexts: [{
+        registrationId: id, name: "PV", applicability: "household", personExternalId: null,
+        notifyOnAvailable: false, active: true, state, observedAt,
+      }],
+      intake: { aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+        calendar: { entityId: null, state: "not_configured" } },
+    });
+    expect((await post("/api/integrations/home-assistant/context", snapshot(
+      new Date(Date.now() + 60_000).toISOString(), "on",
+    ), first.token)).statusCode).toBe(204);
+    const second = await connect();
+    expect((await post("/api/integrations/home-assistant/context", snapshot(
+      new Date().toISOString(), "off",
+    ), second.token)).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${id}`)).get()!.state).toBe("off");
   });
 
   it("inherits, overrides, and clears project context requirements", async () => {
