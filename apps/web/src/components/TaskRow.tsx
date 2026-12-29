@@ -169,6 +169,7 @@ export function TaskRow({
         : null;
   const accessibleTaskLabel = [
     task.title,
+    task.delegatedDeadline ? strings.delegatedDeadline : null,
     todayEmphasisLabel,
     task.status === "someday" && !isTerminalPresentation ? strings.taskStatusLabels.someday : null,
     deferredLabel,
@@ -516,6 +517,11 @@ export function TaskRow({
                   </div>
                 </div>
                 <div className="task-row-meta">
+                  {task.delegatedDeadline ? (
+                    <span className="task-row-meta-item">
+                      {strings.delegatedDeadline}
+                    </span>
+                  ) : null}
                   {deferredLabel ? (
                     <span className="task-row-meta-item">
                       {deferredLabel}

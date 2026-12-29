@@ -144,6 +144,7 @@ export function registerViewRoutes(app: FastifyInstance, db: Db) {
       memberId,
       today: date,
       scope: agendaScope,
+      includeProjectDriverDeadlines: true,
       householdTimezone,
       interventions: buildAgendaInterventionFocus(db, {
         ...(memberId !== undefined ? { memberId } : {}),
@@ -182,6 +183,7 @@ export function registerViewRoutes(app: FastifyInstance, db: Db) {
       today,
       memberId,
       scope: scope === "work" ? "work" : memberId === undefined ? "all" : "mine",
+      includeProjectDriverDeadlines: true,
       householdTimezone: getTimezone(),
       contextAvailability: (task, target) =>
         target === "household"

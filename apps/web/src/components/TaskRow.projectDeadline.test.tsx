@@ -62,4 +62,25 @@ describe("TaskRow project deadline hint", () => {
     expect(screen.getByText("Freie Aufgabe")).toBeInTheDocument();
     expect(screen.queryByText(/^Projekt fällig:/)).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["de", "Delegiert"],
+    ["en", "Delegated"],
+  ] as const)("shows the localized accountability label in the existing metadata line (%s)", async (locale, label) => {
+    renderWithProviders(
+      <TaskOutline
+        tasks={[makeTask({ title: "Delegierte Deadline", delegatedDeadline: true })]}
+        emptyMessage="Nichts da"
+      />,
+      { locale },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.getByRole("button", {
+      name: new RegExp(`Delegierte Deadline.*${label}`),
+    })).toBeInTheDocument();
+  });
 });

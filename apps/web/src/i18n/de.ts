@@ -510,6 +510,7 @@ const base = {
   actionable: "Machbar",
   someday: "Später",
   attentionDeferred: "Später",
+  delegatedDeadline: "Delegiert",
   deferredByHierarchy: "Durch Hierarchie zurückgestellt",
   attentionUnavailable: "Verfügbarkeit unklar",
   done: "Erledigt",

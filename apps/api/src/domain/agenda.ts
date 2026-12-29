@@ -59,6 +59,7 @@ export interface BuildAgendaOptions {
    */
   memberId?: number;
   scope?: "mine" | "all" | "work";
+  includeProjectDriverDeadlines?: boolean;
   /**
    * The Heute standing-focus intervention section (§6), computed by the caller
    * from the goals journal. Kept as an injected option rather than derived here
@@ -109,7 +110,11 @@ export function buildAgenda(
       null,
   );
   const now = Date.parse(nowInstant);
-  const selection = createAgendaSelection(graph, { ...options, now: nowInstant, executionDate: today });
+  const selection = createAgendaSelection(graph, {
+    ...options,
+    now: nowInstant,
+    executionDate: today,
+  });
   const { contextAvailability, isContextAvailable } = selection;
   const soonLimit = addDaysIso(today, dueSoonDays);
   const seen = new Set<number>();
@@ -219,13 +224,19 @@ export function buildAgenda(
   // uses the same eligibility as an independent Today recommendation.
   const todayProjection = { promoteUnavailableChildren: true };
   const pruneTask = (task: TaskRecord | null): TaskRecord | null =>
-    task && selection.isExecutableWork(task)
-      ? pruneReferenceContainers(task, selection.isExecutableWork, todayProjection) : null;
+    task && !attentionRootIds.has(task.id) && selection.isExecutableWork(task)
+      ? pruneReferenceContainers(task, selection.isExecutableWork, {
+          ...todayProjection,
+          excludedSubtrees: attentionRootIds,
+        }) : null;
   const pruneAttentionTask = (task: TaskRecord): TaskRecord => ({
     ...pruneReferenceContainers(task, selection.isExecutableWork, {
       ...todayProjection, excludedSubtrees: attentionRootIds,
     }),
     effectivelyDeferred: graph.effectiveDeferralFor(task.id),
+    ...(selection.isProjectDriverDeadlineTask(task)
+      ? { delegatedDeadline: true }
+      : {}),
   });
   const stuckByProject = new Map(
     graph.listStuckProjects().map((project) => [project.id, project]),
@@ -271,7 +282,10 @@ export function buildAgenda(
         nextAction: pruneTask(nextAction),
         deferredNextAction: pruneTask(computed.deferredNextAction ?? null),
         additionalNextActions: computed.additionalNextActions ?? [],
-      }, selection.isExecutableWork, todayProjection);
+      }, selection.isExecutableWork, {
+        ...todayProjection,
+        excludedSubtrees: attentionRootIds,
+      });
       const stuckProject = canonicalNextAction
         ? undefined
         : stuckByProject.get(project.id);

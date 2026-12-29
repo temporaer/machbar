@@ -224,6 +224,39 @@ describe("WeekPage", () => {
     expect(screen.getByLabelText("Ohne Planung")).toBeInTheDocument();
   });
 
+  it("shows delegated deadlines with the assigned owner and keeps due cards non-draggable", async () => {
+    const assignedOwner = makeMember({ id: 2, name: "Jana" });
+    mockedApi.getMembers.mockResolvedValue([member, assignedOwner]);
+    const delegated = taskItem({
+      id: 16,
+      title: "Delegierte Deadline",
+      dueDate: "2026-09-09",
+      placement: "due",
+      ownerMemberId: assignedOwner.id,
+    });
+    delegated.task = { ...delegated.task!, delegatedDeadline: true };
+    mockedApi.getWeekAgenda.mockResolvedValue(
+      agenda({
+        days: [
+          day("2026-09-07"),
+          day("2026-09-08"),
+          day("2026-09-09", [delegated]),
+          day("2026-09-10"),
+          day("2026-09-11"),
+          day("2026-09-12"),
+          day("2026-09-13"),
+        ],
+      }),
+    );
+
+    renderWithProviders(<WeekPage />);
+
+    const label = await screen.findByText("Delegiert");
+    const taskCard = label.closest("article") as HTMLElement;
+    expect(within(taskCard).getByText("Jana")).toBeInTheDocument();
+    expect(taskCard).toHaveAttribute("draggable", "false");
+  });
+
   it("switches between my and household week agenda from the compact header toggle", async () => {
     mockedApi.getWeekAgenda.mockImplementation(async (_start, _memberId, scope) =>
       scope === "all"

@@ -91,6 +91,27 @@ describe("critical attention authorization", () => {
     expect([...sent.values()].join(" ")).not.toContain("Hidden sentinel");
   });
 
+  it("does not add the project driver as a recipient for another member's task deadline", () => {
+    const project = insertTestProject(ctx.handle.db, {
+      title: "Assigned project",
+      status: "active",
+      ownerMemberId: owner,
+    });
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Assigned deadline",
+      projectId: project.id,
+      dueDate: "2026-04-01",
+      ownerMemberId: other,
+      ownerInheritanceMode: "explicit",
+    });
+
+    expect(enqueueCriticalAttention(ctx.handle.db, now)).toBe(1);
+    const coverage = ctx.handle.db.select().from(schema.criticalAttentionCoverage).all();
+    expect(coverage.filter((row) => row.memberId === owner)).toEqual([]);
+    expect(coverage.filter((row) => row.memberId === other).map((row) => row.coverageKey))
+      .toEqual([`task:${task.id}:2026-04-01:overdue`]);
+  });
+
   it.each(variants.flatMap((variant) => [
     { ...variant, stage: "before delivery" as const },
     { ...variant, stage: "before retry" as const },

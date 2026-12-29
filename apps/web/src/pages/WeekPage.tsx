@@ -139,6 +139,9 @@ function WeekCard({
             <span>{owner.name}</span>
           </span>
         ) : null}
+        {item.task?.delegatedDeadline ? (
+          <span>{strings.delegatedDeadline}</span>
+        ) : null}
         {chipList.length > 0 ? (
           <div className="week-card-chips" aria-label={strings.weekPlanning}>
             {chipList.map((chip) => (

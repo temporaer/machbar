@@ -36,6 +36,7 @@ function isWeekDatedTask(
   graph: Graph,
   selection: ReturnType<typeof createAgendaSelection>,
 ): boolean {
+  const delegatedDeadline = selection.isProjectDriverDeadlineTask(task);
   if (graph.isEffectivelyDeferred(task.id) && selection.isReconsiderationAttentionTask(task)) return true;
   if (task.status === "captured") return selection.isDeadlineAttentionTask(task);
   if (
@@ -43,11 +44,12 @@ function isWeekDatedTask(
     (task.status !== "actionable" &&
       !(task.status === "someday" && graph.isEffectivelyDeferred(task.id))) ||
     (task.needsClarification && task.scheduledDate === null && task.dueDate === null) ||
-    !selection.matchesOwner(task) ||
+    (!selection.matchesOwner(task) && !delegatedDeadline) ||
     !selection.matchesScope(task)
   ) {
     return false;
   }
+  if (delegatedDeadline) return selection.isDeadlineAttentionTask(task);
   if (graph.isEffectivelyDeferred(task.id)) {
     return selection.isDeadlineAttentionTask(task);
   }
@@ -93,6 +95,7 @@ function taskSummary(
   graph: Graph,
   placement: WeekWorkItemPlacement,
   attentionDate: string | null,
+  delegatedDeadline = false,
 ): WeekWorkItemSummary {
   const parent =
     task.parentTaskId !== null ? graph.tasksById.get(task.parentTaskId) ?? null : null;
@@ -117,7 +120,10 @@ function taskSummary(
     blocked: task.blocked,
     executable: task.executable,
     stuckReason: null,
-    task: pruneReferenceContainers(task),
+    task: {
+      ...pruneReferenceContainers(task),
+      ...(delegatedDeadline ? { delegatedDeadline: true } : {}),
+    },
     project: null,
   };
 }
@@ -127,6 +133,7 @@ function storySummary(
   graph: Graph,
   placement: WeekWorkItemPlacement,
   attentionDate: string | null,
+  excludedTaskIds: ReadonlySet<number>,
 ): WeekWorkItemSummary {
   const parent =
     story.parentId !== null ? graph.projectsById.get(story.parentId) ?? null : null;
@@ -152,7 +159,9 @@ function storySummary(
     executable: story.nextAction !== null,
     stuckReason: story.stuckReason ?? null,
     task: null,
-    project: pruneProjectForCompiledView(story),
+    project: pruneProjectForCompiledView(story, () => true, {
+      excludedSubtrees: excludedTaskIds,
+    }),
   };
 }
 
@@ -160,6 +169,7 @@ export interface BuildWeekAgendaOptions {
   start: string;
   memberId?: number;
   scope?: "mine" | "all" | "work";
+  includeProjectDriverDeadlines?: boolean;
   today?: string;
   householdTimezone?: string;
   contextAvailability?: (
@@ -195,25 +205,48 @@ export function buildWeekAgenda(
     if (!isWeekDatedTask(task, graph, selection)) continue;
     const waiting = isWeekDirectExternalWaitAttention(task, graph, selection);
     const deferred = graph.isEffectivelyDeferred(task.id);
+    const delegatedDeadline = selection.isProjectDriverDeadlineTask(task);
     // Directly-waiting tasks ignore scheduledDate: a wait's revisit date
     // (or its deadline) drives attention, not an incidental schedule.
     const projection = projectWeekAttention(
-        {
-          scheduledDate: waiting || deferred || task.status === "captured" ||
+      {
+        scheduledDate: delegatedDeadline || waiting || deferred || task.status === "captured" ||
             (task.repeatAfterDays === null && task.scheduledDate !== null && task.scheduledDate < today)
             ? null : task.scheduledDate,
-          revisitDate:
-            task.status === "captured" && !deferred
-              ? null : calendarDateForInstant(task.revisitAt, options.householdTimezone) ?? null,
+        revisitDate:
+          delegatedDeadline || (task.status === "captured" && !deferred)
+            ? null : calendarDateForInstant(task.revisitAt, options.householdTimezone) ?? null,
         dueDate: task.dueDate,
       },
       today,
     );
     if (!projection || !dateSet.has(projection.attentionDate)) continue;
     place(
-      taskSummary(task, graph, projection.placement, projection.attentionDate),
+      taskSummary(
+        task,
+        graph,
+        projection.placement,
+        projection.attentionDate,
+        delegatedDeadline,
+      ),
       projection,
     );
+  }
+
+  for (const day of days) {
+    for (const item of day.items) {
+      if (item.role !== "task" || !item.task) continue;
+      const task = graph.tasksById.get(item.id);
+      if (!task) continue;
+      item.task = {
+        ...pruneReferenceContainers(task, () => true, {
+          excludedSubtrees: placedIds,
+        }),
+        ...(selection.isProjectDriverDeadlineTask(task)
+          ? { delegatedDeadline: true }
+          : {}),
+      };
+    }
   }
 
   for (const story of graph.listProjectsWithComputed()) {
@@ -240,7 +273,13 @@ export function buildWeekAgenda(
     );
     if (!projection || !dateSet.has(projection.attentionDate)) continue;
     place(
-      storySummary(story, graph, projection.placement, projection.attentionDate),
+      storySummary(
+        story,
+        graph,
+        projection.placement,
+        projection.attentionDate,
+        placedIds,
+      ),
       projection,
     );
   }

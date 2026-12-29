@@ -307,6 +307,15 @@ explicit attempt.
 person’s planned work, deadlines, due-soon tasks, reached follow-ups, standalone
 available work, and the next useful action from each active project.
 
+When a selected member drives the nearest containing project, Today and Week
+also show that member’s authorized, open task deadlines assigned to someone
+else. The compact “Delegiert” / “Delegated” metadata label distinguishes this
+deadline awareness from execution ownership; it does not add planned, revisit,
+or available work, change task actions, or alter notification or MCP/HA
+selection.
+Shared and self-assigned tasks remain unlabeled, and household views list each
+task once.
+
 Urgent overdue and due-today deadlines precede planned work; planned work
 precedes due Wiedervorlagen, which precede upcoming deadlines. Each task appears
 in only one section, while its row retains secondary deadline, revisit, and
@@ -374,9 +383,11 @@ date, clamped forward to today when it has passed. This means a due date that
 is chronologically earlier than a scheduled/revisit date wins the placement
 even though `scheduled`/`revisit` normally take priority on ties - an
 approaching deadline is never silently deprioritized behind a later planned
-or follow-up date. A direct external wait considers its revisit date and due
-date (not its scheduled date, which is not a meaningful planning signal for a
-blocked task); non-waiting tasks consider their scheduled and due dates.
+or follow-up date. For a deadline shown only for project accountability, Week
+uses the task’s due date and ignores its scheduled and revisit dates. A direct
+external wait considers its revisit date and due date, not its scheduled date,
+which is not a meaningful planning signal for blocked work; non-waiting tasks
+consider their scheduled and due dates.
 Waiting tasks do not enter the **Ohne Planung** pool merely because they are
 blocked. Dependency blocker attention (`nextBlockerAttentionDate`) is derived
 metadata only and is not treated as a Week revisit placement.
