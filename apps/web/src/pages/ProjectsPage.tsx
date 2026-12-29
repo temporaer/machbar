@@ -13,6 +13,7 @@ import {
   classifyProjectListItem,
   countScopeHiddenMatches,
   filterAndSortProjects,
+  foldForSearch,
   type ProjectVisibilityScope,
 } from "../lib/projectListFilter";
 import {
@@ -271,7 +272,7 @@ function ProjectsPageContent() {
       accessResource={accessResource}
       enabled={tasks !== null}
       readUnavailable={taskReadUnavailable}
-      interactionKey={scope}
+      interactionKey={JSON.stringify([scope, foldForSearch(query.trim())])}
       sharedAcrossInteractions
     >
     <WorkItemKeyboardNavMount />

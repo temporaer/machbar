@@ -1001,6 +1001,90 @@ describe("ProjectsPage – workflow sections", () => {
     expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
+  it("retires a pending child decision when the effective search changes without rereading", async () => {
+    const parent = makeTask({ id: 551, title: "Café parent", status: "someday" });
+    const child = makeTask({ id: 552, title: "Child", parentTaskId: parent.id });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+    renderWithProviders(<ProjectsPage />);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "cafe" } });
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toBeVisible();
+    const reads = mockedApi.searchTasks.mock.calls.length;
+    fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: " CAFÉ " } });
+    expect(screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "parent" } });
+    expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
+    expect(mockedApi.searchTasks).toHaveBeenCalledTimes(reads);
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
+  it.each(["settled", "pending"] as const)("retires %s cancellation feedback when search changes", async (order) => {
+    const task = makeTask({ id: 553, title: "Search cancellation", status: "someday" });
+    let commit!: (value: typeof task) => void;
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([task]);
+    mockedApi.cancelTask.mockImplementation(() => new Promise(resolve => { commit = resolve; }));
+    renderWithProviders(<ProjectsPage />);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    const row = screen.getByText(task.title).closest("li")!;
+    swipeTaskRow(row, 140);
+    fireEvent.click(within(row).getByRole("button", { name: "Verworfen" }));
+    await waitFor(() => expect(commit).toBeDefined());
+    if (order === "settled") {
+      await act(async () => { commit({ ...task, status: "cancelled" }); });
+      await screen.findByText(/Search cancellation.*verworfen/i);
+      fireEvent.click(screen.getByRole("button", { name: /Gruppierung.*Keine/ }));
+      fireEvent.click(within(screen.getByRole("group", { name: "Gruppieren nach" })).getByRole("button", { name: "Bereich" }));
+      expect(screen.getByText(/Search cancellation.*verworfen/i)).toBeVisible();
+    }
+    const reads = mockedApi.searchTasks.mock.calls.length;
+    fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "unrelated" } });
+    expect(screen.queryByText(/Search cancellation.*verworfen/i)).not.toBeInTheDocument();
+    expect(mockedApi.searchTasks).toHaveBeenCalledTimes(reads);
+    if (order === "pending") {
+      await act(async () => { commit({ ...task, status: "cancelled" }); });
+      await waitFor(() => expect(mockedApi.searchTasks.mock.calls.length).toBeGreaterThan(reads));
+      expect(screen.queryByText(/Search cancellation.*verworfen/i)).not.toBeInTheDocument();
+    }
+    expect(mockedApi.cancelTask).toHaveBeenCalledOnce();
+  });
+
+  it.each(["before", "after"] as const)("preserves inline completion across search changes %s commit until the shared read catches up", async order => {
+    const task = makeTask({ id: 554, title: "Search completion", status: "someday" });
+    let commit!: (value: typeof task) => void;
+    let releaseRead!: (value: typeof task[]) => void;
+    let completed = false;
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(async () => completed
+      ? new Promise(resolve => { releaseRead = resolve; })
+      : [task]);
+    mockedApi.completeTask.mockImplementation(() => new Promise(resolve => { commit = resolve; }));
+    const { container } = renderWithProviders(<ProjectsPage />);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-workitem-id="554"] .task-row-checkbox')!);
+    await waitFor(() => expect(commit).toBeDefined());
+    const reads = mockedApi.searchTasks.mock.calls.length;
+    const changeSearch = () => {
+      fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "unrelated" } });
+      fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "" } });
+    };
+    if (order === "before") changeSearch();
+    completed = true;
+    await act(async () => { commit({ ...task, status: "done", revision: task.revision + 1 }); });
+    await waitFor(() => expect(container.querySelector(".task-row-state-done")).toBeInTheDocument());
+    if (order === "after") changeSearch();
+    expect(mockedApi.searchTasks).toHaveBeenCalledTimes(reads);
+    const checkbox = container.querySelector<HTMLButtonElement>('[data-workitem-id="554"] .task-row-checkbox')!;
+    expect(checkbox).toBeDisabled();
+    fireEvent.click(checkbox);
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+    await waitFor(() => expect(releaseRead).toBeDefined(), { timeout: 5000 });
+    await act(async () => { releaseRead([{ ...task, status: "done", revision: task.revision + 1 }]); });
+    await waitFor(() => expect(container.querySelector('[data-workitem-id="554"]')).not.toBeInTheDocument());
+  }, 8000);
+
   it("retires a row decision when a successful refresh removes its last Later task", async () => {
     const parent = makeTask({ id: 523, title: "Removed parent", status: "someday" });
     const child = makeTask({ id: 524, title: "Removed child", parentTaskId: parent.id });

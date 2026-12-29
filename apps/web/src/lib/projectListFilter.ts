@@ -31,7 +31,7 @@ export type ProjectListClassification =
   | "archived";
 
 /** Strips diacritics and lower-cases so "Cafe" matches "Café" and vice versa. */
-function foldForSearch(value: string): string {
+export function foldForSearch(value: string): string {
   return value
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
