@@ -20,6 +20,15 @@ export interface TaskCommandEligibility {
 type WithoutExpectedRevision<T> = T extends unknown ? Omit<T, "expectedRevision"> : never;
 const CompletionFeedbackOwnerContext = createContext<CompletionFeedbackOwner | null>(null);
 const TaskCommandEligibilityContext = createContext<TaskCommandEligibility | null>(null);
+const ChildPolicyOwnerContext = createContext<symbol | null>(null);
+
+export function ChildPolicyOwnerProvider({ owner, children }: { owner: symbol; children: ReactNode }) {
+  return <ChildPolicyOwnerContext.Provider value={owner}>{children}</ChildPolicyOwnerContext.Provider>;
+}
+
+export function useChildPolicyOwner() {
+  return useContext(ChildPolicyOwnerContext);
+}
 
 export function useCompletionFeedbackOwner() {
   return useContext(CompletionFeedbackOwnerContext);
@@ -79,6 +88,7 @@ function useTaskActionsState() {
     inlineCompletion?: boolean;
     completionFeedbackOwner?: CompletionFeedbackOwner;
     commandEligibility?: TaskCommandEligibility;
+    decisionOwner: symbol | null;
   } | null>(null);
   const { run, ...feedback } = useItemMutations();
   const completionFeedback = useRef(new Map<CompletionFeedbackOwner, CompletionFeedback>());
@@ -215,6 +225,7 @@ function useTaskActionsState() {
     completionFeedbackOwner?: CompletionFeedbackOwner,
     commandEligibility?: TaskCommandEligibility,
     inlineCompletion = false,
+    decisionOwner: symbol | null = null,
   ) => {
     if (commandEligibility && !commandEligibility.active) return;
     if (task.status === "done" || task.status === "cancelled") {
@@ -224,6 +235,7 @@ function useTaskActionsState() {
       setPending({
         task,
         action: "complete",
+        decisionOwner,
         ...(inlineCompletion ? { inlineCompletion: true } : {}),
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
@@ -236,6 +248,7 @@ function useTaskActionsState() {
     task: Task,
     completionFeedbackOwner?: CompletionFeedbackOwner,
     commandEligibility?: TaskCommandEligibility,
+    decisionOwner: symbol | null = null,
   ) => {
     if (commandEligibility && !commandEligibility.active) return;
     if (task.status === "cancelled") return;
@@ -243,6 +256,7 @@ function useTaskActionsState() {
       setPending({
         task,
         action: "cancel",
+        decisionOwner,
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
       });
@@ -250,8 +264,9 @@ function useTaskActionsState() {
     }
     void cancel(task, undefined, completionFeedbackOwner, commandEligibility);
   }, [cancel]);
-  const resolvePolicy = useCallback((policy: ChildPolicy, commandEligibility?: TaskCommandEligibility) => {
+  const resolvePolicy = useCallback((policy: ChildPolicy, commandEligibility?: TaskCommandEligibility, decisionOwner: symbol | null = null) => {
     if (!pending) return;
+    if (pending.decisionOwner !== decisionOwner) return;
     if (pending.commandEligibility && (
       !pending.commandEligibility.active ||
       pending.commandEligibility.id !== commandEligibility?.id
@@ -275,7 +290,8 @@ function useTaskActionsState() {
     }
     else void cancel(pending.task, policy, pending.completionFeedbackOwner, pending.commandEligibility);
   }, [pending, complete, cancel]);
-  const cancelPrompt = useCallback((commandEligibility?: TaskCommandEligibility) => {
+  const cancelPrompt = useCallback((commandEligibility?: TaskCommandEligibility, decisionOwner: symbol | null = null) => {
+    if (pending && pending.decisionOwner !== decisionOwner) return;
     if (pending?.commandEligibility &&
       pending.commandEligibility.id !== commandEligibility?.id) return;
     setPending(null);
@@ -289,16 +305,19 @@ function useTaskActionsState() {
       ? null
       : current,
   ), []);
+  const retireOwnedDecision = useCallback((owner: symbol) =>
+    setPending(current => current?.decisionOwner === owner ? null : current), []);
 
   return {
     ...feedback,
     pendingTask: pending?.task ?? null,
     pendingAction: pending?.action ?? null,
     pendingCommandEligibilityId: pending?.commandEligibility?.id ?? null,
+    pendingDecisionOwner: pending?.decisionOwner ?? null,
     requestToggle, requestCancel, setStatus, clarify, deferClarification, makeAction,
     update, appendNotes, assignOwner, offerResponsibility, setContexts, acknowledgeReview, setExternalWait,
     resolveExternalWait, followUpExternalWait, resolvePolicy, cancelPrompt, complete,
-    cancel, reopen, transitionStatus, move, registerCompletionFeedback, retirePendingDecisions,
+    cancel, reopen, transitionStatus, move, registerCompletionFeedback, retirePendingDecisions, retireOwnedDecision,
   };
 }
 
@@ -313,14 +332,15 @@ export function useTaskActions(): TaskActionsValue {
   if (!context) throw new Error("useTaskActions must be used within a TaskActionsProvider");
   const completionFeedbackOwner = useCompletionFeedbackOwner();
   const commandEligibility = useTaskCommandEligibility();
+  const decisionOwner = useContext(ChildPolicyOwnerContext);
   const requestToggle = useCallback(
     (task: Task, owner?: CompletionFeedbackOwner, eligibility?: TaskCommandEligibility, inlineCompletion = false) =>
-      context.requestToggle(task, owner ?? completionFeedbackOwner ?? undefined, eligibility ?? commandEligibility ?? undefined, inlineCompletion),
-    [commandEligibility, completionFeedbackOwner, context],
+      context.requestToggle(task, owner ?? completionFeedbackOwner ?? undefined, eligibility ?? commandEligibility ?? undefined, inlineCompletion, decisionOwner),
+    [commandEligibility, completionFeedbackOwner, context, decisionOwner],
   );
   const requestCancel = useCallback(
-    (task: Task) => context.requestCancel(task, completionFeedbackOwner ?? undefined, commandEligibility ?? undefined),
-    [commandEligibility, completionFeedbackOwner, context],
+    (task: Task) => context.requestCancel(task, completionFeedbackOwner ?? undefined, commandEligibility ?? undefined, decisionOwner),
+    [commandEligibility, completionFeedbackOwner, context, decisionOwner],
   );
   const complete = useCallback((
     task: Task,
@@ -354,12 +374,12 @@ export function useTaskActions(): TaskActionsValue {
     [commandEligibility, completionFeedbackOwner, context],
   );
   const resolvePolicy = useCallback(
-    (policy: ChildPolicy) => context.resolvePolicy(policy, commandEligibility ?? undefined),
-    [commandEligibility, context],
+    (policy: ChildPolicy) => context.resolvePolicy(policy, commandEligibility ?? undefined, decisionOwner),
+    [commandEligibility, context, decisionOwner],
   );
   const cancelPrompt = useCallback(
-    () => context.cancelPrompt(commandEligibility ?? undefined),
-    [commandEligibility, context],
+    () => context.cancelPrompt(commandEligibility ?? undefined, decisionOwner),
+    [commandEligibility, context, decisionOwner],
   );
   return {
     ...context,

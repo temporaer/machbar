@@ -2,6 +2,8 @@ import { NotesAppend } from "./NotesAppend";
 import {
   useEffect,
   useId,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -11,7 +13,7 @@ import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { useIdentity } from "../lib/identity";
 import { useRefresh } from "../lib/refresh";
-import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
+import { ChildPolicyOwnerProvider, useChildPolicyOwner, useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
 import { useWorkItemCommands } from "../lib/useWorkItemCommands";
 import { useTaskWorkflow } from "../lib/taskWorkflowContext";
 import { useTaskDetail } from "../lib/taskDetailContext";
@@ -93,6 +95,18 @@ function textFieldsSnapshot(task: Task): TextFieldsSnapshot {
  * deletion.
  */
 export function TaskDetailSheet() {
+  const { detailOpeningId, detail } = useTaskWorkflow();
+  const { retireOwnedDecision } = useTaskActions();
+  const owner = useMemo(() => Symbol("detail-child-policy"), [detailOpeningId, detail?.taskId]);
+  useLayoutEffect(() => () => retireOwnedDecision(owner), [owner, retireOwnedDecision]);
+  return (
+    <ChildPolicyOwnerProvider owner={owner}>
+      <TaskDetailSheetContent />
+    </ChildPolicyOwnerProvider>
+  );
+}
+
+function TaskDetailSheetContent() {
   const strings = useStrings();
   const { locale } = useLocale();
   const { openTaskId, queueActive, focusField, clearFocusField, advanceQueue, close, openRelated } = useTaskDetail();
@@ -147,6 +161,7 @@ export function TaskDetailSheet() {
   );
   const taskActions = useTaskActions();
   const commandEligibility = useTaskCommandEligibility();
+  const decisionOwner = useChildPolicyOwner();
   const task = loadedTask;
   const currentTaskRef = useRef(task);
   currentTaskRef.current = task;
@@ -1201,6 +1216,7 @@ export function TaskDetailSheet() {
       ) : null}
 
       {taskActions.pendingTask &&
+      taskActions.pendingDecisionOwner === decisionOwner &&
       taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) ? (
         <ChildPolicyPrompt
           taskTitle={taskActions.pendingTask.title}

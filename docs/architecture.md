@@ -783,7 +783,10 @@ task workflows inherit them. This removes owner/scope parameters from row,
 keyboard, detail, and workflow callers. `useTaskActions` validates the
 capability at the canonical mutation boundary and again when resolving
 child-policy decisions, so a stale portalled prompt cannot bypass view read
-failure. A null capability is allowed only for actions with no read-bound
+failure. `ChildPolicyOwnerProvider` distinguishes a detail opening's decisions
+from its originating outline while preserving the same capability. Closing or
+replacing that detail retires its decision; a Later row decision also retires
+when its target leaves the rendered inventory. A null capability is allowed only for actions with no read-bound
 originating view; independent task-detail entry points must load their own task
 before rendering commands and close on access denial. Actions opened from a
 guarded view retain its capability through detail/workflow handoffs, and a
@@ -805,7 +808,7 @@ ancestor, sibling, section or destination. Its noninteractive body portal stays
 outside inert page/modal roots. A newer lifecycle confirmation replaces the notice and
 restarts its three-second timer; no notification backlog is stored.
 
-Identity, route, filter, member/scope, and access retirement clears the
+Identity, route, filter, member/scope, and access retirement normally clears the
 originating notice and retires the corresponding capability. A matching access
 denial from an independently open task/detail/workflow read also retires the
 view owner through the native Query cache subscription, even if the view read
@@ -1412,7 +1415,10 @@ work retained in the default personal scope. If the task inventory read fails,
 the project list and its actions remain available, the error is retryable, and
 incomplete task data is not reported as an empty result.
 Changing only the local scope reuses the task read while retiring its
-scope-bound decisions and feedback; read failures still retire task commands.
+scope-bound decisions. Completion feedback belongs to that shared read, so an
+inline acknowledgement survives a scope switch until the source read succeeds;
+read failures still retire task commands. Explicit task searches remain
+available when only the project read is incomplete.
 
 - **Right swipe / primary button** runs the status-appropriate next step: only `active → abschließen` and `backlog → aktivieren` have a primary/forward action. Completed and archived projects are terminal and offer no primary swipe — reopening and restoring are deliberate actions from the status rail instead, never the one-tap default. Activation remains available from Later, Review, Alles, and project detail where applicable. The button (`.story-row-primary`, `aria-label` = the action, or the disabled generic "Workflow-Schritt" glyph for terminal statuses) is the explicit non-gesture equivalent and stays available on touch.
 - **Left swipe / ⋯** asks what should happen next with the item, revealing up to three contextual interventions in one horizontal row. Lifecycle transitions remain in the separate right-swipe rail.

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { Task } from "@machbar/shared";
 import { useStrings } from "../lib/strings";
 import { flattenTasks, orderTaskTree } from "../lib/taskHelpers";
-import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
+import { useChildPolicyOwner, useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
 import { OutlineOrganizeProvider, useOutlineOrganize } from "../lib/useOutlineOrganize";
 import { NextActionBadgeProvider, type NextActionBadgeInfo } from "../lib/nextActionBadge";
 import { TaskRow } from "./TaskRow";
@@ -72,6 +72,7 @@ export function TaskOutline({
   const strings = useStrings();
   const taskActions = useTaskActions();
   const commandEligibility = useTaskCommandEligibility();
+  const decisionOwner = useChildPolicyOwner();
   const organize = useOutlineOrganize(tasks, organizable);
 
   const sorted = useMemo(() => orderTaskTree(organize.tasks, preserveRootOrder, compactDescendants), [organize.tasks, preserveRootOrder, compactDescendants]);
@@ -116,6 +117,7 @@ export function TaskOutline({
         {organize.announcement}
       </p>
       {renderChildPolicyPrompt && taskActions.pendingTask &&
+      taskActions.pendingDecisionOwner === decisionOwner &&
       taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) ? (
         <ChildPolicyPrompt
           taskTitle={taskActions.pendingTask.title}

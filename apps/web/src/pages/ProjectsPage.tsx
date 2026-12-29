@@ -1,7 +1,7 @@
 import { localizedErrorMessage } from "../lib/errorMessage";
 import type { Tag, Task } from "@machbar/shared";
 import type { ProjectWithActions, CreationIntent } from "../lib/api";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
@@ -37,6 +37,7 @@ import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
 import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
 import { ChildPolicyPrompt } from "../components/ChildPolicyPrompt";
 import { WorkItemKeyboardNavMount } from "../components/WorkItemKeyboardNavMount";
+import { flattenTasks } from "../lib/taskHelpers";
 
 /**
  * The Vorhaben tab: current and terminal projects are user stories, and every
@@ -460,7 +461,6 @@ function ProjectsPageContent() {
                     </div>
                   </section>
                 ) : null}
-                <LaterTaskDecision />
               </details>
             ) : null}
             {terminalProjects.length > 0 ? (
@@ -478,6 +478,7 @@ function ProjectsPageContent() {
           </>
         )
       ) : null}
+      <LaterTaskDecision taskIds={new Set(flattenTasks(laterTasks).map(task => task.id))} />
       <button
         type="button"
         className="quick-add-fab"
@@ -524,14 +525,24 @@ function ProjectsPageContent() {
   );
 }
 
-function LaterTaskDecision() {
+function LaterTaskDecision({ taskIds }: { taskIds: ReadonlySet<number> }) {
   const actions = useTaskActions();
   const eligibility = useTaskCommandEligibility();
+  const pendingId = actions.pendingTask?.id;
+  const ownsDecision = actions.pendingDecisionOwner === null &&
+    actions.pendingCommandEligibilityId === eligibility?.id;
+  const isVisible = pendingId !== undefined && taskIds.has(pendingId);
+  useLayoutEffect(() => {
+    if (eligibility && ownsDecision && pendingId !== undefined && !isVisible) {
+      actions.retirePendingDecisions(eligibility, pendingId);
+    }
+  }, [actions.retirePendingDecisions, eligibility, isVisible, ownsDecision, pendingId]);
   if (
     !eligibility?.active ||
+    !ownsDecision ||
+    !isVisible ||
     !actions.pendingTask ||
-    !actions.pendingAction ||
-    actions.pendingCommandEligibilityId !== eligibility.id
+    !actions.pendingAction
   ) return null;
   return (
     <ChildPolicyPrompt

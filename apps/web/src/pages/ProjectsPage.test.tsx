@@ -8,16 +8,21 @@ import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../test/testUtils";
 import { ProjectsPage } from "./ProjectsPage";
 import { IdentitySelector } from "../components/IdentitySelector";
+import { TaskDetailSheet } from "../components/TaskDetailSheet";
+import { useTaskDetail } from "../lib/taskDetailContext";
+import { CompletionFeedbackOwnerProvider, TaskCommandEligibilityProvider } from "../lib/useTaskActions";
 import { api, ApiError } from "../lib/api";
 import { makeCriterion, makeMember, makeProject, makeTag, makeTask } from "../test/fixtures";
 import "../styles/index.css";
 import "../components/ProjectStoryRow.css";
 
-vi.mock("../lib/api", () => ({
+vi.mock("../lib/api", async () => ({
+  ApiError: (await vi.importActual<typeof import("../lib/api")>("../lib/api")).ApiError,
   api: {
     getMembers: vi.fn(),
     getHomeAssistantStatus: vi.fn(),
     getProjects: vi.fn(),
+    getTask: vi.fn(),
     searchTasks: vi.fn(),
     getTags: vi.fn().mockResolvedValue([]),
     createProject: vi.fn(),
@@ -96,6 +101,18 @@ function RefreshTrigger({ onRefresh }: { onRefresh?: () => void }) {
     >
       Refresh reads
     </button>
+  );
+}
+
+function DetailHost() {
+  const { getHandoff } = useTaskDetail();
+  const handoff = getHandoff();
+  return (
+    <CompletionFeedbackOwnerProvider owner={handoff?.completionFeedbackOwner ?? null}>
+      <TaskCommandEligibilityProvider scope={handoff?.commandEligibility ?? null}>
+        <TaskDetailSheet />
+      </TaskCommandEligibilityProvider>
+    </CompletionFeedbackOwnerProvider>
   );
 }
 
@@ -969,6 +986,88 @@ describe("ProjectsPage – workflow sections", () => {
     expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
+  it("retires a row decision when a successful refresh removes its last Later task", async () => {
+    const parent = makeTask({ id: 523, title: "Removed parent", status: "someday" });
+    const child = makeTask({ id: 524, title: "Removed child", parentTaskId: parent.id });
+    const replacement = makeTask({ id: 525, title: "New Later task", status: "someday" });
+    let rows = [parent, child];
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(async () => rows);
+    renderWithProviders(<><ProjectsPage /><RefreshTrigger /></>);
+
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toBeVisible();
+    rows = [];
+    fireEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    await waitFor(() => expect(screen.queryByText(parent.title)).not.toBeInTheDocument());
+    rows = [replacement];
+    fireEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    await screen.findByText(replacement.title);
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(0);
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Aufgabe abschließen", "Nur diese Aufgabe erledigen", "complete"],
+    ["Verwerfen", "Nur diese Aufgabe verwerfen", "cancel"],
+  ] as const)("owns one detail prompt for %s and commits once after an explicit choice", async (action, choice, kind) => {
+    const child = makeTask({ id: 527, title: "Detail child", parentTaskId: 526 });
+    const parent = makeTask({ id: 526, title: "Detail parent", status: "someday", children: [child] });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+    mockedApi.getTask.mockResolvedValue(parent);
+    mockedApi.completeTask.mockResolvedValue({ ...parent, status: "done" });
+    mockedApi.cancelTask.mockResolvedValue({ ...parent, status: "cancelled" });
+
+    renderWithProviders(<><ProjectsPage /><DetailHost /></>);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-main")!);
+    await waitFor(() => expect(document.querySelector(".detail-meta-status-button")).toBeInTheDocument());
+    const openDecision = () => {
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".detail-meta-status-button")!);
+      fireEvent.click(screen.getByRole("button", { name: action }));
+    };
+    openDecision();
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    let prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(prompt).getByRole("button", { name: "Abbrechen" }));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+    expect(mockedApi.cancelTask).not.toHaveBeenCalled();
+
+    openDecision();
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(prompt).getByRole("button", { name: new RegExp(choice) }));
+    const mutation = kind === "complete" ? mockedApi.completeTask : mockedApi.cancelTask;
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+    expect(mutation.mock.calls[0]?.[0]).toBe(parent.id);
+    expect(mutation.mock.calls[0]).toContain(parent.revision);
+  });
+
+  it("keeps a detail child's decision when search hides that child from Later", async () => {
+    const grandchild = makeTask({ id: 530, title: "Hidden grandchild", parentTaskId: 529 });
+    const child = makeTask({ id: 529, title: "Hidden detail child", parentTaskId: 528, children: [grandchild] });
+    const parent = makeTask({ id: 528, title: "Findable parent", status: "someday", children: [child] });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child, grandchild]);
+    mockedApi.getTask.mockResolvedValue(parent);
+    mockedApi.completeTask.mockResolvedValue({ ...child, status: "done" });
+
+    renderWithProviders(<><ProjectsPage /><DetailHost /></>);
+    await screen.findByRole("heading", { name: "Später (1)" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Suchen" }), parent.title);
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-main")!);
+    const childButton = await screen.findByRole("button", { name: child.title });
+    fireEvent.click(childButton.closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    const prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    expect(mockedApi.completeTask.mock.calls[0]?.[0]).toBe(child.id);
+    expect(mockedApi.completeTask.mock.calls[0]).toContain(child.revision);
+  });
+
   it("removes deferral metadata while an inline completion is acknowledged", async () => {
     const task = { ...makeTask({ id: 518, title: "Deferred completion", status: "someday", effectivelyDeferred: true }), inventoryParentId: null };
     mockedApi.getProjects.mockResolvedValue([]);
@@ -1013,6 +1112,27 @@ describe("ProjectsPage – workflow sections", () => {
     await waitFor(() => expect(container.querySelector('[data-workitem-id="519"]')).not.toBeInTheDocument());
     expect(mockedApi.completeTask).toHaveBeenCalledOnce();
   }, 8000);
+
+  it("does not restore completion feedback after access is lost before the response", async () => {
+    const task = makeTask({ id: 531, title: "Access lost completion", status: "someday" });
+    let commit!: (value: typeof task) => void;
+    let denied = false;
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(async () => {
+      if (denied) throw new ApiError(403, "Task access revoked");
+      return [task];
+    });
+    mockedApi.completeTask.mockImplementation(() => new Promise(resolve => { commit = resolve; }));
+    const { container } = renderWithProviders(<><ProjectsPage /><RefreshTrigger onRefresh={() => { denied = true; }} /></>);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-workitem-id="531"] .task-row-checkbox')!);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    await screen.findByRole("alert");
+    await act(async () => { commit({ ...task, status: "done", revision: task.revision + 1 }); });
+    expect(container.querySelector(".task-row-state-done")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Access lost completion.*erledigt/i)).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+  });
 
   it("owns one child-policy prompt across grouped Later task outlines", async () => {
     const areaA = makeTag({ id: 507, name: "Area A", kind: "area" });

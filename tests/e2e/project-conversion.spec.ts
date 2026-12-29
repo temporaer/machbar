@@ -96,6 +96,172 @@ test.beforeEach(async ({ page }) => {
   }, member.id);
 });
 
+test("keeps a completed Later row inert across a scope switch until its read succeeds", async ({ page, isMobile }) => {
+  const marker = randomUUID();
+  const response = await page.request.post("/api/tasks", {
+    data: { title: `Scope completion ${marker}`, status: "someday" },
+  });
+  expect(response.status()).toBe(201);
+  const task = await response.json();
+  await openProjectsAfterIdentitySettles(page);
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+  const row = page.locator(`[data-workitem-id="${task.id}"]`).first();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let readStarted!: () => void;
+  const read = new Promise<void>(resolve => { readStarted = resolve; });
+  await page.route("**/api/search?includeTerminal=true&compact=true", async route => {
+    readStarted();
+    await held;
+    await route.continue();
+  });
+  try {
+    await completeTaskRow(page, task.id, isMobile);
+    await expect(row.locator(".task-row-state-done")).toBeVisible();
+    await page.getByRole("button", { name: "Projekte aller Personen anzeigen" }).click();
+    await expect(row.locator(".task-row-state-done")).toBeVisible();
+    await expect(row.locator(".task-row-checkbox").first()).toBeDisabled();
+    await read;
+    await expect(row.locator(".task-row-checkbox").first()).toBeDisabled();
+    release();
+    await expect(row).toHaveCount(0);
+    expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("done");
+  } finally {
+    release();
+    await page.unroute("**/api/search?includeTerminal=true&compact=true");
+  }
+});
+
+for (const delayed of ["projects", "tasks"] as const) {
+  test(`keeps Later open when a delayed ${delayed} read completes`, async ({ page }) => {
+    const marker = randomUUID();
+    const task = await (await page.request.post("/api/tasks", {
+      data: { title: `Partial task ${marker}`, status: "someday" },
+    })).json();
+    const project = await (await page.request.post("/api/projects", {
+      data: { title: `Partial project ${marker}` },
+    })).json();
+    await page.goto("/#/more");
+    await expect(page.getByRole("option").filter({ hasText: memberNames.get(page)! })).toHaveAttribute("aria-selected", "true");
+    const pattern = delayed === "projects" ? "**/api/projects" : "**/api/search?includeTerminal=true&compact=true";
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(pattern, async route => { await held; await route.continue(); });
+    try {
+      await page.goto("/#/projects");
+      const section = page.locator('[data-project-section="later"]');
+      await expect(page.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+      await expect(page.getByText(delayed === "projects" ? task.title : project.title)).toBeAttached();
+      await expect(section).not.toHaveAttribute("open");
+      await section.locator("summary").click();
+      await expect(section).toHaveAttribute("open");
+      release();
+      await expect(page.getByRole("heading", { name: /Später \(\d+\)/ })).toBeVisible();
+      await expect(section).toHaveAttribute("open");
+    } finally {
+      release();
+      await page.unroute(pattern);
+    }
+  });
+}
+
+test("promotes a searched task when the project read fails and recovers", async ({ page }) => {
+  const marker = randomUUID();
+  const project = await (await page.request.post("/api/projects", {
+    data: { title: `Unrelated title ${randomUUID()}` },
+  })).json();
+  const task = await (await page.request.post("/api/tasks", {
+    data: { title: `Search task ${marker}`, projectId: project.id, status: "someday" },
+  })).json();
+  await page.goto("/#/more");
+  await expect(page.getByRole("option").filter({ hasText: memberNames.get(page)! })).toHaveAttribute("aria-selected", "true");
+  await page.route("**/api/projects", route => route.fulfill({ status: 503, body: "Unavailable" }));
+  await page.goto("/#/projects");
+  await expect(page.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+  await expect(page.getByText(task.title)).toHaveCount(0);
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByText(task.title)).toBeVisible();
+  await page.unroute("**/api/projects");
+  await page.getByRole("button", { name: "Erneut versuchen" }).first().click();
+  await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+  await expect(page.getByText(task.title)).toBeVisible();
+});
+
+for (const action of ["complete", "cancel"] as const) {
+  test(`detail ${action} owns exactly one child-policy prompt`, async ({ page }) => {
+    const marker = randomUUID();
+    const parent = await (await page.request.post("/api/tasks", {
+      data: { title: `Detail parent ${marker}`, status: "someday" },
+    })).json();
+    const child = await (await page.request.post(`/api/tasks/${parent.id}/children`, {
+      data: { title: `Hidden child ${randomUUID()}`, status: "actionable" },
+    })).json();
+    await openProjectsAfterIdentitySettles(page);
+    await page.getByLabel("Suchen").fill(marker);
+    await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+    await page.locator(`[data-workitem-id="${parent.id}"] .task-row-main`).first().click();
+    const detail = page.getByRole("dialog", { name: "Details", exact: true });
+    const begin = async () => {
+      await detail.getByRole("button", { name: /^Status / }).click();
+      await detail.getByRole("button", { name: action === "complete" ? "Aufgabe abschließen" : "Verwerfen", exact: true }).click();
+    };
+    const prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    let writes = 0;
+    page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === `/api/tasks/${parent.id}/${action}`) writes += 1;
+    });
+    await begin();
+    await expect(page.locator("#child-policy-title")).toHaveCount(1);
+    await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    expect(writes).toBe(0);
+    await begin();
+    await expect(page.locator("#child-policy-title")).toHaveCount(1);
+    const mutation = page.waitForResponse(response => response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/tasks/${parent.id}/${action}`);
+    await prompt.getByRole("button", {
+      name: action === "complete" ? /Nur diese Aufgabe erledigen/ : /Nur diese Aufgabe verwerfen/,
+    }).click();
+    expect((await mutation).ok()).toBe(true);
+    expect(writes).toBe(1);
+    expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
+  });
+}
+
+test("does not revive a removed Later row's decision after another arrival", async ({ page, isMobile }) => {
+  const marker = randomUUID();
+  const parent = await (await page.request.post("/api/tasks", {
+    data: { title: `Removed parent ${marker}`, status: "someday" },
+  })).json();
+  await page.request.post(`/api/tasks/${parent.id}/children`, {
+    data: { title: `Open child ${randomUUID()}`, status: "actionable" },
+  });
+  await openProjectsAfterIdentitySettles(page);
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+  let writes = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === `/api/tasks/${parent.id}/complete`) writes += 1;
+  });
+  await completeTaskRow(page, parent.id, isMobile);
+  await expect(page.locator("#child-policy-title")).toHaveCount(1);
+  const fresh = await (await page.request.get(`/api/tasks/${parent.id}`)).json();
+  const update = await page.request.patch(`/api/tasks/${parent.id}`, {
+    data: { status: "actionable", expectedRevision: fresh.revision },
+  });
+  expect(update.ok()).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(`[data-workitem-id="${parent.id}"]`)).toHaveCount(0);
+  await expect(page.locator("#child-policy-title")).toHaveCount(0);
+  const replacement = await (await page.request.post("/api/tasks", {
+    data: { title: `New task ${marker}`, status: "someday" },
+  })).json();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator(`[data-workitem-id="${replacement.id}"]`)).toBeAttached();
+  await expect(page.locator("#child-policy-title")).toHaveCount(0);
+  expect(writes).toBe(0);
+});
+
 test("converts from project actions, replaces history, and keeps stale project errors specific", async ({ page }) => {
   const response = await page.request.post("/api/projects", {
     data: { title: `Convert ${randomUUID()}` },
@@ -529,6 +695,7 @@ for (const filteredBy of ["search", "owner scope"] as const) {
       await beginAction();
       let prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
       await expect(prompt).toHaveCount(1);
+      await expect(page.locator("#child-policy-title")).toHaveCount(1);
       await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
       await expect(prompt).toHaveCount(0);
       if (action === "cancel") {
@@ -540,6 +707,7 @@ for (const filteredBy of ["search", "owner scope"] as const) {
       await beginAction();
       prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
       await expect(prompt).toHaveCount(1);
+      await expect(page.locator("#child-policy-title")).toHaveCount(1);
       const mutationPath = `/api/tasks/${parent.id}/${action === "complete" ? "complete" : "cancel"}`;
       const mutation = page.waitForResponse(response =>
         response.request().method() === "POST" && new URL(response.url()).pathname === mutationPath,
