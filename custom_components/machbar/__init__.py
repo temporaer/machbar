@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -21,7 +21,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 import voluptuous as vol
 from dataclasses import dataclass
 
-from .client import CannotConnect, InvalidAuth, MachbarClient, MachbarError
+from .client import CannotConnect, InvalidAuth, MachbarClient
 from .const import (
     CONF_ORIGIN,
     CONF_TOKEN,
@@ -37,6 +37,8 @@ from .worker import RequestWorker
 
 _LOGGER = logging.getLogger(__name__)
 SERVICE_SYNC_TASK = "sync_task"
+MAX_QUEUED_SNAPSHOTS = 64
+MAX_QUEUED_AGE = timedelta(minutes=25)
 
 
 @dataclass
@@ -239,8 +241,16 @@ class SnapshotPublisher:
         self._cancel_refresh: Any = None
         self._cancel_retry: Any = None
         self._push_task: asyncio.Task[None] | None = None
-        self._push_pending = False
-        self._allow_transition_notifications = False
+        self._queued_snapshots: list[dict[str, Any]] = []
+        self._people_shadow: dict[str, dict[str, Any]] = {}
+        self._boolean_shadow: dict[str, str] = {}
+        self._source_registrations: dict[str, list[dict[str, Any]]] = {}
+        self._snapshot_clock = hass.data.setdefault(f"{DOMAIN}_snapshot_clock", {})
+        self._clock_key = entry.entry_id
+        self._zone_ids: set[str] = set()
+        self._overflow_recovery = False
+        self._overflow_baseline: dict[str, Any] | None = None
+        self._overflow_dirty = False
         self._retry_delay_seconds = SNAPSHOT_RETRY_INITIAL_SECONDS
         self._stopped = False
         self._starting = False
@@ -248,7 +258,9 @@ class SnapshotPublisher:
     async def async_start(self) -> None:
         """Push initial state and subscribe for relevant changes."""
         self._starting = True
-        self._source_ids = self._registered_source_ids()
+        self._source_registrations = self._registered_sources()
+        self._source_ids = set(self._source_registrations)
+        initial = self._reset_projection()
         self._cancel_listener = self._hass.bus.async_listen(
             EVENT_STATE_CHANGED, self._state_changed
         )
@@ -256,7 +268,9 @@ class SnapshotPublisher:
             er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
         )
         try:
-            await self._async_push(False)
+            await self._async_push(initial)
+            if self._queued_snapshots and self._queued_snapshots[0] is initial:
+                self._queued_snapshots.pop(0)
         except BaseException:
             await self.async_stop()
             raise
@@ -267,7 +281,7 @@ class SnapshotPublisher:
             self._scheduled_refresh,
             timedelta(seconds=SNAPSHOT_REFRESH_SECONDS),
         )
-        if self._push_pending and self._push_task is None:
+        if self._queued_snapshots and self._push_task is None:
             self._push_task = self._hass.async_create_task(
                 self._async_push_safely(), f"{DOMAIN} snapshot push", eager_start=False
             )
@@ -284,12 +298,12 @@ class SnapshotPublisher:
         configured.update(self._source_ids)
         if not entity_id.startswith(("person.", "zone.")) and entity_id not in configured:
             return
-        if (
-            not self._starting
-            and event.data.get("old_state") is not None
-            and event.data.get("new_state") is not None
-        ):
-            self._allow_transition_notifications = True
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if old_state is None or new_state is None:
+            self._reset_projection()
+        else:
+            self._project_event(entity_id, old_state, new_state)
         if self._cancel_retry is not None:
             self._cancel_retry()
             self._cancel_retry = None
@@ -299,20 +313,186 @@ class SnapshotPublisher:
             self._hass, PUSH_DELAY_SECONDS, self._scheduled_push
         )
 
-    def _registered_source_ids(self) -> set[str]:
-        return {
-            entity_id
-            for context in self._entry.options.get(CONF_BOOLEAN_CONTEXTS, [])
-            if isinstance(context, dict)
-            if (entity_id := source_entity_id(self._hass, context)) is not None
+    def _registered_sources(self) -> dict[str, list[dict[str, Any]]]:
+        sources: dict[str, list[dict[str, Any]]] = {}
+        for context in self._entry.options.get("boolean_contexts", []):
+            if not isinstance(context, dict):
+                continue
+            entity_id = source_entity_id(self._hass, context)
+            if entity_id is not None:
+                sources.setdefault(entity_id, []).append(context)
+        return sources
+
+    def _seed_projection(self, snapshot: dict[str, Any]) -> None:
+        self._zone_ids = {
+            context["externalId"] for context in snapshot["contexts"]
         }
+        self._people_shadow = {
+            person["externalId"]: {
+                "state": person["state"],
+                "contexts": list(person["contexts"]),
+            }
+            for person in snapshot["people"]
+        }
+        self._boolean_shadow = {
+            context["registrationId"]: context["state"]
+            for context in snapshot["booleanContexts"]
+        }
+
+    def _next_observed_at(self) -> str:
+        current_ms = int(datetime.now(UTC).timestamp() * 1000)
+        last_observed_ms = self._snapshot_clock.get(self._clock_key, 0)
+        last_observed_ms = max(current_ms, last_observed_ms + 1)
+        self._snapshot_clock[self._clock_key] = last_observed_ms
+        return (
+            datetime.fromtimestamp(last_observed_ms / 1000, UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+
+    def _capture_snapshot(self, allow_transition_notifications: bool) -> dict[str, Any]:
+        snapshot = build_snapshot(
+            self._hass,
+            self._entry,
+            allow_transition_notifications=allow_transition_notifications,
+        )
+        snapshot["observedAt"] = self._next_observed_at()
+        for person in snapshot["people"]:
+            projected = self._people_shadow.get(person["externalId"])
+            if projected is not None:
+                person.update(projected)
+        for context in snapshot["booleanContexts"]:
+            if context["active"]:
+                context["state"] = self._boolean_shadow.get(
+                    context["registrationId"], "unknown"
+                )
+            context["observedAt"] = snapshot["observedAt"]
+        return snapshot
+
+    def _reset_projection(self) -> dict[str, Any]:
+        self._queued_snapshots.clear()
+        live_snapshot = build_snapshot(self._hass, self._entry)
+        self._seed_projection(live_snapshot)
+        baseline = self._capture_snapshot(False)
+        self._queued_snapshots.append(baseline)
+        if self._overflow_recovery:
+            self._overflow_baseline = baseline
+            self._overflow_dirty = False
+        return baseline
+
+    def _person_projection(self, state: Any) -> dict[str, Any]:
+        known = state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+        zone_ids = state.attributes.get("in_zones", [])
+        return {
+            "state": "known" if known else "unknown",
+            "contexts": [
+                zone_id
+                for zone_id in zone_ids
+                if isinstance(zone_id, str) and zone_id in self._zone_ids
+            ]
+            if known and isinstance(zone_ids, (list, tuple))
+            else [],
+        }
+
+    @staticmethod
+    def _boolean_value(state: Any) -> str:
+        return state.state if state.state in ("on", "off") else "unknown"
+
+    def _project_event(self, entity_id: str, old_state: Any, new_state: Any) -> None:
+        if self._overflow_recovery:
+            self._overflow_dirty = True
+            return
+        allow_transition = False
+        changed = False
+        if entity_id.startswith("person."):
+            previous = self._person_projection(old_state)
+            current = self._person_projection(new_state)
+            if self._people_shadow.get(entity_id) != previous:
+                self._reset_projection()
+                return
+            changed = previous != current
+            if previous["state"] == current["state"] == "known":
+                allow_transition = bool(
+                    set(current["contexts"]) - set(previous["contexts"])
+                )
+            self._people_shadow[entity_id] = current
+        elif entity_id in self._source_registrations:
+            previous = self._boolean_value(old_state)
+            current = self._boolean_value(new_state)
+            for context in self._source_registrations[entity_id]:
+                registration_id = context.get("id")
+                if not isinstance(registration_id, str):
+                    self._reset_projection()
+                    return
+                if self._boolean_shadow.get(registration_id) != previous:
+                    self._reset_projection()
+                    return
+                self._boolean_shadow[registration_id] = current
+                changed = changed or previous != current
+                allow_transition = allow_transition or (
+                    previous == "off" and current == "on"
+                )
+        else:
+            if entity_id.startswith("zone."):
+                self._zone_ids = {
+                    state.entity_id for state in self._hass.states.async_all("zone")
+                }
+            self._append_snapshot(False)
+            return
+        if changed:
+            self._append_snapshot(allow_transition)
+
+    def _append_snapshot(self, allow_transition: bool) -> None:
+        snapshot = self._capture_snapshot(allow_transition)
+        if self._queued_snapshots and self._same_projection(
+            self._queued_snapshots[-1], snapshot
+        ):
+            return
+        if len(self._queued_snapshots) >= MAX_QUEUED_SNAPSHOTS:
+            self._overflow_baseline = self._reset_projection()
+            self._overflow_recovery = True
+            self._overflow_dirty = False
+            return
+        self._queued_snapshots.append(snapshot)
+
+    @staticmethod
+    def _same_projection(left: dict[str, Any], right: dict[str, Any]) -> bool:
+        def normalized(snapshot: dict[str, Any]) -> dict[str, Any]:
+            value = dict(snapshot)
+            value.pop("observedAt", None)
+            value.pop("allowTransitionNotifications", None)
+            value["booleanContexts"] = [
+                {key: item for key, item in context.items() if key != "observedAt"}
+                for context in snapshot["booleanContexts"]
+            ]
+            return value
+
+        return normalized(left) == normalized(right)
+
+    def _enqueue_live_baseline(self) -> None:
+        live_snapshot = build_snapshot(self._hass, self._entry)
+        self._seed_projection(live_snapshot)
+        self._append_snapshot(False)
+
+    def _reset_projection_if_stale(self) -> None:
+        if not self._queued_snapshots:
+            return
+        oldest = datetime.fromisoformat(
+            self._queued_snapshots[0]["observedAt"].replace("Z", "+00:00")
+        )
+        if datetime.now(UTC) - oldest > MAX_QUEUED_AGE:
+            self._reset_projection()
 
     @callback
     def _registry_changed(self, _event: Event) -> None:
-        current = self._registered_source_ids()
-        if self._stopped or current == self._source_ids:
+        if self._stopped:
             return
-        self._source_ids = current
+        current = self._registered_sources()
+        if current == self._source_registrations:
+            return
+        self._source_registrations = current
+        self._source_ids = set(current)
+        self._reset_projection()
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
         self._cancel_scheduled = async_call_later(
@@ -324,10 +504,11 @@ class SnapshotPublisher:
         self._cancel_scheduled = None
         if self._stopped:
             return
+        if not self._queued_snapshots:
+            self._append_snapshot(False)
         if self._cancel_retry is not None:
             self._cancel_retry()
             self._cancel_retry = None
-        self._push_pending = True
         if not self._starting and self._push_task is None:
             self._push_task = self._hass.async_create_task(
                 self._async_push_safely(), f"{DOMAIN} snapshot push", eager_start=False
@@ -338,11 +519,14 @@ class SnapshotPublisher:
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
             self._cancel_scheduled = None
+        self._reset_projection_if_stale()
+        self._enqueue_live_baseline()
         self._scheduled_push(None)
 
     @callback
     def _scheduled_retry(self, _now: Any) -> None:
         self._cancel_retry = None
+        self._reset_projection_if_stale()
         self._scheduled_push(None)
 
     def _schedule_retry(self) -> None:
@@ -359,39 +543,36 @@ class SnapshotPublisher:
             self._scheduled_retry,
         )
 
-    async def _async_push(self, allow_transition_notifications: bool) -> None:
-        await self._client.push_snapshot(
-            build_snapshot(
-                self._hass,
-                self._entry,
-                allow_transition_notifications=allow_transition_notifications,
-            )
-        )
+    async def _async_push(self, snapshot: dict[str, Any]) -> None:
+        await self._client.push_snapshot(snapshot)
 
     async def _async_push_safely(self) -> None:
         try:
-            while True:
-                self._push_pending = False
-                allow_transition_notifications = self._allow_transition_notifications
-                self._allow_transition_notifications = False
+            while self._queued_snapshots:
+                snapshot = self._queued_snapshots[0]
                 try:
-                    await self._async_push(allow_transition_notifications)
-                except MachbarError:
-                    self._allow_transition_notifications = (
-                        self._allow_transition_notifications
-                        or allow_transition_notifications
-                    )
+                    await self._async_push(snapshot)
+                except Exception:
                     _LOGGER.warning(
                         "Unable to publish Machbar physical context", exc_info=True
                     )
                     self._schedule_retry()
                     return
                 else:
+                    if self._queued_snapshots and self._queued_snapshots[0] is snapshot:
+                        self._queued_snapshots.pop(0)
+                    if self._overflow_recovery and snapshot is self._overflow_baseline:
+                        if self._overflow_dirty:
+                            self._overflow_dirty = False
+                            self._overflow_baseline = self._reset_projection()
+                        else:
+                            self._overflow_recovery = False
+                            self._overflow_baseline = None
                     self._retry_delay_seconds = SNAPSHOT_RETRY_INITIAL_SECONDS
                     if self._cancel_retry is not None:
                         self._cancel_retry()
                         self._cancel_retry = None
-                if self._stopped or not self._push_pending:
+                if self._stopped:
                     return
         finally:
             self._push_task = None
@@ -419,7 +600,10 @@ class SnapshotPublisher:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self._push_task = None
-        self._push_pending = False
+        self._queued_snapshots.clear()
+        self._overflow_recovery = False
+        self._overflow_baseline = None
+        self._overflow_dirty = False
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

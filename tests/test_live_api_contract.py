@@ -6,13 +6,16 @@ from datetime import UTC, datetime
 import asyncio
 import os
 from pathlib import Path
+import sqlite3
 import shutil
+from unittest.mock import patch
 
 import aiohttp
 import pytest
 
 from custom_components.machbar.client import MachbarClient, InvalidAuth
-from custom_components.machbar.const import PROTOCOL_VERSION
+from custom_components.machbar import SnapshotPublisher
+from custom_components.machbar.const import CONF_BOOLEAN_CONTEXTS, DOMAIN, PROTOCOL_VERSION
 from custom_components.machbar.snapshot import build_snapshot
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -118,6 +121,160 @@ async def test_invalid_legacy_names_do_not_block_real_snapshot_ingestion(live_ap
     assert all(not context["active"] and context["state"] == "unknown" for context in snapshot["booleanContexts"])
     await MachbarClient(session, origin, pairing["token"]).push_snapshot(snapshot)
     assert entry.options["boolean_contexts"][0]["name"] == "😀" * 128
+
+
+async def test_publisher_transition_order_controls_real_notification_outbox(
+    live_api, hass, entity_registry, tmp_path
+):
+    session, origin = live_api
+    async with session.post(origin + "/api/integrations/home-assistant/pairing-code", json={}) as response:
+        code = (await response.json())["code"]
+    pairing = await MachbarClient(session, origin).pair(code)
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set("zone.home", "0", {"friendly_name": "Home"})
+    hass.states.async_set("person.alex", "not_home", {"friendly_name": "Alex"})
+    hass.states.async_set(source.entity_id, "off")
+    registration_id = "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "origin": origin,
+            "token": pairing["token"],
+            "instanceId": "live-test",
+            "protocolVersion": PROTOCOL_VERSION,
+        },
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": registration_id,
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
+    with patch("custom_components.machbar.async_get_clientsession", return_value=session), patch(
+        "custom_components.machbar.PUSH_DELAY_SECONDS", 0.02
+    ):
+        publisher = SnapshotPublisher(hass, entry)
+        await publisher.async_start()
+        async with session.post(origin + "/api/members", json={"name": "Alex"}) as response:
+            member = await response.json()
+        async with session.put(
+            origin + "/api/integrations/home-assistant/people/person.alex/mapping",
+            json={"memberId": member["id"]},
+            headers={"Authorization": "Bearer " + pairing["token"]},
+        ) as response:
+            assert response.status == 204, await response.text()
+        async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+            status = await response.json()
+        home_id = next(
+            context["id"] for context in status["contexts"] if context["externalId"] == "zone.home"
+        )
+        signal_id = next(
+            context["id"]
+            for context in status["contexts"]
+            if context["externalId"] == f"ha-boolean:{registration_id}"
+        )
+        async with session.post(origin + "/api/tasks", json={
+            "title": "Use surplus",
+            "status": "actionable",
+            "ownerMemberId": member["id"],
+            "ownerInheritanceMode": "explicit",
+            "contextInheritanceMode": "explicit",
+            "contextIds": [home_id, signal_id],
+        }) as response:
+            task = await response.json()
+
+        first_push_started = asyncio.Event()
+        release_first_push = asyncio.Event()
+        original_push = publisher._client.push_snapshot
+        delayed_first = False
+
+        async def delay_first_boolean_transition(snapshot):
+            nonlocal delayed_first
+            if (
+                not delayed_first
+                and snapshot["booleanContexts"][0]["state"] == "on"
+                and snapshot["people"][0]["contexts"] == []
+            ):
+                delayed_first = True
+                first_push_started.set()
+                await release_first_push.wait()
+            await original_push(snapshot)
+
+        publisher._client.push_snapshot = delay_first_boolean_transition
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.wait_for(first_push_started.wait(), timeout=2)
+        hass.states.async_set(
+            "person.alex",
+            "home",
+            {"friendly_name": "Alex", "in_zones": ["zone.home"]},
+        )
+        release_first_push.set()
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+
+        def notification_count() -> int:
+            with sqlite3.connect(tmp_path / "machbar.db") as db:
+                return db.execute(
+                    "SELECT COUNT(*) FROM notification_events WHERE entity_id = ?",
+                    (task["id"],),
+                ).fetchone()[0]
+
+        assert notification_count() == 0
+
+        hass.states.async_set(
+            "person.alex", "not_home", {"friendly_name": "Alex", "in_zones": []}
+        )
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+        hass.states.async_set(source.entity_id, "off")
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+        hass.states.async_set(
+            "person.alex",
+            "home",
+            {"friendly_name": "Alex", "in_zones": ["zone.home"]},
+        )
+        await asyncio.sleep(0.005)
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+        assert notification_count() == 1
+
+        hass.states.async_set(source.entity_id, "off")
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+        hass.states.async_set(source.entity_id, "unavailable")
+        await asyncio.sleep(0.005)
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+        assert notification_count() == 1
+        entity_registry.async_remove(source.entity_id)
+        await hass.async_block_till_done()
+        entity_registry.async_get_or_create(
+            "input_boolean",
+            "replacement",
+            "pv_surplus",
+            suggested_object_id="pv_surplus",
+        )
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+        async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+            status = await response.json()
+        assert next(
+            context for context in status["contexts"]
+            if context["externalId"] == f"ha-boolean:{registration_id}"
+        )["state"] == "unknown"
+        assert notification_count() == 1
+        await publisher.async_stop()
 
 
 async def test_python_occurrence_client_preserves_completed_history_and_week_identity(live_api):

@@ -8,6 +8,7 @@ import {
   contextAvailabilityForHousehold,
   contextAvailabilityForMember,
 } from "../src/integrations/homeAssistant.js";
+import { householdToday, householdTimezone } from "../src/domain/householdCalendar.js";
 import {
   closeTestContext,
   createTestContext,
@@ -810,6 +811,45 @@ describe("Home Assistant physical contexts", () => {
     ).json();
     expect(ctx.handle.db.select().from(schema.workItems)
       .where(eq(schema.workItems.id, workTask.id)).get()?.privacyOwnerMemberId).toBeNull();
+    const tomorrowDate = new Date(`${householdToday(ctx.handle.db)}T00:00:00.000Z`);
+    tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1);
+    const futureTask = (await post("/api/tasks", {
+      title: "Future solar",
+      status: "actionable",
+      scheduledDate: tomorrowDate.toISOString().slice(0, 10),
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit",
+      contextIds: [home.id, solar.id],
+    })).json();
+    const timezone = householdTimezone(ctx.handle.db);
+    const localParts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: timezone,
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date());
+    const weekday = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(
+      localParts.find((part) => part.type === "weekday")!.value,
+    ) + 1;
+    const currentMinute =
+      Number(localParts.find((part) => part.type === "hour")!.value) * 60 +
+      Number(localParts.find((part) => part.type === "minute")!.value);
+    const insideWindow = weekday <= 5 && currentMinute >= 540 && currentMinute < 1020;
+    const closedWindowTask = (await post("/api/tasks", {
+      title: "Closed-window solar",
+      status: "actionable",
+      availabilityRule: {
+        kind: "weekly",
+        match: insideWindow ? "outside" : "inside",
+        windows: [{ weekdays: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" }],
+      },
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit",
+      contextIds: [home.id, solar.id],
+    })).json();
 
     expect((await snapshot("on", ["zone.home"], true)).statusCode).toBe(204);
     expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(expect.arrayContaining([
@@ -826,6 +866,13 @@ describe("Home Assistant physical contexts", () => {
       }),
     ]));
     expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(2);
+    const notificationEntityIds = ctx.handle.db
+      .select({ entityId: schema.notificationEvents.entityId })
+      .from(schema.notificationEvents)
+      .all()
+      .map(({ entityId }) => entityId);
+    expect(notificationEntityIds).not.toContain(futureTask.id);
+    expect(notificationEntityIds).not.toContain(closedWindowTask.id);
     await snapshot("on", ["zone.home"], true);
     await snapshot("on", ["zone.shop"], true);
     await snapshot("off", ["zone.shop"], true);

@@ -16,7 +16,9 @@ import type {
 } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
+import { createAgendaSelection } from "../domain/agendaSelection.js";
 import { Graph } from "../domain/graph.js";
+import { householdToday, householdTimezone } from "../domain/householdCalendar.js";
 import { AppError } from "../errors.js";
 import { enqueueNotification } from "../notifications/outbox.js";
 
@@ -574,13 +576,23 @@ export function applyHomeAssistantSnapshot(
 
     if (entryPairs.size > 0) {
       const graph = Graph.load(txDb);
+      const timezone = householdTimezone(txDb);
+      const notificationSelection = createAgendaSelection(graph, {
+        now: now.toISOString(),
+        executionDate: householdToday(txDb, now),
+        householdTimezone: timezone,
+      });
       const notifications = new Map<
         string,
         { memberId: number; task: Task; contexts: Map<number, PhysicalContext> }
       >();
       for (const { contextId, memberId } of entryPairs.values()) {
         for (const task of graph.tasksById.values()) {
+          const triggerContext = task.effectiveContexts.find(
+            (item) => item.id === contextId,
+          );
           if (
+            !triggerContext ||
             !priorUnavailableByTaskMember.has(`${task.id}:${memberId}`) ||
             task.status !== "actionable" ||
             !task.executable ||
@@ -588,6 +600,10 @@ export function applyHomeAssistantSnapshot(
               task.effectiveOwnerId !== memberId) ||
             (task.scope === "work" && task.effectiveOwnerId !== memberId) ||
             !task.effectiveContexts.some((item) => item.id === contextId) ||
+            (triggerContext.kind === "boolean" &&
+              (!notificationSelection.isOperationalTask(task) ||
+                !notificationSelection.isScheduledDateEligible(task) ||
+                !notificationSelection.isWindowAvailable(task))) ||
             contextAvailabilityForMember(
               txDb,
               task.effectiveContexts,
@@ -597,17 +613,14 @@ export function applyHomeAssistantSnapshot(
           ) {
             continue;
           }
-          const context = task.effectiveContexts.find(
-            (item) => item.id === contextId,
-          );
-          if (!context?.notifyOnAvailable) continue;
+          if (!triggerContext.notifyOnAvailable) continue;
           const key = `${task.id}:${memberId}`;
           const notification = notifications.get(key) ?? {
             memberId,
             task,
             contexts: new Map<number, PhysicalContext>(),
           };
-          notification.contexts.set(context.id, context);
+          notification.contexts.set(triggerContext.id, triggerContext);
           notifications.set(key, notification);
         }
       }

@@ -4,7 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.core import Event
+from homeassistant.core import Event, State
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -255,7 +255,7 @@ async def test_publisher_observes_changes_during_startup_and_registry_rename(has
         await task
         await hass.async_block_till_done()
         assert snapshots[-1]["booleanContexts"][0]["state"] == "on"
-        assert snapshots[-1]["allowTransitionNotifications"] is False
+        assert snapshots[-1]["allowTransitionNotifications"] is True
         entity_registry.async_update_entity(source.entity_id, new_entity_id="input_boolean.renamed")
         hass.states.async_set("input_boolean.renamed", "off")
         await asyncio.sleep(0.01)
@@ -301,7 +301,7 @@ async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass, e
     ):
         await publisher.async_start()
         push.reset_mock()
-        with patch.object(publisher, "_registered_source_ids", wraps=publisher._registered_source_ids) as lookup:
+        with patch.object(publisher, "_registered_sources", wraps=publisher._registered_sources) as lookup:
             for index in range(50):
                 hass.states.async_set(f"sensor.unrelated_{index}", "on")
             hass.states.async_set("input_boolean.unregistered", "on")
@@ -329,9 +329,27 @@ async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass, e
     assert publisher._cancel_refresh is None
 
 
-async def test_publisher_retries_failed_snapshot_with_bounded_delay(hass):
+async def test_publisher_retries_failed_snapshot_with_bounded_delay(hass, entity_registry):
     """A later transport failure retries without a tight loop or lost state."""
-    entry = _entry()
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
     push = AsyncMock()
     with (
         patch(
@@ -339,16 +357,19 @@ async def test_publisher_retries_failed_snapshot_with_bounded_delay(hass):
         ),
         patch("custom_components.machbar.SNAPSHOT_RETRY_INITIAL_SECONDS", 0.01),
         patch("custom_components.machbar.SNAPSHOT_RETRY_MAX_SECONDS", 0.02),
+        patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.01),
     ):
         publisher = SnapshotPublisher(hass, entry)
         await publisher.async_start()
         push.reset_mock()
         push.side_effect = [CannotConnect, None]
-        publisher._scheduled_push(None)
+        hass.states.async_set(source.entity_id, "on")
         await hass.async_block_till_done()
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.05)
         await hass.async_block_till_done()
         assert push.await_count == 2
+        assert push.await_args_list[0].args[0] == push.await_args_list[1].args[0]
+        assert push.await_args_list[0].args[0]["allowTransitionNotifications"] is True
         assert publisher._cancel_retry is None
         await publisher.async_stop()
 
@@ -490,6 +511,89 @@ async def test_boolean_transition_while_away_precedes_quiet_home_entry(hass, ent
         )
         for snapshot in snapshots[1:]
     ] == [("on", []), ("on", ["zone.home"])]
+    assert snapshots[1]["observedAt"] < snapshots[2]["observedAt"]
+
+
+async def test_boolean_unknown_recovery_is_published_quietly(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
+    snapshots = []
+    publisher = SnapshotPublisher(hass, entry)
+    with patch(
+        "custom_components.machbar.client.MachbarClient.push_snapshot",
+        AsyncMock(side_effect=lambda snapshot: snapshots.append(snapshot)),
+    ), patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.05):
+        await publisher.async_start()
+        hass.states.async_set(source.entity_id, "unavailable")
+        await asyncio.sleep(0.005)
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        await publisher.async_stop()
+
+    assert [
+        snapshot["booleanContexts"][0]["state"] for snapshot in snapshots[1:]
+    ] == ["unknown", "on"]
+    assert all(
+        not snapshot["allowTransitionNotifications"] for snapshot in snapshots[1:]
+    )
+
+
+async def test_snapshot_queue_overflow_replaces_transitions_with_quiet_baseline(
+    hass, entity_registry
+):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
+    publisher = SnapshotPublisher(hass, entry)
+    with patch(
+        "custom_components.machbar.client.MachbarClient.push_snapshot", AsyncMock()
+    ):
+        await publisher.async_start()
+        previous = State(source.entity_id, "off", {})
+        for index in range(65):
+            current = State(
+                source.entity_id, "on" if index % 2 == 0 else "off", {}
+            )
+            publisher._project_event(source.entity_id, previous, current)
+            previous = current
+        assert len(publisher._queued_snapshots) == 1
+        assert publisher._queued_snapshots[0]["allowTransitionNotifications"] is False
+        assert publisher._overflow_recovery is True
+        await publisher.async_stop()
 
 
 async def test_unload_cleans_up_listener_and_pending_push(hass):
@@ -525,16 +629,10 @@ async def test_overlapping_snapshot_events_serialize_and_publish_trailing_state(
     calls = 0
     snapshots = []
 
-    async def push(allow_transition_notifications: bool) -> None:
+    async def push(snapshot: dict) -> None:
         nonlocal active, max_active, calls
         calls += 1
-        snapshots.append(
-            build_snapshot(
-                hass,
-                entry,
-                allow_transition_notifications=allow_transition_notifications,
-            )
-        )
+        snapshots.append(snapshot)
         active += 1
         max_active = max(max_active, active)
         try:
@@ -582,7 +680,7 @@ async def test_unload_awaits_inflight_snapshot_cancellation_and_blocks_dispatch(
     cleanup_finished = asyncio.Event()
     release_cleanup = asyncio.Event()
 
-    async def push(_allow_transition_notifications: bool) -> None:
+    async def push(_snapshot: dict) -> None:
         push_started.set()
         try:
             await asyncio.Event().wait()
@@ -620,7 +718,7 @@ async def test_immediate_snapshot_completion_releases_task_for_later_events(hass
     publisher = SnapshotPublisher(hass, entry)
     calls = 0
 
-    async def push(_allow_transition_notifications: bool) -> None:
+    async def push(_snapshot: dict) -> None:
         nonlocal calls
         calls += 1
 
