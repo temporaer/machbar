@@ -254,6 +254,8 @@ describe("WeekPage", () => {
     const label = await screen.findByText("Delegiert");
     const taskCard = label.closest("article") as HTMLElement;
     expect(within(taskCard).getByText("Jana")).toBeInTheDocument();
+    expect(within(taskCard).getByRole("button", { name: /Delegierte Deadline.*Aufgabe/ }))
+      .toHaveAccessibleDescription("Delegiert");
     expect(taskCard).toHaveAttribute("draggable", "false");
   });
 

@@ -170,6 +170,7 @@ export function TaskRow({
   const accessibleTaskLabel = [
     task.title,
     task.delegatedDeadline ? strings.delegatedDeadline : null,
+    task.delegatedDeadline ? task.projectTitle : null,
     todayEmphasisLabel,
     task.status === "someday" && !isTerminalPresentation ? strings.taskStatusLabels.someday : null,
     deferredLabel,
@@ -251,7 +252,7 @@ export function TaskRow({
       : task.effectiveOwnerId === currentMemberId
         ? strings.me
         : ownerMember?.name ?? strings.unknownMember;
-  const due = formatDate(task.dueDate, locale);
+  const due = task.dueDate ? formatExactLocalDate(task.dueDate, locale) : null;
   const scheduled = formatDate(task.scheduledDate, locale);
   const revisitAt =
     task.revisitAt && !showRevisitDate
@@ -521,6 +522,9 @@ export function TaskRow({
                     <span className="task-row-meta-item">
                       {strings.delegatedDeadline}
                     </span>
+                  ) : null}
+                  {task.delegatedDeadline && task.projectTitle ? (
+                    <span className="task-row-meta-item">{task.projectTitle}</span>
                   ) : null}
                   {deferredLabel ? (
                     <span className="task-row-meta-item">

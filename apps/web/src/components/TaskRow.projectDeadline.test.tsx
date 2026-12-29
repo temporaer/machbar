@@ -83,4 +83,24 @@ describe("TaskRow project deadline hint", () => {
       name: new RegExp(`Delegierte Deadline.*${label}`),
     })).toBeInTheDocument();
   });
+
+  it("shows a delegated task's viewer-safe project context without a project deadline", async () => {
+    renderWithProviders(
+      <TaskOutline tasks={[makeTask({
+        title: "Deadline", delegatedDeadline: true, projectTitle: "Project context",
+        projectDueDate: null,
+      })]} emptyMessage="Nichts da" />,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("Project context")).toBeInTheDocument();
+  });
+
+  it("renders a due calendar date without a timezone shift", async () => {
+    renderWithProviders(
+      <TaskOutline tasks={[makeTask({ title: "Deadline", dueDate: "2026-08-28" })]}
+        emptyMessage="Nichts da" />,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("Fällig: 28.08.2026")).toBeInTheDocument();
+  });
 });
