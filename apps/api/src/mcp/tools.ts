@@ -508,6 +508,7 @@ function compactAgenda(agenda: Agenda) {
   });
   return {
     projects: agenda.projects.map(compactProjectEntry),
+    missedPlans: agenda.missedPlans.map(compactTask),
     planned: agenda.planned.map(compactTask),
     overdue: agenda.overdue.map(compactTask),
     dueToday: agenda.dueToday.map(compactTask),

@@ -224,6 +224,7 @@ const base = {
   stuck: "Festgefahren",
   readyToComplete: "Bereit zum Abschließen",
   plannedToday: "Für heute geplant",
+  missedPlans: "Verpasste Planung",
   overdue: "Überfällig",
   dueToday: "Heute fällig",
   dueSoon: "Bald fällig",

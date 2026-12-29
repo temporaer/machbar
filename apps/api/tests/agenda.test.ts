@@ -246,6 +246,38 @@ describe("Heute agenda: query-derived planned + blocked revisit reminders", () =
     expect(await bucketsContaining("Erst morgen geplant")).toEqual([]);
   });
 
+  it("keeps a missed non-first project plan visible on successive days without duplicating deadlines", async () => {
+    const projectResponse = await ctx.app.inject({
+      method: "POST",
+      url: "/api/projects",
+      payload: { title: "Projekt", status: "backlog" },
+    });
+    expect(projectResponse.statusCode).toBe(201);
+    const project = projectResponse.json();
+    ctx.handle.sqlite.prepare("UPDATE work_items SET status = 'active' WHERE id = ?").run(project.id);
+    await createTask({ title: "Erster Schritt", projectId: project.id });
+    const missed = await createTask({ title: "Verpasster Schritt", projectId: project.id, scheduledDate: yesterday });
+    const deadline = await createTask({
+      title: "Frist und Plan", projectId: project.id, scheduledDate: yesterday, dueDate: today,
+    });
+    const before = ctx.handle.sqlite.serialize();
+    for (const date of [today, tomorrow]) {
+      vi.setSystemTime(new Date(`${date}T12:00:00Z`));
+      const agenda = await getAgenda();
+      expect(agenda.missedPlans).toEqual([
+        expect.objectContaining({ id: missed.id, scheduledDate: yesterday }),
+      ]);
+      const all = [...agenda.missedPlans, ...bucketKeys.flatMap((key) => agenda[key])];
+      expect(all.filter((task) => task.id === missed.id)).toHaveLength(1);
+      expect(all.filter((task) => task.id === deadline.id)).toHaveLength(1);
+      expect((date === today ? agenda.dueToday : agenda.overdue)).toContainEqual(
+        expect.objectContaining({ id: deadline.id, scheduledDate: yesterday, dueDate: today }),
+      );
+    }
+    expect(ctx.handle.sqlite.serialize()).toEqual(before);
+    vi.setSystemTime(new Date(TEST_NOW));
+  });
+
   it("includes assigned actionable tasks without a scheduled date", async () => {
     const ownerRes = await ctx.app.inject({
       method: "POST",

@@ -302,6 +302,7 @@ const en = {
   stuck: "Stuck",
   readyToComplete: "Ready to complete",
   plannedToday: "Planned for today",
+  missedPlans: "Missed plans",
   overdue: "Overdue",
   dueToday: "Due today",
   dueSoon: "Due soon",

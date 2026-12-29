@@ -76,7 +76,7 @@ export interface BuildAgendaOptions {
 /**
  * Builds the "Heute" (today) agenda. Categories are mutually exclusive:
  * a task is placed in the first matching bucket in the order
- * overdue > dueToday > planned > revisit > dueSoon > shared > unscheduled, so
+ * overdue > dueToday > missedPlans > planned > revisit > dueSoon > shared > unscheduled, so
  * nothing is duplicated across sections. The final bucket keeps actionable
  * work assigned to the selected member visible even when it has no
  * `scheduledDate`; unassigned actionable work has already been claimed by
@@ -155,6 +155,14 @@ export function buildAgenda(
     sortByDueThenPriorityTitleId,
     { requireExecutable: false, requireContextAvailable: false, deadlineAttention: true },
   );
+  const missedPlans = take(
+    (t) =>
+      t.repeatAfterDays === null &&
+      t.scheduledDate !== null && t.scheduledDate < today &&
+      t.externalWait === null && selection.isWindowAvailable(t),
+    sortByScheduledThenPriorityTitleId,
+    { requireExecutable: false, requireContextAvailable: false },
+  );
   const planned = take(
     (t) =>
       t.status === "actionable" &&
@@ -192,7 +200,7 @@ export function buildAgenda(
   );
   // Attention roots own eligible embedded work. Other attention roots remain
   // separate rows; ordinary descendants must not be duplicated in ready lanes.
-  const attentionRoots = [...overdue, ...dueToday, ...planned, ...revisit, ...dueSoon];
+  const attentionRoots = [...overdue, ...dueToday, ...missedPlans, ...planned, ...revisit, ...dueSoon];
   const attentionRootIds = new Set(attentionRoots.map((task) => task.id));
   const coveredIds = new Set([
     ...attentionRootIds, ...attentionRoots.flatMap(taskDescendantIds),
@@ -326,6 +334,7 @@ export function buildAgenda(
     });
 
   return {
+    missedPlans: missedPlans.map(pruneAttentionTask),
     planned: planned.map(pruneAttentionTask),
     overdue: overdue.map(pruneAttentionTask),
     dueToday: dueToday.map(pruneAttentionTask),

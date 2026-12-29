@@ -33,11 +33,12 @@ export function TodayPage() {
   const { data: homeAssistant } = useHomeAssistantStatus();
   const [scope, setScope] = useState<AgendaScope>(readTodayScope);
   const sections: Array<{
-    key: "planned" | "overdue" | "dueToday" | "dueSoon";
+    key: "missedPlans" | "planned" | "overdue" | "dueToday" | "dueSoon";
     label: string;
   }> = [
     { key: "overdue", label: strings.overdue },
     { key: "dueToday", label: strings.dueToday },
+    { key: "missedPlans", label: strings.missedPlans },
     { key: "planned", label: strings.plannedToday },
     { key: "dueSoon", label: strings.dueSoon },
   ];
@@ -104,6 +105,7 @@ export function TodayPage() {
     writeTodayScope(nextScope);
   };
   const taskBuckets = {
+    missedPlans: agenda?.missedPlans ?? [],
     planned: agenda?.planned ?? [], overdue: agenda?.overdue ?? [],
     dueToday: agenda?.dueToday ?? [], dueSoon: agenda?.dueSoon ?? [],
     revisit: agenda?.revisit ?? [], completedToday: agenda?.completedToday ?? [],
@@ -121,6 +123,7 @@ export function TodayPage() {
     task.children.some(containsImportantTask);
   const projectCandidates = (agenda?.projects ?? []).map(entry => ({ ...entry, id: entry.project.id }));
   const projectBuckets = {
+    missedPlans: [],
     planned: projectCandidates.filter(entry => entry.attentionBucket === "planned"),
     overdue: projectCandidates.filter(entry => entry.attentionBucket === "overdue"),
     dueToday: projectCandidates.filter(entry => entry.attentionBucket === "dueToday"),
@@ -135,9 +138,10 @@ export function TodayPage() {
   const projectAgenda = Object.values(projectBuckets).flat();
   const projectsByBucket = projectBuckets;
   const visibleSectionTasks: Record<
-    "planned" | "overdue" | "dueToday" | "dueSoon",
+    "missedPlans" | "planned" | "overdue" | "dueToday" | "dueSoon",
     Task[]
   > = {
+    missedPlans: taskBuckets.missedPlans,
     planned: taskBuckets.planned,
     overdue: taskBuckets.overdue,
     dueToday: taskBuckets.dueToday,
@@ -205,9 +209,10 @@ export function TodayPage() {
       </section>
     ) : null;
   const toneBySection: Record<
-    "planned" | "overdue" | "dueToday" | "dueSoon",
+    "missedPlans" | "planned" | "overdue" | "dueToday" | "dueSoon",
     AttentionTone
   > = {
+    missedPlans: "available",
     planned: "planned",
     overdue: "overdue",
     dueToday: "due-today",
