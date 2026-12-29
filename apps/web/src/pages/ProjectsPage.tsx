@@ -37,7 +37,7 @@ import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
 import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
 import { ChildPolicyPrompt } from "../components/ChildPolicyPrompt";
 import { WorkItemKeyboardNavMount } from "../components/WorkItemKeyboardNavMount";
-import { flattenTasks } from "../lib/taskHelpers";
+import { flattenTasks, sameDecisionTree } from "../lib/taskHelpers";
 
 /**
  * The Vorhaben tab: current and terminal projects are user stories, and every
@@ -523,16 +523,6 @@ function ProjectsPageContent() {
     </div>
     </ViewCompletionNotice>
   );
-}
-
-function sameDecisionTree(left: Task, right: Task): boolean {
-  return left.id === right.id && left.revision === right.revision &&
-    left.status === right.status && left.kind === right.kind &&
-    left.children.length === right.children.length &&
-    left.children.every((child, index) => {
-      const other = right.children[index];
-      return other !== undefined && sameDecisionTree(child, other);
-    });
 }
 
 function LaterTaskDecision({ taskIds, commandTasks }: {

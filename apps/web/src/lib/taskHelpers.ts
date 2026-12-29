@@ -30,6 +30,16 @@ export function hasOpenDescendants(task: Task): boolean {
   return task.children.some((child) => isOpenAction(child) || hasOpenDescendants(child));
 }
 
+export function sameDecisionTree(left: Task, right: Task): boolean {
+  return left.id === right.id && left.revision === right.revision &&
+    left.status === right.status && left.kind === right.kind &&
+    left.children.length === right.children.length &&
+    left.children.every((child, index) => {
+      const other = right.children[index];
+      return other !== undefined && sameDecisionTree(child, other);
+    });
+}
+
 /**
  * Returns the highest open task on each descendant branch. Closed tasks may
  * still contain open descendants, so their branches must keep being searched.

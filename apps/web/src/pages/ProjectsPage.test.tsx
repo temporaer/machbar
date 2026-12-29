@@ -1107,6 +1107,37 @@ describe("ProjectsPage – workflow sections", () => {
     expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
+  it("retires a split decision when the same child's descendants refresh", async () => {
+    const grandchild = makeTask({ id: 543, title: "Old split grandchild", parentTaskId: 542 });
+    const replacement = makeTask({ id: 544, title: "New split grandchild", parentTaskId: 542 });
+    const child = makeTask({ id: 542, title: "Refreshed split child", parentTaskId: 541, children: [grandchild] });
+    const parent = makeTask({ id: 541, title: "Refreshed split parent", status: "someday", children: [child] });
+    let updated = false;
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child, grandchild]);
+    mockedApi.getTask.mockImplementation(async () => updated
+      ? { ...parent, children: [{ ...child, children: [replacement] }] }
+      : parent);
+    mockedApi.completeTask.mockResolvedValue({ ...child, status: "done" });
+    renderWithProviders(<><ProjectsPage /><DetailHost /><TaskWorkflowHost />
+      <RefreshTrigger onRefresh={() => { updated = true; }} /></>);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-main")!);
+    fireEvent.click(await within(await screen.findByRole("dialog", { name: "Details" }))
+      .findByRole("button", { name: "Aufgabe aufteilen" }));
+    const sheet = await screen.findByRole("dialog", { name: "Aufgabe aufteilen" });
+    fireEvent.click(within(sheet).getByText(child.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    fireEvent.click(screen.getByText("Refresh reads"));
+    await within(sheet).findByText(replacement.title);
+    await waitFor(() => expect(document.querySelectorAll("#child-policy-title")).toHaveLength(0));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+    fireEvent.click(within(sheet).getByText(child.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+  });
+
   it.each([
     ["visible", false, "complete"],
     ["filtered", true, "cancel"],

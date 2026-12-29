@@ -5,7 +5,7 @@ import { localizedErrorMessage } from "../lib/errorMessage";
 import { InteractionScopeProvider } from "../lib/interactionScope";
 import { useRefresh } from "../lib/refresh";
 import { useStrings } from "../lib/strings";
-import { sortByPosition } from "../lib/taskHelpers";
+import { flattenTasks, sameDecisionTree, sortByPosition } from "../lib/taskHelpers";
 import { BottomSheet } from "./BottomSheet";
 import { TaskOutline } from "./TaskOutline";
 import { discardStepDraft, StepComposer, type StepDraft } from "./StepComposer";
@@ -45,9 +45,16 @@ export function TaskSplitSheet({
   const detail = useTaskDetail();
   const { currentMemberId } = useIdentity();
   const { bump } = useRefresh();
-  const { retireOwnedDecision } = useTaskActions();
+  const { pendingTask, pendingDecisionOwner, retireOwnedDecision } = useTaskActions();
   const [decisionOwner] = useState(() => Symbol("split-child-policy"));
   useLayoutEffect(() => () => retireOwnedDecision(decisionOwner), [decisionOwner, retireOwnedDecision]);
+  const currentDecisionTask = pendingTask && flattenTasks(existingChildren).find(task => task.id === pendingTask.id);
+  useLayoutEffect(() => {
+    if (pendingDecisionOwner === decisionOwner && pendingTask &&
+      (!currentDecisionTask || !sameDecisionTree(pendingTask, currentDecisionTask))) {
+      retireOwnedDecision(decisionOwner);
+    }
+  }, [currentDecisionTask, decisionOwner, pendingDecisionOwner, pendingTask, retireOwnedDecision]);
   const [draftSteps, setDraftSteps] = useState<StepDraft[]>([]);
   const [convertParent, setConvertParent] = useState(false);
   const [busy, setBusy] = useState(false);
