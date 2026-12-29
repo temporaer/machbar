@@ -113,6 +113,7 @@ async def test_options_manager_adds_edits_removes_and_restores_context(hass, ent
             "notify_on_available": False,
         })
         registration = entry.options[CONF_BOOLEAN_CONTEXTS][0]
+        original = dict(registration)
         assert registration["source_registry_id"] == source.id
         flow_id = await open_context_step("edit_context")
         await hass.config_entries.options.async_configure(flow_id, {"registration_id": registration["id"]})
@@ -121,6 +122,9 @@ async def test_options_manager_adds_edits_removes_and_restores_context(hass, ent
             "notify_on_available": True,
         })
         assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["id"] == registration["id"]
+        assert registration == original
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["name"] == "PV edited"
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["notify_on_available"] is True
         flow_id = await open_context_step("remove_context")
         await hass.config_entries.options.async_configure(flow_id, {"registration_id": registration["id"]})
         assert not entry.options[CONF_BOOLEAN_CONTEXTS]

@@ -586,8 +586,7 @@ export function applyHomeAssistantSnapshot(
             !task.executable ||
             (task.effectiveOwnerId !== null &&
               task.effectiveOwnerId !== memberId) ||
-            (task.scope === "work" &&
-              task.privacyOwnerMemberId !== memberId) ||
+            (task.scope === "work" && task.effectiveOwnerId !== memberId) ||
             !task.effectiveContexts.some((item) => item.id === contextId) ||
             contextAvailabilityForMember(
               txDb,
@@ -847,12 +846,6 @@ export function contextAvailabilityForMember(
   const contexts = requiredContexts.map(
     (context) => contextsById.get(context.id) ?? context,
   );
-  if (
-    contextRows.length !== new Set(requiredContexts.map(({ id }) => id)).size ||
-    contexts.some((context) => !context.active)
-  ) {
-    return { status: "unknown", availableNow: true, missingContexts: [] };
-  }
   const integration = activeIntegration(db);
   if (!integration || !isFresh(integration.lastUpdateAt, now)) {
     return { status: "unknown", availableNow: true, missingContexts: [] };
@@ -877,26 +870,10 @@ export function contextAvailabilityForMember(
         )
         .get()
     : undefined;
-  const hasRequiredZone = contexts.some(
-    (context) => (context.kind ?? "zone") === "zone",
-  );
   const personKnown =
     person?.integrationId === integration.id &&
     person.state === "known" &&
     isFresh(person.observedAt, now);
-  const nonApplicable = contexts.find((context) => {
-    if (context.kind !== "boolean" || context.applicability !== "person" || !context.personExternalId) {
-      return false;
-    }
-    const applicable = mappingsByPerson.get(context.personExternalId);
-    return applicable !== undefined && applicable.memberId !== memberId;
-  });
-  if (nonApplicable) {
-    return { status: "unavailable", availableNow: false, missingContexts: [nonApplicable] };
-  }
-  if (hasRequiredZone && !personKnown) {
-    return { status: "unknown", availableNow: true, missingContexts: [] };
-  }
   const present = new Set(
     personKnown && person
       ? db
@@ -910,8 +887,13 @@ export function contextAvailabilityForMember(
   const missingContexts: PhysicalContext[] = [];
   let unknown = false;
   for (const context of contexts) {
+    if (!contextsById.has(context.id) || !context.active) {
+      unknown = true;
+      continue;
+    }
     if ((context.kind ?? "zone") === "zone") {
-      if (!present.has(context.id)) missingContexts.push(context);
+      if (!personKnown) unknown = true;
+      else if (!present.has(context.id)) missingContexts.push(context);
       continue;
     }
 
@@ -939,12 +921,12 @@ export function contextAvailabilityForMember(
     if (context.state === "off") missingContexts.push(context);
     else if (context.state !== "on") unknown = true;
   }
-  if (unknown) {
-    return { status: "unknown", availableNow: true, missingContexts: [] };
+  if (missingContexts.length > 0) {
+    return { status: "unavailable", availableNow: false, missingContexts };
   }
-  return missingContexts.length === 0
-    ? { status: "available", availableNow: true, missingContexts: [] }
-    : { status: "unavailable", availableNow: false, missingContexts };
+  return unknown
+    ? { status: "unknown", availableNow: true, missingContexts: [] }
+    : { status: "available", availableNow: true, missingContexts: [] };
 }
 
 export function contextAvailabilityForHousehold(
@@ -958,9 +940,7 @@ export function contextAvailabilityForHousehold(
     : db.select({ memberId: schema.members.id })
         .from(schema.members).all().map((row) => row.memberId);
   if (memberIds.length === 0) {
-    return requiredContexts.length === 0
-      ? { status: "available", availableNow: true, missingContexts: [] }
-      : { status: "unknown", availableNow: true, missingContexts: [] };
+    return contextAvailabilityForMember(db, requiredContexts, -1, now);
   }
   const results = memberIds.map((memberId) =>
     contextAvailabilityForMember(db, requiredContexts, memberId, now),

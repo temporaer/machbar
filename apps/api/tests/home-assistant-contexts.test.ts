@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
+import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
 import { ChangeNotifier } from "../src/changeNotifier.js";
 import {
@@ -681,6 +682,20 @@ describe("Home Assistant physical contexts", () => {
       .where(eq(schema.physicalContexts.externalId, "zone.home")).get()!;
     expect(contextAvailabilityForMember(ctx.handle.db, [home, alexContext], blair.id).status)
       .toBe("unavailable");
+    for (const requirements of [
+      [blairContext, alexContext],
+      [alexContext, blairContext],
+      [home, blairContext],
+    ]) {
+      ctx.handle.db.update(schema.physicalContexts).set({ state: "off" })
+        .where(eq(schema.physicalContexts.id, blairContext.id)).run();
+      expect(contextAvailabilityForMember(ctx.handle.db, requirements, blair.id).status)
+        .toBe("unavailable");
+    }
+    ctx.handle.db.update(schema.physicalContexts).set({ active: false })
+      .where(eq(schema.physicalContexts.id, alexContext.id)).run();
+    expect(contextAvailabilityForMember(ctx.handle.db, [alexContext, blairContext], blair.id).status)
+      .toBe("unavailable");
   });
 
   it("notifies only when an opted-in context completes a known available transition", async () => {
@@ -780,16 +795,37 @@ describe("Home Assistant physical contexts", () => {
       })
     ).json();
     const revision = task.revision;
+    const workTask = (
+      await ctx.app.inject({ method: "POST", url: "/api/tasks", headers: {
+        [ACTIVITY_ACTOR_HEADER]: String(member.id),
+      }, payload: {
+        title: "Work solar",
+        status: "actionable",
+        scope: "work",
+        ownerMemberId: member.id,
+        ownerInheritanceMode: "explicit",
+        contextInheritanceMode: "explicit",
+        contextIds: [home.id, solar.id],
+      } })
+    ).json();
+    expect(ctx.handle.db.select().from(schema.workItems)
+      .where(eq(schema.workItems.id, workTask.id)).get()?.privacyOwnerMemberId).toBeNull();
 
     expect((await snapshot("on", ["zone.home"], true)).statusCode).toBe(204);
-    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: "context_entered",
         recipientMemberId: member.id,
         entityId: task.id,
         entityTitle: "PV surplus: Laden starten",
       }),
-    ]);
+      expect.objectContaining({
+        kind: "context_entered",
+        recipientMemberId: member.id,
+        entityId: workTask.id,
+      }),
+    ]));
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(2);
     await snapshot("on", ["zone.home"], true);
     await snapshot("on", ["zone.shop"], true);
     await snapshot("off", ["zone.shop"], true);
@@ -797,7 +833,7 @@ describe("Home Assistant physical contexts", () => {
     await snapshot("on", ["zone.home"], true);
     await snapshot("unknown", ["zone.home"], true);
     await snapshot("on", ["zone.home"], true);
-    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(2);
     expect(
       ctx.handle.db
         .select()

@@ -166,8 +166,8 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         self,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         return (
-            list(self._entry.options.get(CONF_BOOLEAN_CONTEXTS, [])),
-            list(self._entry.options.get(CONF_RETIRED_BOOLEAN_CONTEXTS, [])),
+            [dict(context) for context in self._entry.options.get(CONF_BOOLEAN_CONTEXTS, [])],
+            [dict(context) for context in self._entry.options.get(CONF_RETIRED_BOOLEAN_CONTEXTS, [])],
         )
 
     def _household_labels(self) -> dict[str, str]:

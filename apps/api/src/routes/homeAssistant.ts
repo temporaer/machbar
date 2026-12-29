@@ -115,9 +115,8 @@ export function registerHomeAssistantRoutes(
         return null;
       }
       if (
-        (protocolVersion !== 3 &&
-          protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION) ||
-        integration.protocolVersion !== protocolVersion
+        protocolVersion !== 3 &&
+        protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION
       ) {
         throw AppError.badRequest("unsupported_protocol_version", "The Home Assistant protocol version is not supported.");
       }
