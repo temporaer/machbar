@@ -458,37 +458,134 @@ export const homeAssistantPairSchema = z.object({
   protocolVersion: z.number().int(),
 });
 
-export const homeAssistantSnapshotSchema = z.object({
-  protocolVersion: z.number().int(),
-  observedAt: isoDateTime,
-  contexts: z.array(
-    z.object({
-      externalId: z.string().trim().min(1).max(255),
-      name: z.string().trim().min(1).max(255),
-    }),
-  ),
-  people: z.array(
-    z.object({
-      externalId: z.string().trim().min(1).max(255),
-      name: z.string().trim().min(1).max(255),
-      state: z.enum(["known", "unknown"]),
-      contexts: z.array(z.string().trim().min(1).max(255)),
-    }),
-  ),
-  intake: z
-    .object({
-      aiTask: z.object({
+const homeAssistantIntakeSnapshotSchema = z
+  .object({
+    aiTask: z
+      .object({
         entityId: z.string().trim().min(1).nullable(),
         state: z.enum(["ok", "not_configured", "missing", "no_generate_data"]),
         supportsAttachments: z.boolean(),
-      }).strict(),
-      calendar: z.object({
+      })
+      .strict(),
+    calendar: z
+      .object({
         entityId: z.string().trim().min(1).nullable(),
         state: z.enum(["ok", "not_configured", "missing", "not_writable"]),
-      }).strict(),
-    })
-    .strict(),
-});
+      })
+      .strict(),
+  })
+  .strict();
+
+export const homeAssistantLegacySnapshotSchema = z
+  .object({
+    protocolVersion: z.literal(3),
+    observedAt: isoDateTime,
+    contexts: z.array(
+      z
+        .object({
+          externalId: z.string().trim().min(1).max(255),
+          name: z.string().trim().min(1).max(255),
+        })
+        .strict(),
+    ),
+    people: z.array(
+      z
+        .object({
+          externalId: z.string().trim().min(1).max(255),
+          name: z.string().trim().min(1).max(255),
+          state: z.enum(["known", "unknown"]),
+          contexts: z.array(z.string().trim().min(1).max(255)),
+        })
+        .strict(),
+    ),
+    intake: homeAssistantIntakeSnapshotSchema,
+  })
+  .strict();
+
+export const homeAssistantSnapshotSchema = z
+  .object({
+    protocolVersion: z.literal(4),
+    observedAt: isoDateTime,
+    allowTransitionNotifications: z.boolean(),
+    contexts: z.array(
+      z
+        .object({
+          externalId: z.string().regex(/^zone\.[a-z0-9_]+$/).max(255),
+          name: z.string().trim().min(1).max(255),
+          notifyOnAvailable: z.boolean(),
+        })
+        .strict(),
+    ),
+    people: z.array(
+      z
+        .object({
+          externalId: z.string().regex(/^person\.[a-z0-9_]+$/).max(255),
+          name: z.string().trim().min(1).max(255),
+          state: z.enum(["known", "unknown"]),
+          contexts: z.array(z.string().regex(/^zone\.[a-z0-9_]+$/).max(255)),
+        })
+        .strict(),
+    ),
+    booleanContexts: z.array(
+      z
+        .object({
+          registrationId: z.string().uuid(),
+          name: z.string().trim().min(1).max(255),
+          applicability: z.enum(["household", "person"]),
+          personExternalId: z
+            .string()
+            .regex(/^person\.[a-z0-9_]+$/)
+            .max(255)
+            .nullable(),
+          notifyOnAvailable: z.boolean(),
+          active: z.boolean(),
+          state: z.enum(["on", "off", "unknown"]),
+          observedAt: isoDateTime,
+        })
+        .strict()
+        .superRefine((context, refinement) => {
+          if (
+            (context.applicability === "household" &&
+              context.personExternalId !== null) ||
+            (context.applicability === "person" &&
+              context.personExternalId === null)
+          ) {
+            refinement.addIssue({
+              code: "custom",
+              message: "Boolean context applicability does not match its person.",
+            });
+          }
+          if (!context.active && context.state !== "unknown") {
+            refinement.addIssue({
+              code: "custom",
+              message: "Retired boolean contexts must have unknown state.",
+            });
+          }
+        }),
+    ),
+    intake: homeAssistantIntakeSnapshotSchema,
+  })
+  .strict()
+  .superRefine((snapshot, refinement) => {
+    const ensureUnique = (values: string[], path: (string | number)[]) => {
+      if (new Set(values).size !== values.length) {
+        refinement.addIssue({
+          code: "custom",
+          message: "Snapshot registrations and entity IDs must be unique.",
+          path,
+        });
+      }
+    };
+    ensureUnique(snapshot.contexts.map(({ externalId }) => externalId), ["contexts"]);
+    ensureUnique(snapshot.people.map(({ externalId }) => externalId), ["people"]);
+    ensureUnique(
+      snapshot.booleanContexts.map(({ registrationId }) => registrationId),
+      ["booleanContexts"],
+    );
+    snapshot.people.forEach((person, index) =>
+      ensureUnique(person.contexts, ["people", index, "contexts"]),
+    );
+  });
 
 export const homeAssistantCalendarEventRefSchema = z.object({
   calendarEntityId: z.string().min(1),

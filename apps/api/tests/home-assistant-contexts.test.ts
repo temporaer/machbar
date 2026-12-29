@@ -4,6 +4,7 @@ import * as schema from "../src/db/schema.js";
 import { ChangeNotifier } from "../src/changeNotifier.js";
 import {
   HOME_ASSISTANT_STALE_MS,
+  contextAvailabilityForHousehold,
   contextAvailabilityForMember,
 } from "../src/integrations/homeAssistant.js";
 import {
@@ -120,12 +121,17 @@ describe("Home Assistant physical contexts", () => {
     const token = paired.json().token as string;
     const registrationId = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
     const observedAt = new Date().toISOString();
-    const snapshot = (state: "on" | "off" | "unknown") =>
+    const snapshot = (
+      state: "on" | "off" | "unknown",
+      active = true,
+      allowTransitionNotifications = false,
+    ) =>
       post(
         "/api/integrations/home-assistant/context",
         {
           protocolVersion: 4,
           observedAt,
+          allowTransitionNotifications,
           contexts: [
             {
               externalId: "zone.home",
@@ -141,8 +147,8 @@ describe("Home Assistant physical contexts", () => {
               applicability: "household",
               personExternalId: null,
               notifyOnAvailable: false,
-              active: true,
-              state,
+              active,
+              state: active ? state : "unknown",
               observedAt,
             },
           ],
@@ -215,6 +221,369 @@ describe("Home Assistant physical contexts", () => {
     expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(
       [],
     );
+    const contextLink = ctx.handle.db
+      .select()
+      .from(schema.workItemPhysicalContexts)
+      .where(eq(schema.workItemPhysicalContexts.workItemId, task.id))
+      .get()!;
+    const revision = ctx.handle.db
+      .select()
+      .from(schema.workItems)
+      .where(eq(schema.workItems.id, task.id))
+      .get()!.revision;
+
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          {
+            protocolVersion: 3,
+            observedAt: new Date().toISOString(),
+            contexts: [],
+            people: [],
+            intake: {
+              aiTask: {
+                entityId: null,
+                state: "not_configured",
+                supportsAttachments: false,
+              },
+              calendar: { entityId: null, state: "not_configured" },
+            },
+          },
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+    const afterLegacy = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.id, context.id))
+      .get()!;
+    expect(afterLegacy.active).toBe(true);
+    expect(afterLegacy.state).toBe("on");
+    expect(
+      contextAvailabilityForMember(
+        ctx.handle.db,
+        task.effectiveContexts,
+        member.id,
+      ).status,
+    ).toBe("unknown");
+
+    expect((await snapshot("unknown", false)).statusCode).toBe(204);
+    const retired = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.id, context.id))
+      .get()!;
+    expect(retired).toMatchObject({
+      active: false,
+      state: "unknown",
+      externalId: `ha-boolean:${registrationId}`,
+    });
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.workItemPhysicalContexts)
+        .where(eq(schema.workItemPhysicalContexts.workItemId, task.id))
+        .get(),
+    ).toEqual(contextLink);
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.workItems)
+        .where(eq(schema.workItems.id, task.id))
+        .get()!.revision,
+    ).toBe(revision);
+    expect(
+      contextAvailabilityForMember(
+        ctx.handle.db,
+        task.effectiveContexts,
+        member.id,
+      ).status,
+    ).toBe("unknown");
+  });
+
+  it("limits personal boolean contexts to the mapped person and keeps unknown distinct", async () => {
+    const alex = (await post("/api/members", { name: "Alex" })).json() as {
+      id: number;
+    };
+    const blair = (await post("/api/members", { name: "Blair" })).json() as {
+      id: number;
+    };
+    const paired = await post("/api/integrations/home-assistant/pair", {
+      pairingCode: (await post("/api/integrations/home-assistant/pairing-code")).json()
+        .code,
+      protocolVersion: 4,
+    });
+    const token = paired.json().token as string;
+    const registrationIds = {
+      alex: "d724e9f2-f14b-4bb3-b110-cc5216cf2130",
+      blair: "552f868c-f893-4af6-b1ca-2859b03582c9",
+      unmapped: "b0ca6f1c-40ee-4be6-b0a2-870f580ab0c2",
+    };
+    const makeSnapshot = (
+      alexState: "on" | "off" | "unknown",
+      allowTransitionNotifications = false,
+    ) => {
+      const observedAt = new Date().toISOString();
+      return {
+        protocolVersion: 4,
+        observedAt,
+        allowTransitionNotifications,
+        contexts: [],
+        people: [
+          {
+            externalId: "person.alex",
+            name: "Alex",
+            state: alexState === "unknown" ? "unknown" : "known",
+            contexts: [],
+          },
+          {
+            externalId: "person.blair",
+            name: "Blair",
+            state: "known",
+            contexts: [],
+          },
+        ],
+        booleanContexts: [
+          {
+            registrationId: registrationIds.alex,
+            name: "Alex is in the office",
+            applicability: "person",
+            personExternalId: "person.alex",
+            notifyOnAvailable: false,
+            active: true,
+            state: alexState,
+            observedAt,
+          },
+          {
+            registrationId: registrationIds.blair,
+            name: "Blair is in the office",
+            applicability: "person",
+            personExternalId: "person.blair",
+            notifyOnAvailable: false,
+            active: true,
+            state: "on",
+            observedAt,
+          },
+          {
+            registrationId: registrationIds.unmapped,
+            name: "Unmapped person office",
+            applicability: "person",
+            personExternalId: "person.unmapped",
+            notifyOnAvailable: false,
+            active: true,
+            state: "on",
+            observedAt,
+          },
+        ],
+        intake: {
+          aiTask: {
+            entityId: null,
+            state: "not_configured",
+            supportsAttachments: false,
+          },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      };
+    };
+
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          makeSnapshot("on"),
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+    for (const [externalId, memberId] of [
+      ["person.alex", alex.id],
+      ["person.blair", blair.id],
+    ] as const) {
+      expect(
+        (
+          await ctx.app.inject({
+            method: "PUT",
+            url: `/api/integrations/home-assistant/people/${externalId}/mapping`,
+            payload: { memberId },
+          })
+        ).statusCode,
+      ).toBe(204);
+    }
+
+    const alexContext = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationIds.alex}`))
+      .get()!;
+    const blairContext = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationIds.blair}`))
+      .get()!;
+    const unmappedContext = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationIds.unmapped}`))
+      .get()!;
+
+    expect(
+      contextAvailabilityForMember(ctx.handle.db, [alexContext], alex.id).status,
+    ).toBe("available");
+    expect(
+      contextAvailabilityForMember(ctx.handle.db, [alexContext], blair.id).status,
+    ).toBe("unavailable");
+    expect(
+      contextAvailabilityForMember(ctx.handle.db, [unmappedContext], blair.id).status,
+    ).toBe("unknown");
+    expect(
+      contextAvailabilityForHousehold(ctx.handle.db, [
+        alexContext,
+        blairContext,
+      ]).status,
+    ).toBe("unavailable");
+
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          makeSnapshot("unknown"),
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+    expect(
+      contextAvailabilityForMember(
+        ctx.handle.db,
+        [alexContext],
+        alex.id,
+      ).status,
+    ).toBe("unknown");
+  });
+
+  it("notifies only when an opted-in context completes a known available transition", async () => {
+    const member = (await post("/api/members", { name: "Mira" })).json() as {
+      id: number;
+    };
+    const pairing = (
+      await post("/api/integrations/home-assistant/pairing-code")
+    ).json();
+    const paired = await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code,
+      protocolVersion: 4,
+    });
+    const token = paired.json().token as string;
+    const registrationId = "c525e3a9-6aed-4ba1-8382-8ebffad4cf2e";
+    let sequence = 0;
+    const snapshot = (
+      signal: "on" | "off" | "unknown",
+      personContexts: string[],
+      allowTransitionNotifications: boolean,
+    ) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post(
+        "/api/integrations/home-assistant/context",
+        {
+          protocolVersion: 4,
+          observedAt,
+          allowTransitionNotifications,
+          contexts: [
+            {
+              externalId: "zone.home",
+              name: "Zuhause",
+              notifyOnAvailable: false,
+            },
+            {
+              externalId: "zone.shop",
+              name: "Laden",
+              notifyOnAvailable: true,
+            },
+          ],
+          people: [
+            {
+              externalId: "person.mira",
+              name: "Mira",
+              state: "known",
+              contexts: personContexts,
+            },
+          ],
+          booleanContexts: [
+            {
+              registrationId,
+              name: "PV surplus",
+              applicability: "household",
+              personExternalId: null,
+              notifyOnAvailable: true,
+              active: true,
+              state: signal,
+              observedAt,
+            },
+          ],
+          intake: {
+            aiTask: {
+              entityId: null,
+              state: "not_configured",
+              supportsAttachments: false,
+            },
+            calendar: { entityId: null, state: "not_configured" },
+          },
+        },
+        token,
+      );
+    };
+    expect((await snapshot("off", ["zone.home"], false)).statusCode).toBe(204);
+    await ctx.app.inject({
+      method: "PUT",
+      url: "/api/integrations/home-assistant/people/person.mira/mapping",
+      payload: { memberId: member.id },
+    });
+    const home = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.home"))
+      .get()!;
+    const solar = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationId}`))
+      .get()!;
+    const task = (
+      await post("/api/tasks", {
+        title: "Laden starten",
+        status: "actionable",
+        ownerMemberId: member.id,
+        ownerInheritanceMode: "explicit",
+        contextInheritanceMode: "explicit",
+        contextIds: [home.id, solar.id],
+      })
+    ).json();
+    const revision = task.revision;
+
+    expect((await snapshot("on", ["zone.home"], true)).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([
+      expect.objectContaining({
+        kind: "context_entered",
+        recipientMemberId: member.id,
+        entityId: task.id,
+        entityTitle: "PV surplus: Laden starten",
+      }),
+    ]);
+    await snapshot("on", ["zone.home"], true);
+    await snapshot("on", ["zone.shop"], true);
+    await snapshot("off", ["zone.shop"], true);
+    await snapshot("on", ["zone.shop"], true);
+    await snapshot("on", ["zone.home"], true);
+    await snapshot("unknown", ["zone.home"], true);
+    await snapshot("on", ["zone.home"], true);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(1);
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.workItems)
+        .where(eq(schema.workItems.id, task.id))
+        .get()!.revision,
+    ).toBe(revision);
   });
 
   it("limits the machine token to household task synchronization", async () => {

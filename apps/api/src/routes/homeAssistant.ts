@@ -1,5 +1,4 @@
 import type { FastifyInstance } from "fastify";
-import type { HomeAssistantContextSnapshot } from "@machbar/shared";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import type { Env } from "../env.js";
@@ -26,6 +25,7 @@ import { syncExternalTask } from "../domain/externalTaskSync.js";
 import {
   homeAssistantMappingSchema,
   homeAssistantPairSchema,
+  homeAssistantLegacySnapshotSchema,
   homeAssistantSnapshotSchema,
   homeAssistantSyncTaskSchema,
   homeAssistantCalendarEventRefSchema,
@@ -57,15 +57,17 @@ export function registerHomeAssistantRoutes(
   });
 
   app.post(`${ROOT}/context`, async (request, reply) => {
-    const body = parseOrThrow(homeAssistantSnapshotSchema, request.body);
-    if (body.protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION) {
+    const protocolVersion = (
+      request.body as { protocolVersion?: unknown } | null
+    )?.protocolVersion;
+    if (protocolVersion !== 3 && protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION) {
       throw AppError.badRequest("unsupported_protocol_version", "The Home Assistant protocol version is not supported.");
     }
-    applyHomeAssistantSnapshot(
-      db,
-      request.homeAssistantIntegrationId!,
-      body as HomeAssistantContextSnapshot,
-    );
+    const body =
+      protocolVersion === 3
+        ? parseOrThrow(homeAssistantLegacySnapshotSchema, request.body)
+        : parseOrThrow(homeAssistantSnapshotSchema, request.body);
+    applyHomeAssistantSnapshot(db, request.homeAssistantIntegrationId!, body);
     reply.status(204);
     return null;
   });
@@ -107,17 +109,21 @@ export function registerHomeAssistantRoutes(
     `${ROOT}/requests/next`,
     async (request, reply) => {
       const protocolVersion = Number(request.query.protocolVersion);
-      if (protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION) {
-        throw AppError.badRequest("unsupported_protocol_version", "The Home Assistant protocol version is not supported.");
-      }
       const integration = activeHomeAssistantIntegration(db);
       if (!integration || integration.id !== request.homeAssistantIntegrationId) {
         reply.status(401);
         return null;
       }
+      if (
+        (protocolVersion !== 3 &&
+          protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION) ||
+        integration.protocolVersion !== protocolVersion
+      ) {
+        throw AppError.badRequest("unsupported_protocol_version", "The Home Assistant protocol version is not supported.");
+      }
       const now = new Date().toISOString();
       db.update(schema.homeAssistantIntegrations)
-        .set({ lastRequestPollAt: now, protocolVersion: HOME_ASSISTANT_PROTOCOL_VERSION })
+        .set({ lastRequestPollAt: now })
         .where(eq(schema.homeAssistantIntegrations.id, integration.id))
         .run();
       const seconds = Math.min(25, Math.max(0, Number(request.query.waitSeconds ?? 25) || 0));

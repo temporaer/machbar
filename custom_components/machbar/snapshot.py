@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
@@ -11,7 +12,12 @@ from homeassistant.config_entries import ConfigEntry
 
 from .const import PROTOCOL_VERSION
 from . import calendar_bridge, intake
-from .const import CONF_AI_TASK_ENTITY, CONF_CALENDAR_ENTITY
+from .const import (
+    CONF_AI_TASK_ENTITY,
+    CONF_BOOLEAN_CONTEXTS,
+    CONF_CALENDAR_ENTITY,
+    CONF_RETIRED_BOOLEAN_CONTEXTS,
+)
 
 _ATTR_IN_ZONES = "in_zones"
 
@@ -20,7 +26,12 @@ def _name(state: State) -> str:
     return str(state.attributes.get("friendly_name") or state.name)
 
 
-def build_snapshot(hass: HomeAssistant, entry: ConfigEntry | None = None) -> dict[str, Any]:
+def build_snapshot(
+    hass: HomeAssistant,
+    entry: ConfigEntry | None = None,
+    *,
+    allow_transition_notifications: bool = False,
+) -> dict[str, Any]:
     """Build a complete snapshot without transmitting coordinates."""
     zone_states = sorted(
         hass.states.async_all("zone"), key=lambda state: state.entity_id
@@ -30,6 +41,7 @@ def build_snapshot(hass: HomeAssistant, entry: ConfigEntry | None = None) -> dic
         {
             "externalId": state.entity_id,
             "name": _name(state),
+            "notifyOnAvailable": state.entity_id != "zone.home",
         }
         for state in zone_states
     ]
@@ -53,17 +65,81 @@ def build_snapshot(hass: HomeAssistant, entry: ConfigEntry | None = None) -> dic
             }
         )
 
+    options = entry.options if entry else {}
+    boolean_contexts: list[dict[str, Any]] = []
+    seen_registration_ids: set[str] = set()
+    seen_entity_ids: set[str] = set()
+    registrations = [
+        *((context, True) for context in options.get(CONF_BOOLEAN_CONTEXTS, [])),
+        *((context, False) for context in options.get(CONF_RETIRED_BOOLEAN_CONTEXTS, [])),
+    ]
+    for context, active in registrations:
+        try:
+            registration_id = str(UUID(context["id"]))
+            name = str(context["name"]).strip()
+            entity_id = context["entity_id"]
+            applicability = context["applicability"]
+            person_entity_id = context.get("person_entity_id")
+            notify = context["notify_on_available"]
+        except (AttributeError, KeyError, TypeError, ValueError) as err:
+            raise ValueError("Invalid boolean context registration") from err
+        if (
+            not name
+            or not isinstance(entity_id, str)
+            or not entity_id.startswith(("binary_sensor.", "input_boolean."))
+            or applicability not in ("household", "person")
+            or (applicability == "person") != (person_entity_id is not None)
+            or (
+                applicability == "person"
+                and (
+                    not isinstance(person_entity_id, str)
+                    or not person_entity_id.startswith("person.")
+                )
+            )
+            or not isinstance(notify, bool)
+            or registration_id in seen_registration_ids
+            or entity_id in seen_entity_ids
+        ):
+            raise ValueError("Invalid boolean context registration")
+        seen_registration_ids.add(registration_id)
+        seen_entity_ids.add(entity_id)
+        state = hass.states.get(entity_id) if active else None
+        state_value = (
+            state.state
+            if state is not None and state.state in ("on", "off")
+            else "unknown"
+        )
+        observed_at = (
+            state.last_updated.isoformat().replace("+00:00", "Z")
+            if state is not None
+            else datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        )
+        boolean_contexts.append(
+            {
+                "registrationId": registration_id,
+                "name": name,
+                "applicability": applicability,
+                "personExternalId": person_entity_id,
+                "notifyOnAvailable": notify,
+                "active": active,
+                "state": state_value if active else "unknown",
+                "observedAt": observed_at,
+            }
+        )
+
     return {
         "protocolVersion": PROTOCOL_VERSION,
         "observedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "allowTransitionNotifications": allow_transition_notifications,
         "contexts": contexts,
         "people": people,
+        "booleanContexts": boolean_contexts,
         "intake": {
             "aiTask": intake.ai_task_capabilities(
-                hass, (entry.options if entry else {}).get(CONF_AI_TASK_ENTITY)
+                hass, options.get(CONF_AI_TASK_ENTITY)
             ),
             "calendar": calendar_bridge.calendar_capabilities(
-                hass, (entry.options if entry else {}).get(CONF_CALENDAR_ENTITY)
+                hass, options.get(CONF_CALENDAR_ENTITY)
             ),
         },
     }

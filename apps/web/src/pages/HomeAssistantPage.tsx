@@ -8,6 +8,7 @@ import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { useIdentity } from "../lib/identity";
 import { useStrings } from "../lib/strings";
+import { useLocale } from "../lib/locale";
 import { localizedErrorMessage } from "../lib/errorMessage";
 import { PageHeader } from "../components/PageHeader";
 import { LoadingState, ErrorState } from "../components/AsyncStates";
@@ -50,6 +51,7 @@ function calendarStateMessage(
 
 export function HomeAssistantPage() {
   const strings = useStrings();
+  const { locale } = useLocale();
   const { members } = useIdentity();
   const { data: status, loading, error, reload } = useAsync(
     () => api.getHomeAssistantStatus(),
@@ -181,8 +183,52 @@ export function HomeAssistantPage() {
               <ul>
                 {status.contexts.map((context) => (
                   <li key={context.id}>
-                    {context.name}
-                    {!context.active ? ` (${strings.inactive})` : ""}
+                    <strong>{context.name}</strong>
+                    {" — "}
+                    {context.kind === "boolean"
+                      ? strings.homeAssistantBooleanContext
+                      : strings.homeAssistantZoneContext}
+                    {!context.active ? ` · ${strings.inactive}` : ""}
+                    {context.kind === "boolean" ? (
+                      <small className="text-muted">
+                        {" · "}
+                        {strings.homeAssistantContextRegistered}
+                        {" · "}
+                        {context.state === "on"
+                          ? strings.homeAssistantContextOn
+                          : context.state === "off"
+                            ? strings.homeAssistantContextOff
+                            : strings.homeAssistantContextUnknown}
+                        {" · "}
+                        {context.applicability === "household"
+                          ? strings.homeAssistantContextHousehold
+                          : strings.homeAssistantContextPerson(
+                              context.personName ??
+                                context.personExternalId ??
+                                strings.homeAssistantContextUnknown,
+                            )}
+                        {context.applicability === "person" &&
+                        context.mappedMemberId === null
+                          ? ` · ${strings.homeAssistantUnmapped}`
+                          : ""}
+                        {" · "}
+                        {context.notifyOnAvailable
+                          ? strings.homeAssistantContextNotify
+                          : strings.homeAssistantContextQuiet}
+                        {context.observedAt
+                          ? ` · ${strings.homeAssistantObservedAt(
+                              new Date(context.observedAt).toLocaleString(locale),
+                            )}`
+                          : ""}
+                      </small>
+                    ) : (
+                      <small className="text-muted">
+                        {" · "}
+                        {context.notifyOnAvailable
+                          ? strings.homeAssistantContextNotify
+                          : strings.homeAssistantContextQuiet}
+                      </small>
+                    )}
                   </li>
                 ))}
               </ul>

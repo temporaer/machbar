@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -15,7 +16,7 @@ from homeassistant.exceptions import (
     ServiceValidationError,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers import config_validation as cv, selector
 import voluptuous as vol
 from dataclasses import dataclass
@@ -24,8 +25,12 @@ from .client import CannotConnect, InvalidAuth, MachbarClient, MachbarError
 from .const import (
     CONF_ORIGIN,
     CONF_TOKEN,
+    CONF_BOOLEAN_CONTEXTS,
     DOMAIN,
     PUSH_DELAY_SECONDS,
+    SNAPSHOT_REFRESH_SECONDS,
+    SNAPSHOT_RETRY_INITIAL_SECONDS,
+    SNAPSHOT_RETRY_MAX_SECONDS,
 )
 from .snapshot import build_snapshot
 from .worker import RequestWorker
@@ -229,15 +234,24 @@ class SnapshotPublisher:
         )
         self._cancel_listener: Any = None
         self._cancel_scheduled: Any = None
+        self._cancel_refresh: Any = None
+        self._cancel_retry: Any = None
         self._push_task: asyncio.Task[None] | None = None
         self._push_pending = False
+        self._allow_transition_notifications = False
+        self._retry_delay_seconds = SNAPSHOT_RETRY_INITIAL_SECONDS
         self._stopped = False
 
     async def async_start(self) -> None:
         """Push initial state and subscribe for relevant changes."""
-        await self._async_push()
+        await self._async_push(False)
         self._cancel_listener = self._hass.bus.async_listen(
             EVENT_STATE_CHANGED, self._state_changed
+        )
+        self._cancel_refresh = async_track_time_interval(
+            self._hass,
+            self._scheduled_refresh,
+            timedelta(seconds=SNAPSHOT_REFRESH_SECONDS),
         )
 
     @callback
@@ -249,8 +263,17 @@ class SnapshotPublisher:
             self._entry.options.get("ai_task_entity_id"),
             self._entry.options.get("calendar_entity_id"),
         }
+        configured.update(
+            context.get("entity_id")
+            for context in self._entry.options.get(CONF_BOOLEAN_CONTEXTS, [])
+            if isinstance(context, dict)
+        )
         if not entity_id.startswith(("person.", "zone.")) and entity_id not in configured:
             return
+        self._allow_transition_notifications = True
+        if self._cancel_retry is not None:
+            self._cancel_retry()
+            self._cancel_retry = None
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
         self._cancel_scheduled = async_call_later(
@@ -262,25 +285,72 @@ class SnapshotPublisher:
         self._cancel_scheduled = None
         if self._stopped:
             return
+        if self._cancel_retry is not None:
+            self._cancel_retry()
+            self._cancel_retry = None
         self._push_pending = True
         if self._push_task is None:
             self._push_task = self._hass.async_create_task(
                 self._async_push_safely(), f"{DOMAIN} snapshot push", eager_start=False
             )
 
-    async def _async_push(self) -> None:
-        await self._client.push_snapshot(build_snapshot(self._hass, self._entry))
+    @callback
+    def _scheduled_refresh(self, _now: Any) -> None:
+        if self._cancel_scheduled is not None:
+            return
+        self._scheduled_push(None)
+
+    @callback
+    def _scheduled_retry(self, _now: Any) -> None:
+        self._cancel_retry = None
+        self._scheduled_push(None)
+
+    def _schedule_retry(self) -> None:
+        if self._stopped or self._cancel_retry is not None:
+            return
+        delay = self._retry_delay_seconds
+        self._retry_delay_seconds = min(
+            SNAPSHOT_RETRY_MAX_SECONDS,
+            self._retry_delay_seconds * 2,
+        )
+        self._cancel_retry = async_call_later(
+            self._hass,
+            delay,
+            self._scheduled_retry,
+        )
+
+    async def _async_push(self, allow_transition_notifications: bool) -> None:
+        await self._client.push_snapshot(
+            build_snapshot(
+                self._hass,
+                self._entry,
+                allow_transition_notifications=allow_transition_notifications,
+            )
+        )
 
     async def _async_push_safely(self) -> None:
         try:
             while True:
                 self._push_pending = False
+                allow_transition_notifications = self._allow_transition_notifications
+                self._allow_transition_notifications = False
                 try:
-                    await self._async_push()
+                    await self._async_push(allow_transition_notifications)
                 except MachbarError:
+                    self._allow_transition_notifications = (
+                        self._allow_transition_notifications
+                        or allow_transition_notifications
+                    )
                     _LOGGER.warning(
                         "Unable to publish Machbar physical context", exc_info=True
                     )
+                    self._schedule_retry()
+                    return
+                else:
+                    self._retry_delay_seconds = SNAPSHOT_RETRY_INITIAL_SECONDS
+                    if self._cancel_retry is not None:
+                        self._cancel_retry()
+                        self._cancel_retry = None
                 if self._stopped or not self._push_pending:
                     return
         finally:
@@ -295,6 +365,12 @@ class SnapshotPublisher:
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
             self._cancel_scheduled = None
+        if self._cancel_refresh is not None:
+            self._cancel_refresh()
+            self._cancel_refresh = None
+        if self._cancel_retry is not None:
+            self._cancel_retry()
+            self._cancel_retry = None
         if self._push_task is not None:
             task = self._push_task
             task.cancel()

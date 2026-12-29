@@ -274,6 +274,13 @@
       "when": 1798403944582,
       "tag": "0038_critical_attention",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1798554502756,
+      "tag": "0039_add_boolean_contexts",
+      "breakpoints": true
     }
   ]
 }

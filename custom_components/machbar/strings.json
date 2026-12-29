@@ -25,17 +25,79 @@
   "options": {
     "step": {
       "init": {
+        "title": "Configure Machbar",
+        "description": "Configure intake entities and task contexts."
+      },
+      "settings": {
         "title": "Configure intake",
         "description": "Select the AI Task and calendar entities used for intake.",
         "data": {
           "ai_task_entity_id": "AI Task entity",
           "calendar_entity_id": "Calendar entity"
         }
+      },
+      "contexts": {
+        "title": "Task contexts",
+        "description": "Registered contexts:\n{registered_contexts}\n\nRetired contexts:\n{retired_contexts}"
+      },
+      "add_context": {
+        "title": "Add task context",
+        "data": {
+          "entity_id": "Binary entity",
+          "name": "Machbar context name",
+          "applicability": "Applies to",
+          "person_entity_id": "Home Assistant person",
+          "notify_on_available": "Notify when newly available"
+        }
+      },
+      "edit_context": {
+        "title": "Edit task context",
+        "data": {
+          "registration_id": "Context to edit",
+          "entity_id": "Binary entity",
+          "name": "Machbar context name",
+          "applicability": "Applies to",
+          "person_entity_id": "Home Assistant person",
+          "notify_on_available": "Notify when newly available"
+        }
+      },
+      "remove_context": {
+        "title": "Remove task context",
+        "data": {
+          "registration_id": "Context to remove"
+        }
+      },
+      "restore_context": {
+        "title": "Restore task context",
+        "data": {
+          "registration_id": "Context to restore"
+        }
       }
+    },
+    "menu_options": {
+      "settings": "AI Task and calendar",
+      "contexts": "Task contexts",
+      "add_context": "Add context",
+      "edit_context": "Edit context",
+      "remove_context": "Remove context",
+      "restore_context": "Restore retired context",
+      "init": "Back"
     },
     "error": {
       "ai_task_no_generate_data": "The selected AI Task cannot generate structured data.",
-      "calendar_not_writable": "The selected calendar cannot create events."
+      "calendar_not_writable": "The selected calendar cannot create events.",
+      "name_required": "Enter a name for this context.",
+      "invalid_entity": "Select a binary_sensor or input_boolean entity.",
+      "entity_missing": "The selected entity does not exist.",
+      "duplicate_entity": "This entity is already registered or retired. Restore or edit its existing context.",
+      "person_required": "Select a Home Assistant person.",
+      "person_missing": "The selected Home Assistant person does not exist.",
+      "person_not_applicable": "Select a person only for a personal context.",
+      "no_contexts": "There are no registered contexts to edit or remove.",
+      "no_retired_contexts": "There are no retired contexts to restore."
+    },
+    "abort": {
+      "context_not_found": "The selected task context no longer exists."
     }
   }
 }

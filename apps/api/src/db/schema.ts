@@ -518,6 +518,22 @@ export const physicalContexts = sqliteTable(
     externalId: text("external_id").notNull(),
     name: text("name").notNull(),
     active: integer("active", { mode: "boolean" }).notNull().default(true),
+    kind: text("kind", { enum: ["zone", "boolean"] })
+      .notNull()
+      .default("zone"),
+    applicability: text("applicability", {
+      enum: ["household", "person"],
+    })
+      .notNull()
+      .default("person"),
+    personExternalId: text("person_external_id"),
+    notifyOnAvailable: integer("notify_on_available", { mode: "boolean" })
+      .notNull()
+      .default(true),
+    state: text("state", { enum: ["on", "off", "unknown"] })
+      .notNull()
+      .default("unknown"),
+    observedAt: text("observed_at"),
     updatedAt: text("updated_at")
       .notNull()
       .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),

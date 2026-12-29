@@ -80,6 +80,50 @@ describe("HomeAssistantPage", () => {
       .toBeInTheDocument();
   });
 
+  it("shows registered signal state and applicability separately from locations", async () => {
+    getHomeAssistantStatus.mockResolvedValueOnce({
+      connected: true,
+      instanceId: "ha-1",
+      protocolVersion: 4,
+      connectedAt: "2026-09-03T10:00:00.000Z",
+      lastUpdateAt: "2026-09-03T12:00:00.000Z",
+      stale: false,
+      supportedProtocolVersion: 4,
+      protocolOutdated: false,
+      lastRequestPollAt: null,
+      workerOnline: false,
+      intake: intake(),
+      intakeReady: true,
+      contexts: [
+        {
+          id: 3,
+          source: "home_assistant",
+          externalId: "ha-boolean:pv-surplus",
+          name: "PV surplus",
+          active: true,
+          updatedAt: "2026-09-03T12:00:00.000Z",
+          kind: "boolean",
+          applicability: "person",
+          personExternalId: "person.unmapped",
+          personName: "Alex",
+          mappedMemberId: null,
+          notifyOnAvailable: false,
+          state: "off",
+          observedAt: "2026-09-03T12:00:00.000Z",
+        },
+      ],
+      people: [],
+    });
+    renderWithProviders(<HomeAssistantPage />);
+
+    expect(await screen.findByText("PV surplus")).toBeInTheDocument();
+    expect(screen.getByText(/Binäres Signal/)).toBeInTheDocument();
+    expect(screen.getByText(/Aus/)).toBeInTheDocument();
+    expect(screen.getByText(/Persönlich: Alex/)).toBeInTheDocument();
+    expect(screen.getByText(/Nicht zugeordnet/)).toBeInTheDocument();
+    expect(screen.getByText(/Ohne Benachrichtigung/)).toBeInTheDocument();
+  });
+
   it("shows AI and calendar readiness states", async () => {
     getHomeAssistantStatus.mockResolvedValueOnce({
       connected: true, instanceId: "ha", protocolVersion: 3, connectedAt: null,

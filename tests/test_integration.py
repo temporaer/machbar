@@ -9,8 +9,8 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.machbar import SnapshotPublisher, async_setup_entry
-from custom_components.machbar.client import InvalidAuth
-from custom_components.machbar.const import DOMAIN
+from custom_components.machbar.client import CannotConnect, InvalidAuth
+from custom_components.machbar.const import CONF_BOOLEAN_CONTEXTS, DOMAIN
 from custom_components.machbar.snapshot import build_snapshot
 
 
@@ -67,6 +67,151 @@ async def test_setup_and_reload_push_initial_snapshot(hass):
     assert "longitude" not in str(snapshot)
 
 
+def test_snapshot_contains_only_configured_boolean_entities_and_safe_states(hass):
+    """Signal snapshots expose registration data, never raw entity attributes."""
+    hass.states.async_set(
+        "binary_sensor.pv_surplus",
+        "on",
+        {"friendly_name": "Solar", "latitude": 51.0, "api_key": "do-not-send"},
+    )
+    hass.states.async_set("input_boolean.retired_signal", "on")
+    hass.states.async_set("binary_sensor.unregistered", "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [
+                {
+                    "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                    "entity_id": "binary_sensor.pv_surplus",
+                    "name": "PV surplus",
+                    "applicability": "household",
+                    "person_entity_id": None,
+                    "notify_on_available": False,
+                }
+            ],
+            "retired_boolean_contexts": [
+                {
+                    "id": "f1f48dad-e98a-47eb-a464-c18303164596",
+                    "entity_id": "input_boolean.retired_signal",
+                    "name": "Retired",
+                    "applicability": "household",
+                    "person_entity_id": None,
+                    "notify_on_available": False,
+                }
+            ],
+        },
+    )
+
+    snapshot = build_snapshot(hass, entry)
+    assert snapshot["booleanContexts"] == [
+        {
+            "registrationId": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+            "name": "PV surplus",
+            "applicability": "household",
+            "personExternalId": None,
+            "notifyOnAvailable": False,
+            "active": True,
+            "state": "on",
+            "observedAt": hass.states.get("binary_sensor.pv_surplus")
+            .last_updated.isoformat()
+            .replace("+00:00", "Z"),
+        },
+        {
+            "registrationId": "f1f48dad-e98a-47eb-a464-c18303164596",
+            "name": "Retired",
+            "applicability": "household",
+            "personExternalId": None,
+            "notifyOnAvailable": False,
+            "active": False,
+            "state": "unknown",
+            "observedAt": snapshot["booleanContexts"][1]["observedAt"],
+        },
+    ]
+    assert snapshot["contexts"] == []
+    assert "binary_sensor.pv_surplus" not in str(snapshot)
+    assert "api_key" not in str(snapshot)
+    assert "latitude" not in str(snapshot)
+
+
+async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass):
+    """Only configured signal changes trigger event snapshots; heartbeat is quiet."""
+    hass.states.async_set("input_boolean.pv_surplus", "off")
+    hass.states.async_set("input_boolean.unregistered", "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "origin": "https://machbar.example",
+            "token": "secret-token",
+            "instanceId": "instance-1",
+            "protocolVersion": 4,
+        },
+        options={
+            CONF_BOOLEAN_CONTEXTS: [
+                {
+                    "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                    "entity_id": "input_boolean.pv_surplus",
+                    "name": "PV surplus",
+                    "applicability": "household",
+                    "person_entity_id": None,
+                    "notify_on_available": False,
+                }
+            ]
+        },
+    )
+    push = AsyncMock()
+    publisher = SnapshotPublisher(hass, entry)
+    with (
+        patch(
+            "custom_components.machbar.client.MachbarClient.push_snapshot", push
+        ),
+        patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0),
+    ):
+        await publisher.async_start()
+        push.reset_mock()
+        hass.states.async_set("input_boolean.unregistered", "on")
+        await hass.async_block_till_done()
+        push.assert_not_awaited()
+
+        hass.states.async_set("input_boolean.pv_surplus", "on")
+        await asyncio.sleep(0.01)
+        await hass.async_block_till_done()
+        assert push.await_count == 1
+        assert push.await_args.args[0]["booleanContexts"][0]["state"] == "on"
+        assert push.await_args.args[0]["allowTransitionNotifications"] is True
+
+        publisher._scheduled_refresh(None)
+        await hass.async_block_till_done()
+        assert push.await_count == 2
+        assert push.await_args.args[0]["allowTransitionNotifications"] is False
+        await publisher.async_stop()
+    assert publisher._cancel_refresh is None
+
+
+async def test_publisher_retries_failed_snapshot_with_bounded_delay(hass):
+    """A later transport failure retries without a tight loop or lost state."""
+    entry = _entry()
+    push = AsyncMock()
+    with (
+        patch(
+            "custom_components.machbar.client.MachbarClient.push_snapshot", push
+        ),
+        patch("custom_components.machbar.SNAPSHOT_RETRY_INITIAL_SECONDS", 0.01),
+        patch("custom_components.machbar.SNAPSHOT_RETRY_MAX_SECONDS", 0.02),
+    ):
+        publisher = SnapshotPublisher(hass, entry)
+        await publisher.async_start()
+        push.reset_mock()
+        push.side_effect = [CannotConnect, None]
+        publisher._scheduled_push(None)
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.03)
+        await hass.async_block_till_done()
+        assert push.await_count == 2
+        assert publisher._cancel_retry is None
+        await publisher.async_stop()
+
+
 async def test_setup_reports_invalid_credentials(hass):
     """Revoked integration credentials trigger Home Assistant reauthentication."""
     entry = _entry()
@@ -106,10 +251,16 @@ async def test_state_change_pushes_complete_snapshot(hass):
 
     assert push.await_count == 2
     snapshot = push.await_args.args[0]
-    assert snapshot["protocolVersion"] == 3
+    assert snapshot["protocolVersion"] == 4
+    assert snapshot["allowTransitionNotifications"] is True
+    assert snapshot["booleanContexts"] == []
     assert "intake" in snapshot
     assert snapshot["contexts"] == [
-        {"externalId": "zone.home", "name": "Home"}
+        {
+            "externalId": "zone.home",
+            "name": "Home",
+            "notifyOnAvailable": False,
+        }
     ]
     assert snapshot["people"] == [
         {
@@ -155,10 +306,16 @@ async def test_overlapping_snapshot_events_serialize_and_publish_trailing_state(
     calls = 0
     snapshots = []
 
-    async def push() -> None:
+    async def push(allow_transition_notifications: bool) -> None:
         nonlocal active, max_active, calls
         calls += 1
-        snapshots.append(build_snapshot(hass, entry))
+        snapshots.append(
+            build_snapshot(
+                hass,
+                entry,
+                allow_transition_notifications=allow_transition_notifications,
+            )
+        )
         active += 1
         max_active = max(max_active, active)
         try:
@@ -206,7 +363,7 @@ async def test_unload_awaits_inflight_snapshot_cancellation_and_blocks_dispatch(
     cleanup_finished = asyncio.Event()
     release_cleanup = asyncio.Event()
 
-    async def push() -> None:
+    async def push(_allow_transition_notifications: bool) -> None:
         push_started.set()
         try:
             await asyncio.Event().wait()
@@ -244,7 +401,7 @@ async def test_immediate_snapshot_completion_releases_task_for_later_events(hass
     publisher = SnapshotPublisher(hass, entry)
     calls = 0
 
-    async def push() -> None:
+    async def push(_allow_transition_notifications: bool) -> None:
         nonlocal calls
         calls += 1
 
