@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
+import { ACTIVITY_ACTOR_HEADER, type Project, type Task, type WeekAgenda } from "@machbar/shared";
+import { eq } from "drizzle-orm";
 import * as schema from "../src/db/schema.js";
 import { Graph } from "../src/domain/graph.js";
 import { buildAgenda } from "../src/domain/agenda.js";
@@ -49,6 +50,8 @@ describe("project-driver deadline attention", () => {
       scope?: "household" | "work";
       status?: "captured" | "actionable" | "someday" | "done" | "cancelled";
       privacyOwnerMemberId?: number | null;
+      kind?: "action" | "reference";
+      additionalNextAction?: boolean;
     } = {},
   ) {
     return insertTestTask(ctx.handle.db, {
@@ -62,7 +65,8 @@ describe("project-driver deadline attention", () => {
       revisitAt: values.revisitAt ?? null,
       scope: values.scope ?? "household",
       status: values.status ?? "actionable",
-      taskKind: "action",
+      taskKind: values.kind ?? "action",
+      additionalNextAction: values.additionalNextAction ?? false,
       ...(values.privacyOwnerMemberId !== undefined
         ? { privacyOwnerMemberId: values.privacyOwnerMemberId }
         : {}),
@@ -77,6 +81,155 @@ describe("project-driver deadline attention", () => {
     expect(response.statusCode).toBe(200);
     return response.json();
   }
+
+  async function weekAgenda(memberId: number, scope = "mine") {
+    const response = await ctx.app.inject({
+      method: "GET",
+      url: `/api/agenda/week?start=${monday}&today=${today}&scope=${scope}&memberId=${memberId}`,
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json() as WeekAgenda;
+  }
+
+  function taskIds(task: Task | null | undefined): number[] {
+    return task ? [task.id, ...task.children.flatMap(taskIds)] : [];
+  }
+
+  function projectTaskIds(project: Project & { childStories?: Project[] }): number[] {
+    return [
+      ...taskIds(project.nextAction),
+      ...taskIds(project.deferredNextAction),
+      ...(project.additionalNextActions ?? []).flatMap(taskIds),
+      ...(project.childStories ?? []).flatMap(projectTaskIds),
+    ];
+  }
+
+  it("does not embed a separately placed deadline as a dated project's next action", async () => {
+    ctx.handle.db.update(schema.workItems)
+      .set({ dueDate: "2030-05-12" })
+      .where(eq(schema.workItems.id, projectId)).run();
+    const deadline = task("Delegated next action", { dueDate: "2030-05-12" });
+    const week = await weekAgenda(driverId);
+    const items = week.days.flatMap((day) => day.items);
+    const project = items.find((item) => item.role === "story" && item.id === projectId);
+    expect(project?.project).toBeTruthy();
+    expect(projectTaskIds(project!.project!)).not.toContain(deadline.id);
+    expect(items.filter((item) => item.role === "task" && item.id === deadline.id)).toHaveLength(1);
+  });
+
+  it("does not import another member's undated work through a delegated deadline parent", async () => {
+    const parent = task("Delegated deadline parent", { dueDate: today });
+    const undated = task("Other undated", { parentTaskId: parent.id });
+    const planned = task("Other planned", { parentTaskId: parent.id, scheduledDate: today });
+    const revisit = task("Other revisit", { parentTaskId: parent.id, revisitAt: "2030-05-09T12:00:00.000Z" });
+    const own = task("Own child", { parentTaskId: parent.id, ownerMemberId: driverId });
+    const deadline = task("Other due child", { parentTaskId: parent.id, dueDate: today });
+    const week = await weekAgenda(driverId);
+    const items = week.days.flatMap((day) => day.items);
+    const parentRow = items.find((item) => item.role === "task" && item.id === parent.id);
+    const childIds = parentRow!.task!.children.map((child) => child.id);
+    expect(childIds).not.toContain(undated.id);
+    expect(childIds).not.toContain(planned.id);
+    expect(childIds).not.toContain(revisit.id);
+    expect(childIds).toContain(own.id);
+    expect(childIds).not.toContain(deadline.id);
+    expect(items.filter((item) => item.role === "task" && item.id === deadline.id)).toHaveLength(1);
+
+    const ownerWeek = await weekAgenda(assigneeId);
+    const ownerParent = ownerWeek.days.flatMap((day) => day.items)
+      .find((item) => item.role === "task" && item.id === parent.id);
+    expect(ownerParent!.task!.children.map((child) => child.id)).toContain(undated.id);
+  });
+
+  it("promotes own and shared descendants through foreign and reference containers without importing foreign work", async () => {
+    const parent = task("Delegated parent", { dueDate: today });
+    const foreign = task("Foreign intermediate", { parentTaskId: parent.id });
+    const reference = task("Reference", { parentTaskId: foreign.id, kind: "reference" });
+    const own = task("Own descendant", { parentTaskId: reference.id, ownerMemberId: driverId });
+    const shared = task("Shared descendant", {
+      parentTaskId: reference.id, ownerMemberId: null, ownerInheritanceMode: "none",
+    });
+    const due = task("Due descendant", { parentTaskId: reference.id, dueDate: today });
+    const week = await weekAgenda(driverId);
+    const items = week.days.flatMap((day) => day.items);
+    const parentRow = items.find((item) => item.role === "task" && item.id === parent.id);
+    expect(taskIds(parentRow?.task)).toEqual(expect.arrayContaining([parent.id, own.id, shared.id]));
+    for (const id of [foreign.id, reference.id, due.id]) {
+      expect(taskIds(parentRow?.task)).not.toContain(id);
+    }
+    expect(items.filter((item) => item.role === "task" && item.id === due.id)).toHaveLength(1);
+
+    const allWeek = await weekAgenda(driverId, "all");
+    const allParent = allWeek.days.flatMap((day) => day.items).find((item) => item.id === parent.id && item.role === "task");
+    expect(taskIds(allParent?.task)).toContain(foreign.id);
+  });
+
+  it("excludes dated additional and nested-project actions from Today project outlines", async () => {
+    ctx.handle.db.update(schema.workItems)
+      .set({ dueDate: today }).where(eq(schema.workItems.id, projectId)).run();
+    task("Own baseline", { ownerMemberId: driverId });
+    task("Shared baseline", { ownerMemberId: null, ownerInheritanceMode: "none" });
+    const own = task("Own additional", {
+      ownerMemberId: driverId, dueDate: today, additionalNextAction: true,
+    });
+    const shared = task("Shared additional", {
+      ownerMemberId: null, ownerInheritanceMode: "none", dueDate: today, additionalNextAction: true,
+    });
+    const nested = insertTestProject(ctx.handle.db, {
+      title: "Nested", status: "active", ownerMemberId: driverId, parentId: projectId,
+    });
+    const nestedTask = task("Nested due", {
+      projectId: nested.id, ownerMemberId: driverId, dueDate: today,
+    });
+    const computed = Graph.load(ctx.handle.db, today, driverId).projectWithComputed(projectId)!;
+    expect((computed.additionalNextActions ?? []).map((item) => item.id))
+      .toEqual(expect.arrayContaining([own.id, shared.id]));
+    expect(computed.childStories.find((child) => child.id === nested.id)?.nextAction?.id)
+      .toBe(nestedTask.id);
+    const agenda = await todayAgenda(driverId);
+    const entry = agenda.projects.find((item: { project: Project }) => item.project.id === projectId);
+    expect(entry).toBeTruthy();
+    const embedded = projectTaskIds(entry.project);
+    for (const id of [own.id, shared.id, nestedTask.id]) {
+      expect(embedded).not.toContain(id);
+      expect(agenda.dueToday.filter((item: Task) => item.id === id)).toHaveLength(1);
+    }
+    expect(entry.nextAction).toBeTruthy();
+    expect(entry.nextActionContextAvailability).toBeTruthy();
+  });
+
+  it("does not embed a separately placed child inside an unplanned task", async () => {
+    const parent = insertTestTask(ctx.handle.db, {
+      title: "Unplanned parent", ownerMemberId: driverId, ownerInheritanceMode: "explicit",
+    });
+    const child = insertTestTask(ctx.handle.db, {
+      title: "Dated child", parentTaskId: parent.id, dueDate: today,
+      ownerMemberId: driverId, ownerInheritanceMode: "explicit",
+    });
+    const week = await weekAgenda(driverId);
+    const parentRow = week.unplanned.find((item) => item.id === parent.id);
+    expect(parentRow).toBeTruthy();
+    expect(taskIds(parentRow?.task)).not.toContain(child.id);
+    expect(week.days.flatMap((day) => day.items).filter((item) => item.role === "task" && item.id === child.id))
+      .toHaveLength(1);
+  });
+
+  it("excludes a separately placed deferred next action without altering the project detail", async () => {
+    ctx.handle.db.update(schema.workItems)
+      .set({ dueDate: today }).where(eq(schema.workItems.id, projectId)).run();
+    const deferred = task("Deferred deadline", {
+      ownerMemberId: driverId, dueDate: today, revisitAt: "2999-01-01T18:00:00.000Z",
+    });
+    const detail = await ctx.app.inject({ method: "GET", url: `/api/projects/${projectId}` });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().deferredNextAction.id).toBe(deferred.id);
+    const week = await weekAgenda(driverId);
+    const items = week.days.flatMap((day) => day.items);
+    const project = items.find((item) => item.role === "story" && item.id === projectId);
+    expect(project?.project).toBeTruthy();
+    expect(projectTaskIds(project!.project!)).not.toContain(deferred.id);
+    expect(items.filter((item) => item.role === "task" && item.id === deferred.id)).toHaveLength(1);
+  });
 
   it("adds only delegated real deadlines to the driver's Today attention", async () => {
     const overdue = task("Overdue", { dueDate: "2030-05-09" });

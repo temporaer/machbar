@@ -34,6 +34,10 @@ test("driver sees a delegated real deadline in Today and Week without gaining ex
   const project = await projectResponse.json();
   const today = calendarDateForInstant(new Date().toISOString(), DEFAULT_HOUSEHOLD_TIMEZONE)!;
   const dueDate = addDays(today, 1);
+  const projectUpdate = await page.request.patch(`/api/projects/${project.id}`, {
+    data: { dueDate, expectedRevision: project.revision },
+  });
+  expect(projectUpdate.ok()).toBe(true);
   const taskResponse = await page.request.post("/api/tasks", {
     headers: { [ACTIVITY_ACTOR_HEADER]: String(assignee.id) },
     data: {
@@ -75,6 +79,7 @@ test("driver sees a delegated real deadline in Today and Week without gaining ex
   })).toBeVisible();
   await expect(todayRow).toHaveClass(/task-row-attention-important-urgent/);
   await expect(page.locator(`.task-row[data-workitem-id="${task.id}"]`)).toHaveCount(1);
+  await expect(page.getByRole("link", { name: project.title })).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {
     await page.evaluate(value => localStorage.setItem("machbar:theme", value), theme);
@@ -100,4 +105,7 @@ test("driver sees a delegated real deadline in Today and Week without gaining ex
   await expect(weekCard).toContainText("Delegiert");
   await expect(weekCard).toContainText(formattedDueDate);
   await expect(weekCard).toHaveAttribute("draggable", "false");
+  await expect(page.locator(`[data-workitem-id="${project.id}"][data-workitem-role="story"][data-workitem-placement="due"]`))
+    .toBeVisible();
+  await expect(page.locator(`[data-workitem-id="${task.id}"][data-workitem-role="task"]`)).toHaveCount(1);
 });

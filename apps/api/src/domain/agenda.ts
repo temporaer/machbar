@@ -276,10 +276,11 @@ export function buildAgenda(
         selection.laneSelection,
         selection.isExecutionSuggestion,
       );
+      const projectedNextAction = pruneTask(nextAction);
       const projectForAgenda = pruneProjectForCompiledView({
         ...computed,
         effectivelyDeferred: graph.effectiveDeferralFor(project.id),
-        nextAction: pruneTask(nextAction),
+        nextAction: projectedNextAction,
         deferredNextAction: pruneTask(computed.deferredNextAction ?? null),
         additionalNextActions: computed.additionalNextActions ?? [],
       }, selection.isExecutableWork, {
@@ -294,9 +295,9 @@ export function buildAgenda(
           project: projectForAgenda,
           qualification: "due",
           attentionBucket,
-          nextAction: pruneTask(nextAction),
-          nextActionContextAvailability: nextAction
-            ? contextAvailability(nextAction)
+          nextAction: projectedNextAction,
+          nextActionContextAvailability: projectedNextAction
+            ? contextAvailability(projectedNextAction)
             : null,
           additionalNextActions: additionalNextActions.flatMap((task) => {
             const projected = pruneTask(task);

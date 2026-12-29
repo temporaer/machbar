@@ -96,6 +96,7 @@ function taskSummary(
   placement: WeekWorkItemPlacement,
   attentionDate: string | null,
   delegatedDeadline = false,
+  excludedTaskIds: ReadonlySet<number> = new Set(),
 ): WeekWorkItemSummary {
   const parent =
     task.parentTaskId !== null ? graph.tasksById.get(task.parentTaskId) ?? null : null;
@@ -121,7 +122,7 @@ function taskSummary(
     executable: task.executable,
     stuckReason: null,
     task: {
-      ...pruneReferenceContainers(task),
+      ...pruneReferenceContainers(task, () => true, { excludedSubtrees: excludedTaskIds }),
       ...(delegatedDeadline ? { delegatedDeadline: true } : {}),
     },
     project: null,
@@ -238,11 +239,15 @@ export function buildWeekAgenda(
       if (item.role !== "task" || !item.task) continue;
       const task = graph.tasksById.get(item.id);
       if (!task) continue;
+      const delegated = selection.isProjectDriverDeadlineTask(task);
       item.task = {
-        ...pruneReferenceContainers(task, () => true, {
+        ...pruneReferenceContainers(task, delegated
+          ? (child) => selection.matchesOwner(child) && selection.matchesScope(child)
+          : () => true, {
           excludedSubtrees: placedIds,
+          promoteUnavailableChildren: delegated,
         }),
-        ...(selection.isProjectDriverDeadlineTask(task)
+        ...(delegated
           ? { delegatedDeadline: true }
           : {}),
       };
@@ -296,7 +301,7 @@ export function buildWeekAgenda(
   unplanned.push(
     ...[...available.shared, ...available.unscheduled]
       .filter((task) => !placedIds.has(task.id))
-      .map((task) => taskSummary(task, graph, "unplanned", null)),
+      .map((task) => taskSummary(task, graph, "unplanned", null, false, placedIds)),
   );
 
   for (const day of days) day.items.sort(compareItems);
