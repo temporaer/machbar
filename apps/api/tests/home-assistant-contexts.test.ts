@@ -115,17 +115,23 @@ describe("Home Assistant physical contexts", () => {
       intake: { aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
         calendar: { entityId: null, state: "not_configured" } },
     });
-    expect((await post("/api/integrations/home-assistant/context", snapshot(base, "on"), token)).statusCode).toBe(204);
+    const accepted = await post("/api/integrations/home-assistant/context", snapshot(base, "on"), token);
+    expect(accepted.statusCode).toBe(204);
+    expect(accepted.headers["x-machbar-snapshot-outcome"]).toBe("accepted");
     const before = ctx.handle.db.select().from(schema.physicalContexts).all();
     const integration = ctx.handle.db.select().from(schema.homeAssistantIntegrations).get()!;
     for (const time of [base - 1000, base]) {
-      expect((await post("/api/integrations/home-assistant/context", snapshot(time, "off"), token)).statusCode).toBe(204);
+      const replay = await post("/api/integrations/home-assistant/context", snapshot(time, "off"), token);
+      expect(replay.statusCode).toBe(204);
+      expect(replay.headers["x-machbar-snapshot-outcome"]).toBe("ignored");
       expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
       expect(ctx.handle.db.select().from(schema.homeAssistantIntegrations).get()!.lastUpdateAt).toBe(integration.lastUpdateAt);
     }
     const partialReplay = snapshot(base + 1000, "off");
     partialReplay.booleanContexts[0]!.observedAt = new Date(base - 1000).toISOString();
-    expect((await post("/api/integrations/home-assistant/context", partialReplay, token)).statusCode).toBe(204);
+    const ignored = await post("/api/integrations/home-assistant/context", partialReplay, token);
+    expect(ignored.statusCode).toBe(204);
+    expect(ignored.headers["x-machbar-snapshot-outcome"]).toBe("ignored");
     expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
     const duplicate = snapshot(base + 2000, "on");
     duplicate.booleanContexts.push({
@@ -424,28 +430,26 @@ describe("Home Assistant physical contexts", () => {
       .where(eq(schema.workItems.id, task.id))
       .get()!.revision;
 
-    expect(
-      (
-        await post(
-          "/api/integrations/home-assistant/context",
-          {
-            protocolVersion: 3,
-            observedAt: new Date().toISOString(),
-            contexts: [],
-            people: [],
-            intake: {
-              aiTask: {
-                entityId: null,
-                state: "not_configured",
-                supportsAttachments: false,
-              },
-              calendar: { entityId: null, state: "not_configured" },
-            },
+    const legacy = await post(
+      "/api/integrations/home-assistant/context",
+      {
+        protocolVersion: 3,
+        observedAt: new Date().toISOString(),
+        contexts: [],
+        people: [],
+        intake: {
+          aiTask: {
+            entityId: null,
+            state: "not_configured",
+            supportsAttachments: false,
           },
-          token,
-        )
-      ).statusCode,
-    ).toBe(204);
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      },
+      token,
+    );
+    expect(legacy.statusCode).toBe(204);
+    expect(legacy.headers["x-machbar-snapshot-outcome"]).toBeUndefined();
     const afterLegacy = ctx.handle.db
       .select()
       .from(schema.physicalContexts)

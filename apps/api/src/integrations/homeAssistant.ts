@@ -205,9 +205,9 @@ export function applyHomeAssistantSnapshot(
   db: Db,
   integrationId: number,
   snapshot: HomeAssistantSnapshotInput,
-): void {
+): boolean {
   assertProtocolVersion(snapshot.protocolVersion);
-  db.transaction((tx) => {
+  return db.transaction((tx): boolean => {
     const integration = tx
       .select()
       .from(schema.homeAssistantIntegrations)
@@ -235,7 +235,7 @@ export function applyHomeAssistantSnapshot(
       previousObservedAt !== undefined &&
       observedAt <= new Date(previousObservedAt).getTime()
     ) {
-      return;
+      return false;
     }
     if (!isFresh(snapshot.observedAt, now)) {
       throw AppError.badRequest(
@@ -261,7 +261,7 @@ export function applyHomeAssistantSnapshot(
           (incomingTime === previousTime && context.state !== previous.state);
       })
     ) {
-      return;
+      return false;
     }
     const priorPeople = tx
       .select()
@@ -683,6 +683,7 @@ export function applyHomeAssistantSnapshot(
         });
       }
     }
+    return true;
   });
 }
 

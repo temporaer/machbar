@@ -478,6 +478,73 @@ async def test_zone_count_and_person_entry_keep_event_order(hass, zone_first):
         await publisher.async_stop()
 
 
+@pytest.mark.parametrize(
+    "order", ["zone_first", "person_first", "startup_membership"]
+)
+async def test_person_zone_membership_survives_zone_catalog_order_and_readd(
+    hass, order
+):
+    hass.states.async_set("person.alex", "not_home", {
+        "friendly_name": "Alex",
+        "in_zones": ["zone.office"] if order == "startup_membership" else [],
+    })
+    if order == "zone_first":
+        hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+    publisher = SnapshotPublisher(hass, _entry())
+    snapshots = []
+    with patch(
+        "custom_components.machbar.client.MachbarClient.push_snapshot",
+        AsyncMock(side_effect=lambda snapshot: snapshots.append(snapshot)),
+    ), patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.001):
+        try:
+            await publisher.async_start()
+            if order == "person_first":
+                hass.states.async_set("person.alex", "office", {
+                    "friendly_name": "Alex", "in_zones": ["zone.office"],
+                })
+                await asyncio.sleep(0.01)
+                await hass.async_block_till_done()
+                assert publisher._people_shadow["person.alex"]["contexts"] == [
+                    "zone.office"
+                ]
+                hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+                await asyncio.sleep(0.01)
+                await hass.async_block_till_done()
+            elif order == "startup_membership":
+                assert publisher._people_shadow["person.alex"]["contexts"] == [
+                    "zone.office"
+                ]
+                hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+                await asyncio.sleep(0.01)
+                await hass.async_block_till_done()
+            else:
+                hass.states.async_set("person.alex", "office", {
+                    "friendly_name": "Alex", "in_zones": ["zone.office"],
+                })
+                await asyncio.sleep(0.01)
+                await hass.async_block_till_done()
+
+            assert snapshots[-1]["people"][0]["contexts"] == ["zone.office"]
+            assert snapshots[-1]["allowTransitionNotifications"] is (
+                order == "zone_first"
+            )
+            hass.states.async_remove("zone.office")
+            await asyncio.sleep(0.01)
+            await hass.async_block_till_done()
+            assert snapshots[-1]["people"][0]["contexts"] == []
+            assert snapshots[-1]["allowTransitionNotifications"] is False
+            assert publisher._people_shadow["person.alex"]["contexts"] == [
+                "zone.office"
+            ]
+            hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+            await asyncio.sleep(0.01)
+            await hass.async_block_till_done()
+            assert snapshots[-1]["people"][0]["contexts"] == ["zone.office"]
+            assert snapshots[-1]["allowTransitionNotifications"] is False
+        finally:
+            await publisher.async_stop()
+
+
 async def test_earlier_signal_snapshot_uses_event_time_person_metadata(hass, entity_registry):
     source = entity_registry.async_get_or_create("input_boolean", "example", "pv")
     hass.states.async_set(source.entity_id, "off")

@@ -81,7 +81,15 @@ class MachbarClient:
         return data
 
     async def push_snapshot(self, snapshot: dict[str, Any]) -> None:
-        await self._post(CONTEXT_PATH, snapshot, authenticated=True)
+        response = await self._post(CONTEXT_PATH, snapshot, authenticated=True)
+        try:
+            if (
+                snapshot.get("protocolVersion") == PROTOCOL_VERSION
+                and response.headers.get("X-Machbar-Snapshot-Outcome") != "accepted"
+            ):
+                raise ApplicationError("snapshot_not_applied")
+        finally:
+            response.release()
 
     async def sync_task(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         if "occurrenceKey" in payload:

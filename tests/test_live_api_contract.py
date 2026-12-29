@@ -394,6 +394,132 @@ async def test_publisher_transition_order_controls_real_notification_outbox(
         await publisher.async_stop()
 
 
+async def test_restart_retries_ignored_baseline_before_zone_entry_can_notify(
+    live_api, hass, entity_registry, tmp_path
+):
+    session, origin = live_api
+    async with session.post(origin + "/api/integrations/home-assistant/pairing-code", json={}) as response:
+        code = (await response.json())["code"]
+    pairing = await MachbarClient(session, origin).pair(code)
+    source = entity_registry.async_get_or_create("input_boolean", "example", "pv")
+    hass.states.async_set(source.entity_id, "off")
+    hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+    hass.states.async_set("person.alex", "not_home", {
+        "friendly_name": "Alex", "in_zones": [],
+    })
+    registration_id = "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": origin, "token": pairing["token"]},
+        options={CONF_BOOLEAN_CONTEXTS: [{
+            "id": registration_id, "entity_id": source.entity_id,
+            "source_registry_id": source.id, "name": "PV",
+            "applicability": "household", "person_entity_id": None,
+            "notify_on_available": True,
+        }]},
+    )
+    publisher = SnapshotPublisher(hass, entry)
+    with patch("custom_components.machbar.async_get_clientsession", return_value=session), patch(
+        "custom_components.machbar.PUSH_DELAY_SECONDS", 0.01
+    ), patch("custom_components.machbar.SNAPSHOT_RETRY_INITIAL_SECONDS", 60):
+        try:
+            await publisher.async_start()
+            async with session.post(origin + "/api/members", json={"name": "Alex"}) as response:
+                member = await response.json()
+            async with session.put(
+                origin + "/api/integrations/home-assistant/people/person.alex/mapping",
+                json={"memberId": member["id"]},
+                headers={"Authorization": "Bearer " + pairing["token"]},
+            ) as response:
+                assert response.status == 204, await response.text()
+            async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+                status = await response.json()
+            office_id = next(
+                context["id"] for context in status["contexts"]
+                if context["externalId"] == "zone.office"
+            )
+            signal_id = next(
+                context["id"] for context in status["contexts"]
+                if context["externalId"] == f"ha-boolean:{registration_id}"
+            )
+            async with session.post(origin + "/api/tasks", json={
+                "title": "Use PV at the office", "status": "actionable",
+                "ownerMemberId": member["id"], "ownerInheritanceMode": "explicit",
+                "contextInheritanceMode": "explicit",
+                "contextIds": [office_id, signal_id],
+            }) as response:
+                task = await response.json()
+            agenda_url = (
+                f"{origin}/api/agenda/today?memberId={member['id']}"
+                f"&date={datetime.now(UTC).date().isoformat()}"
+            )
+            async with session.get(agenda_url) as response:
+                agenda = await response.json()
+            assert task["id"] not in [
+                item["id"] for item in [*agenda["shared"], *agenda["unscheduled"]]
+            ]
+
+            future = datetime.now(UTC) + timedelta(minutes=4)
+            future_snapshot = build_snapshot(hass, entry)
+            future_snapshot["observedAt"] = future.isoformat()
+            for context in future_snapshot["booleanContexts"]:
+                context["observedAt"] = future.isoformat()
+            await publisher._client.push_snapshot(future_snapshot)
+            await publisher.async_stop()
+
+            hass.states.async_set(source.entity_id, "on")
+            hass.data.setdefault(f"{DOMAIN}_snapshot_clock", {}).pop(entry.entry_id, None)
+            hass.data.setdefault(f"{DOMAIN}_snapshot_ack_clock", {}).pop(entry.entry_id, None)
+            restarted = SnapshotPublisher(hass, entry)
+            try:
+                await restarted.async_start()
+                server_future_ms = int(future.timestamp() * 1000)
+                restarted._snapshot_clock[restarted._clock_key] = server_future_ms + 1000
+                hass.states.async_set("person.alex", "office", {
+                    "friendly_name": "Alex", "in_zones": ["zone.office"],
+                })
+                await asyncio.sleep(0.05)
+                await hass.async_block_till_done()
+
+                with sqlite3.connect(tmp_path / "machbar.db") as db:
+                    count = db.execute(
+                        "SELECT COUNT(*) FROM notification_events WHERE entity_id = ?",
+                        (task["id"],),
+                    ).fetchone()[0]
+                assert count == 0
+                assert restarted._cancel_retry is not None
+
+                retry = restarted._cancel_retry
+                retry()
+                restarted._cancel_retry = None
+                restarted._scheduled_retry(None)
+                await asyncio.sleep(0.05)
+                await hass.async_block_till_done()
+                with sqlite3.connect(tmp_path / "machbar.db") as db:
+                    assert db.execute(
+                        "SELECT COUNT(*) FROM notification_events WHERE entity_id = ?",
+                        (task["id"],),
+                    ).fetchone()[0] == 0
+                async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+                    status = await response.json()
+                assert [
+                    context["externalId"] for context in status["people"][0]["contexts"]
+                ] == ["zone.office"]
+                assert next(
+                    context for context in status["contexts"]
+                    if context["externalId"] == f"ha-boolean:{registration_id}"
+                )["state"] == "on"
+                async with session.get(agenda_url) as response:
+                    agenda = await response.json()
+                assert task["id"] in [
+                    item["id"] for item in [*agenda["shared"], *agenda["unscheduled"]]
+                ]
+            finally:
+                await restarted.async_stop()
+        finally:
+            await publisher.async_stop()
+
+
 async def test_rejected_recovery_cannot_manufacture_boolean_notification(
     live_api, hass, entity_registry, tmp_path
 ):

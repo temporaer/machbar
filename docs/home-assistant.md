@@ -28,6 +28,13 @@ Machbar, install the current HACS component, and restart Home Assistant to use
 boolean contexts. Pairing, AI Task settings, and calendar settings are
 preserved; no YAML migration or re-pair is required.
 
+Protocol 4 snapshot responses remain HTTP 204 and include
+`X-Machbar-Snapshot-Outcome: accepted` when applied or `ignored` when an older
+or replayed observation is a no-op. The component retries an ignored snapshot
+as a quiet baseline with bounded backoff before resuming transition
+notifications. Protocol 3 responses retain their original 204 behavior without
+this header.
+
 Adding the custom repository only makes Machbar discoverable in HACS; it does
 not install the integration. Until tagged releases are published, HACS installs
 the development version from the default branch.
@@ -109,6 +116,12 @@ a context-entry notification only when its explicit policy is enabled and its
 known off-to-on transition makes the whole required context set available.
 Heartbeats, startup snapshots, duplicates, unknown-to-known recovery, and quiet
 signals do not create transition notifications.
+
+The component retains normalized person `in_zones` observations even while a
+zone is absent from the current catalog, but publishes only memberships whose
+zones are currently registered. Catalog changes are quiet; adding or restoring
+a zone can therefore repair the published membership without another person
+state change or a spurious entry notification.
 
 The same AI Task entity also powers the **Aufräumrunde** (More →
 Aufräumrunde): Machbar sends a few sampled work items with coaching

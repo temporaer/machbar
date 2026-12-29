@@ -284,19 +284,24 @@ class SnapshotPublisher:
                 await self._async_push(initial)
             except ApplicationError as err:
                 if err.error_code != "snapshot_observation_out_of_window":
-                    raise
-                self._snapshot_clock[self._clock_key] = self._acknowledged_clock.get(
-                    self._clock_key, 0
-                )
-                initial = self._reset_projection()
-                try:
-                    await self._async_push(initial)
-                except ApplicationError as retry_err:
-                    if retry_err.error_code == "snapshot_observation_out_of_window":
-                        raise ConfigEntryNotReady(
-                            "Home Assistant clock is outside Machbar's accepted window"
-                        ) from retry_err
-                    raise
+                    if err.error_code != "snapshot_not_applied":
+                        raise
+                    self._begin_quiet_recovery()
+                else:
+                    self._snapshot_clock[self._clock_key] = self._acknowledged_clock.get(
+                        self._clock_key, 0
+                    )
+                    initial = self._reset_projection()
+                    try:
+                        await self._async_push(initial)
+                    except ApplicationError as retry_err:
+                        if retry_err.error_code == "snapshot_observation_out_of_window":
+                            raise ConfigEntryNotReady(
+                                "Home Assistant clock is outside Machbar's accepted window"
+                            ) from retry_err
+                        if retry_err.error_code != "snapshot_not_applied":
+                            raise
+                        self._begin_quiet_recovery()
             if self._queued_snapshots and self._queued_snapshots[0] is initial:
                 self._queued_snapshots.pop(0)
         except BaseException:
@@ -309,7 +314,11 @@ class SnapshotPublisher:
             self._scheduled_refresh,
             timedelta(seconds=SNAPSHOT_REFRESH_SECONDS),
         )
-        if self._queued_snapshots and self._push_task is None:
+        if (
+            self._queued_snapshots
+            and self._push_task is None
+            and self._cancel_retry is None
+        ):
             self._push_task = self._hass.async_create_task(
                 self._async_push_safely(), f"{DOMAIN} snapshot push", eager_start=False
             )
@@ -355,14 +364,18 @@ class SnapshotPublisher:
             context["externalId"]: dict(context) for context in snapshot["contexts"]
         }
         self._zone_ids = set(self._zone_shadow)
-        self._people_shadow = {
-            person["externalId"]: {
-                "name": person["name"],
-                "state": person["state"],
-                "contexts": list(person["contexts"]),
-            }
-            for person in snapshot["people"]
-        }
+        self._people_shadow = {}
+        for person in snapshot["people"]:
+            state = self._hass.states.get(person["externalId"])
+            self._people_shadow[person["externalId"]] = (
+                self._person_projection(state)
+                if state is not None
+                else {
+                    "name": person["name"],
+                    "state": person["state"],
+                    "contexts": list(person["contexts"]),
+                }
+            )
         self._boolean_shadow = {
             context["registrationId"]: context["state"]
             for context in snapshot["booleanContexts"]
@@ -390,7 +403,17 @@ class SnapshotPublisher:
             dict(self._zone_shadow[zone_id]) for zone_id in sorted(self._zone_shadow)
         ]
         snapshot["people"] = [
-            {"externalId": person_id, **self._people_shadow[person_id]}
+            {
+                "externalId": person_id,
+                **{
+                    **self._people_shadow[person_id],
+                    "contexts": [
+                        zone_id
+                        for zone_id in self._people_shadow[person_id]["contexts"]
+                        if zone_id in self._zone_ids
+                    ],
+                },
+            }
             for person_id in sorted(self._people_shadow)
         ]
         for context in snapshot["booleanContexts"]:
@@ -412,6 +435,12 @@ class SnapshotPublisher:
             self._overflow_dirty = False
         return baseline
 
+    def _begin_quiet_recovery(self) -> None:
+        self._overflow_recovery = True
+        self._reset_projection()
+        self._overflow_dirty = True
+        self._schedule_retry()
+
     def _person_projection(self, state: Any) -> dict[str, Any]:
         known = state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
         zone_ids = state.attributes.get("in_zones", [])
@@ -421,7 +450,7 @@ class SnapshotPublisher:
             "contexts": [
                 zone_id
                 for zone_id in zone_ids
-                if isinstance(zone_id, str) and zone_id in self._zone_ids
+                if isinstance(zone_id, str)
             ]
             if known and isinstance(zone_ids, (list, tuple))
             else [],
@@ -444,10 +473,6 @@ class SnapshotPublisher:
             if new_state is None:
                 self._zone_shadow.pop(entity_id, None)
                 self._zone_ids.discard(entity_id)
-                for person in self._people_shadow.values():
-                    person["contexts"] = [
-                        zone for zone in person["contexts"] if zone != entity_id
-                    ]
             else:
                 self._zone_shadow[entity_id] = self._zone_projection(new_state)
                 self._zone_ids.add(entity_id)
@@ -662,6 +687,12 @@ class SnapshotPublisher:
                     self._schedule_retry()
                     return
                 except ApplicationError as err:
+                    if err.error_code == "snapshot_not_applied":
+                        _LOGGER.warning(
+                            "Machbar ignored a physical-context snapshot; retrying a quiet baseline"
+                        )
+                        self._begin_quiet_recovery()
+                        return
                     _LOGGER.error(
                         "Machbar rejected a physical-context snapshot: %s",
                         err.error_code,

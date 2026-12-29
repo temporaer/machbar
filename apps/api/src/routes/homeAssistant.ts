@@ -67,7 +67,17 @@ export function registerHomeAssistantRoutes(
       protocolVersion === 3
         ? parseOrThrow(homeAssistantLegacySnapshotSchema, request.body)
         : parseOrThrow(homeAssistantSnapshotSchema, request.body);
-    applyHomeAssistantSnapshot(db, request.homeAssistantIntegrationId!, body);
+    const accepted = applyHomeAssistantSnapshot(
+      db,
+      request.homeAssistantIntegrationId!,
+      body,
+    );
+    if (protocolVersion === HOME_ASSISTANT_PROTOCOL_VERSION) {
+      reply.header(
+        "X-Machbar-Snapshot-Outcome",
+        accepted ? "accepted" : "ignored",
+      );
+    }
     reply.status(204);
     return null;
   });
