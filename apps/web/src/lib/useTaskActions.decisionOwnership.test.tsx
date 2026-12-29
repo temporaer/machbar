@@ -206,6 +206,20 @@ function EligibilityHarness({ enabled }: { enabled: boolean }) {
   );
 }
 
+function SharedFeedbackHarness({ interactionKey }: { interactionKey: string }) {
+  return (
+    <ViewCompletionNotice accessResource={accessResource} enabled readUnavailable={false}
+      interactionKey={interactionKey} sharedAcrossInteractions>
+      <SharedFeedbackControls />
+    </ViewCompletionNotice>
+  );
+}
+
+function SharedFeedbackControls() {
+  const actions = useTaskActions();
+  return <button onClick={() => actions.requestCancel(recoverableTask)}>Cancel task</button>;
+}
+
 function UnscopedResolver() {
   const actions = useTaskActions();
   unscopedActions.current = actions;
@@ -217,6 +231,26 @@ function UnscopedResolver() {
 }
 describe("child-policy command eligibility", () => {
   afterEach(() => vi.clearAllMocks());
+
+  it("retires an ordinary notice on a shared-read scope change", async () => {
+    mockedApi.cancelTask.mockResolvedValue({ ...recoverableTask, status: "cancelled" });
+    const rendered = render(<SharedFeedbackHarness interactionKey="one" />, { wrapper: TestWrapper });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    expect(await screen.findByText("„Recovered task“ verworfen.")).toBeVisible();
+    rendered.rerender(<SharedFeedbackHarness interactionKey="two" />);
+    expect(screen.queryByText("„Recovered task“ verworfen.")).not.toBeInTheDocument();
+  });
+
+  it("does not deliver an ordinary late result to a replacement shared-read scope", async () => {
+    let commit!: (task: typeof recoverableTask) => void;
+    mockedApi.cancelTask.mockImplementation(() => new Promise(resolve => { commit = resolve; }));
+    const rendered = render(<SharedFeedbackHarness interactionKey="one" />, { wrapper: TestWrapper });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+    rendered.rerender(<SharedFeedbackHarness interactionKey="two" />);
+    await act(async () => { commit({ ...recoverableTask, status: "cancelled" }); });
+    expect(screen.queryByText("„Recovered task“ verworfen.")).not.toBeInTheDocument();
+    expect(mockedApi.cancelTask).toHaveBeenCalledOnce();
+  });
 
   it("keeps commands ineligible until the view has authoritative data", async () => {
     mockedApi.completeTask.mockResolvedValue(recoverableTask);

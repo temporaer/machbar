@@ -76,9 +76,16 @@ export function ViewCompletionNotice({
   const deniedTaskIds = useRef(new Set<number>());
   const inlineTimers = useRef(new Map<number, { query: Query; timer: ReturnType<typeof setTimeout> }>());
   const previousLifetime = useRef({ accessResource, accessGeneration, feedbackKey });
+  const previousInteractionKey = useRef(interactionKey);
   noticeRef.current = notice;
   pendingIdsRef.current = pendingIds;
   availableRef.current = available;
+  useLayoutEffect(() => {
+    if (previousInteractionKey.current === interactionKey) return;
+    previousInteractionKey.current = interactionKey;
+    noticeRef.current = null;
+    setNotice(null);
+  }, [interactionKey]);
   useLayoutEffect(() => {
     const previous = previousLifetime.current;
     if (previous.accessResource === accessResource &&

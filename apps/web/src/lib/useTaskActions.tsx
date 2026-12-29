@@ -132,6 +132,7 @@ function useTaskActionsState() {
         return committedRefreshOptions;
       },
       onCommitted: () => {
+        if (commandEligibility && !commandEligibility.active && !committedRefreshOptions?.deferQuery) return;
         if (observer && completionFeedbackOwner &&
           completionFeedback.current.get(completionFeedbackOwner) === observer) {
           observer.onCommitted({
