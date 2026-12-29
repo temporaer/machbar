@@ -11,6 +11,7 @@ import { IdentitySelector } from "../components/IdentitySelector";
 import { TaskDetailSheet } from "../components/TaskDetailSheet";
 import { TaskWorkflowHost } from "../components/TaskWorkflowHost";
 import { useTaskDetail } from "../lib/taskDetailContext";
+import { useTaskWorkflow } from "../lib/taskWorkflowContext";
 import { CompletionFeedbackOwnerProvider, TaskCommandEligibilityProvider } from "../lib/useTaskActions";
 import { api, ApiError } from "../lib/api";
 import { makeCriterion, makeMember, makeProject, makeTag, makeTask } from "../test/fixtures";
@@ -115,6 +116,11 @@ function DetailHost() {
       </TaskCommandEligibilityProvider>
     </CompletionFeedbackOwnerProvider>
   );
+}
+
+function WorkflowControls() {
+  const workflow = useTaskWorkflow();
+  return <button onClick={workflow.close}>Close workflow</button>;
 }
 
 describe("ProjectsPage – Scrum workflow on every row", () => {
@@ -1017,6 +1023,29 @@ describe("ProjectsPage – workflow sections", () => {
     expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
+  it.each(["revision", "descendants"] as const)("retires a Later decision when its refreshed %s changes", async changed => {
+    const parent = makeTask({ id: 535, title: "Refreshed parent", status: "someday" });
+    const child = makeTask({ id: 536, title: "Old child", parentTaskId: parent.id });
+    const replacement = makeTask({ id: 537, title: "New child", parentTaskId: parent.id });
+    let rows = [parent, child];
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(async () => rows);
+    mockedApi.completeTask.mockResolvedValue({ ...parent, revision: 3, status: "done" });
+    renderWithProviders(<><ProjectsPage /><RefreshTrigger /></>);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    rows = changed === "revision" ? [{ ...parent, revision: parent.revision + 1 }, child] : [parent, replacement];
+    fireEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    await waitFor(() => expect(document.querySelectorAll("#child-policy-title")).toHaveLength(0));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    expect(mockedApi.completeTask.mock.calls[0]).toContain(rows[0]!.revision);
+  });
+
   it.each([
     ["Aufgabe abschließen", "Nur diese Aufgabe erledigen", "complete"],
     ["Verwerfen", "Nur diese Aufgabe verwerfen", "cancel"],
@@ -1052,6 +1081,30 @@ describe("ProjectsPage – workflow sections", () => {
     await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
     expect(mutation.mock.calls[0]?.[0]).toBe(parent.id);
     expect(mutation.mock.calls[0]).toContain(parent.revision);
+  });
+
+  it("retires a split-sheet decision when its workflow closes", async () => {
+    const grandchild = makeTask({ id: 540, title: "Closing grandchild", parentTaskId: 539 });
+    const child = makeTask({ id: 539, title: "Closing child", parentTaskId: 538, children: [grandchild] });
+    const parent = makeTask({ id: 538, title: "Closing split parent", status: "someday", children: [child] });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child, grandchild]);
+    mockedApi.getTask.mockResolvedValue(parent);
+    renderWithProviders(<><ProjectsPage /><DetailHost /><TaskWorkflowHost /><WorkflowControls /></>);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(screen.getByText(parent.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-main")!);
+    fireEvent.click(await within(await screen.findByRole("dialog", { name: "Details" }))
+      .findByRole("button", { name: "Aufgabe aufteilen" }));
+    const sheet = await screen.findByRole("dialog", { name: "Aufgabe aufteilen" });
+    fireEvent.click(within(sheet).getByText(child.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    fireEvent.click(screen.getByText("Close workflow"));
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(0);
+    fireEvent.click(await within(await screen.findByRole("dialog", { name: "Details" }))
+      .findByRole("button", { name: "Aufgabe aufteilen" }));
+    await screen.findByRole("dialog", { name: "Aufgabe aufteilen" });
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(0);
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
   it.each([

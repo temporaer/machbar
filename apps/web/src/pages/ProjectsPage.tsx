@@ -478,7 +478,7 @@ function ProjectsPageContent() {
           </>
         )
       ) : null}
-      <LaterTaskDecision taskIds={new Set(flattenTasks(laterTasks).map(task => task.id))} />
+      <LaterTaskDecision taskIds={new Set(flattenTasks(laterTasks).map(task => task.id))} commandTasks={commandTasksById} />
       <button
         type="button"
         className="quick-add-fab"
@@ -525,22 +525,38 @@ function ProjectsPageContent() {
   );
 }
 
-function LaterTaskDecision({ taskIds }: { taskIds: ReadonlySet<number> }) {
+function sameDecisionTree(left: Task, right: Task): boolean {
+  return left.id === right.id && left.revision === right.revision &&
+    left.status === right.status && left.kind === right.kind &&
+    left.children.length === right.children.length &&
+    left.children.every((child, index) => {
+      const other = right.children[index];
+      return other !== undefined && sameDecisionTree(child, other);
+    });
+}
+
+function LaterTaskDecision({ taskIds, commandTasks }: {
+  taskIds: ReadonlySet<number>;
+  commandTasks: ReadonlyMap<number, Task>;
+}) {
   const actions = useTaskActions();
   const eligibility = useTaskCommandEligibility();
   const pendingId = actions.pendingTask?.id;
   const ownsDecision = actions.pendingDecisionOwner === null &&
     actions.pendingCommandEligibilityId === eligibility?.id;
   const isVisible = pendingId !== undefined && taskIds.has(pendingId);
+  const currentTask = pendingId === undefined ? undefined : commandTasks.get(pendingId);
+  const isCurrent = !!currentTask && !!actions.pendingTask && sameDecisionTree(actions.pendingTask, currentTask);
   useLayoutEffect(() => {
-    if (eligibility && ownsDecision && pendingId !== undefined && !isVisible) {
+    if (eligibility && ownsDecision && pendingId !== undefined && (!isVisible || !isCurrent)) {
       actions.retirePendingDecisions(eligibility, pendingId);
     }
-  }, [actions.retirePendingDecisions, eligibility, isVisible, ownsDecision, pendingId]);
+  }, [actions.retirePendingDecisions, eligibility, isCurrent, isVisible, ownsDecision, pendingId]);
   if (
     !eligibility?.active ||
     !ownsDecision ||
     !isVisible ||
+    !isCurrent ||
     !actions.pendingTask ||
     !actions.pendingAction
   ) return null;
