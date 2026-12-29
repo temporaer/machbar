@@ -1,5 +1,32 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+
+async function completeTaskRow(page: Page, taskId: number, mobile: boolean) {
+  const row = page.locator(`[data-workitem-id="${taskId}"]`).first();
+  await expect(row).toBeVisible();
+  await row.scrollIntoViewIfNeeded();
+  if (!mobile) {
+    await row.locator(".task-row-checkbox").first().click();
+    return;
+  }
+  const bounds = await row.locator(".task-row-content").first().boundingBox();
+  expect(bounds).not.toBeNull();
+  const x = bounds!.x + 50;
+  const y = bounds!.y + bounds!.height / 2;
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x, y }],
+  });
+  for (const distance of [25, 50, 75, 96]) {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: x + distance, y }],
+    });
+  }
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await touch.detach();
+}
 
 test.beforeEach(async ({ page }) => {
   const member = await (await page.request.post("/api/members", {
@@ -147,4 +174,130 @@ test("lists a deferred project beneath a deferred task separately and preserves 
   await childProject.click();
   await expect(page).toHaveURL(new RegExp(`#\\/projects\\/${project.id}$`));
   await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
+});
+
+test("Later task actions confirm in-view and are disabled after a stale task read", async ({ page, isMobile }) => {
+  const marker = randomUUID();
+  const response = await page.request.post("/api/tasks", {
+    data: { title: `Deferred action ${marker}`, status: "someday" },
+  });
+  expect(response.status()).toBe(201);
+  const task = await response.json();
+
+  await page.goto("/#/projects");
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+  const row = page.locator(`[data-workitem-id="${task.id}"]`);
+  await row.getByRole("button", { name: task.title }).click();
+  const detail = page.getByRole("dialog", { name: "Details", exact: true });
+  await detail.getByRole("button", { name: /^Status / }).click();
+  await detail.getByRole("button", { name: "Machbar", exact: true }).click();
+  await expect(page.locator(".view-completion-notice")).toHaveText(
+    `„${task.title}“ als machbar markiert.`,
+  );
+  expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("actionable");
+  await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+  await expect(detail).toHaveCount(0);
+
+  const deferredResponse = await page.request.patch(`/api/tasks/${task.id}`, {
+    data: { status: "someday", expectedRevision: 2 },
+  });
+  expect(deferredResponse.ok()).toBe(true);
+  await page.reload();
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+  await expect(row).toBeVisible();
+
+  let failedReads = 0;
+  await page.route("**/api/search?includeTerminal=true", async route => {
+    failedReads += 1;
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "internal_error", message: "Task read unavailable" } }),
+    });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => failedReads).toBeGreaterThan(0);
+  await expect(page.getByRole("alert")).toBeVisible();
+  const laterSection = page.locator('[data-project-section="later"]');
+  await expect(laterSection.locator("[inert]")).toHaveCount(1);
+  if (!isMobile) await row.locator(".task-row-checkbox").first().click({ force: true });
+  expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("someday");
+});
+
+test("grouped Later completion owns one child decision and preserves descendants on cancel", async ({ page, isMobile }) => {
+  const marker = randomUUID();
+  const areaAResponse = await page.request.post("/api/tags", {
+    data: { name: `Later area A ${marker}`, kind: "area" },
+  });
+  const areaBResponse = await page.request.post("/api/tags", {
+    data: { name: `Later area B ${marker}`, kind: "area" },
+  });
+  expect(areaAResponse.status()).toBe(201);
+  expect(areaBResponse.status()).toBe(201);
+  const areaA = await areaAResponse.json();
+  const areaB = await areaBResponse.json();
+  const parentResponse = await page.request.post("/api/tasks", {
+    data: { title: `Deferred parent ${marker}`, status: "someday" },
+  });
+  expect(parentResponse.status()).toBe(201);
+  const parent = await parentResponse.json();
+  const tagParent = await page.request.post(`/api/tasks/${parent.id}/tags`, {
+    data: { tagId: areaA.id },
+  });
+  expect(tagParent.ok()).toBe(true);
+  const childResponse = await page.request.post(`/api/tasks/${parent.id}/children`, {
+    data: { title: `Open child ${marker}`, status: "actionable" },
+  });
+  expect(childResponse.status()).toBe(201);
+  const child = await childResponse.json();
+  const otherResponse = await page.request.post("/api/tasks", {
+    data: { title: `Other deferred ${marker}`, status: "someday" },
+  });
+  expect(otherResponse.status()).toBe(201);
+  const other = await otherResponse.json();
+  const tagOther = await page.request.post(`/api/tasks/${other.id}/tags`, {
+    data: { tagId: areaB.id },
+  });
+  expect(tagOther.ok()).toBe(true);
+
+  await page.goto("/#/projects");
+  await page.getByLabel("Suchen").fill(marker);
+  await expect(page.getByRole("heading", { name: "Später (2)" })).toBeVisible();
+  await page.getByRole("button", { name: /Gruppierung.*Keine/ }).click();
+  await page.getByRole("group", { name: "Gruppieren nach" })
+    .getByRole("button", { name: "Bereich", exact: true }).click();
+  await expect(page.getByRole("heading", { name: areaA.name })).toBeVisible();
+  await expect(page.getByRole("heading", { name: areaB.name })).toBeVisible();
+
+  const parentRow = page.locator(`[data-workitem-id="${parent.id}"]`);
+  let completeRequests = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" &&
+        new URL(request.url()).pathname === `/api/tasks/${parent.id}/complete`) {
+      completeRequests += 1;
+    }
+  });
+  await completeTaskRow(page, parent.id, isMobile);
+  const prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+  await expect(prompt).toHaveCount(1);
+  await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+  await expect(prompt).toHaveCount(0);
+  expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status).toBe("someday");
+  expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
+  expect(completeRequests).toBe(0);
+
+  await completeTaskRow(page, parent.id, isMobile);
+  await expect(prompt).toHaveCount(1);
+  const completion = page.waitForResponse(response =>
+    response.request().method() === "POST" &&
+    new URL(response.url()).pathname === `/api/tasks/${parent.id}/complete`,
+  );
+  await prompt.getByRole("button", { name: /Nur diese Aufgabe erledigen/ }).click();
+  expect((await completion).ok()).toBe(true);
+  await expect(prompt).toHaveCount(0);
+  await expect.poll(() => completeRequests).toBe(1);
+  expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status).toBe("done");
+  expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
 });

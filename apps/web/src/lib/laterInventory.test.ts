@@ -242,4 +242,27 @@ describe("selectLaterInventoryRoots", () => {
     expect(inventory.projects.map((item) => item.id)).toEqual([project.id]);
     expect(inventory.tasks).toEqual([]);
   });
+
+  it("does not classify project-owned deferred tasks as standalone when the project read is incomplete", () => {
+    const standalone = makeTask({
+      id: 80,
+      title: "Known standalone task",
+      status: "someday",
+    });
+    const projectTask = makeTask({
+      id: 81,
+      title: "Project task with missing project read",
+      projectId: 99,
+      status: "someday",
+    });
+
+    const inventory = selectLaterInventoryRoots([], [standalone, projectTask], {
+      query: "",
+      scope: "all",
+      currentMemberId: null,
+      projectsComplete: false,
+    });
+
+    expect(inventory.tasks.map((task) => task.id)).toEqual([standalone.id]);
+  });
 });

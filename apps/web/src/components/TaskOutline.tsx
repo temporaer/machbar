@@ -49,6 +49,8 @@ export interface TaskOutlineProps {
   attentionTone?: AttentionTone;
   /** Calendar date used by the loaded Today agenda projection. */
   attentionDate?: string;
+  /** Render the shared child-policy prompt here; compiled multi-outline views may own it once above their groups. */
+  renderChildPolicyPrompt?: boolean;
 }
 
 export function TaskOutline({
@@ -62,6 +64,7 @@ export function TaskOutline({
   compactDescendants = false,
   attentionTone,
   attentionDate,
+  renderChildPolicyPrompt = true,
 }: TaskOutlineProps) {
   const strings = useStrings();
   const taskActions = useTaskActions();
@@ -108,7 +111,7 @@ export function TaskOutline({
       <p className="visually-hidden" role="status" aria-live="polite">
         {organize.announcement}
       </p>
-      {taskActions.pendingTask &&
+      {renderChildPolicyPrompt && taskActions.pendingTask &&
       taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) ? (
         <ChildPolicyPrompt
           taskTitle={taskActions.pendingTask.title}

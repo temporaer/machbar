@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../test/testUtils";
 import { ProjectsPage } from "./ProjectsPage";
 import { IdentitySelector } from "../components/IdentitySelector";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { makeCriterion, makeMember, makeProject, makeTag, makeTask } from "../test/fixtures";
 import "../styles/index.css";
 import "../components/ProjectStoryRow.css";
@@ -25,6 +25,8 @@ vi.mock("../lib/api", () => ({
     updateTask: vi.fn(),
     activateProject: vi.fn(),
     transitionTaskStatus: vi.fn(),
+    completeTask: vi.fn(),
+    cancelTask: vi.fn(),
     returnProjectToBacklog: vi.fn(),
     completeProject: vi.fn(),
     acknowledgeProjectReview: vi.fn(),
@@ -82,11 +84,27 @@ function visibleListOptionLabels(container: HTMLElement): string[] {
     .map((button) => button.textContent ?? "");
 }
 
+function RefreshTrigger({ onRefresh }: { onRefresh?: () => void }) {
+  const refresh = useRefresh();
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        onRefresh?.();
+        void refresh.bump();
+      }}
+    >
+      Refresh reads
+    </button>
+  );
+}
+
 describe("ProjectsPage – Scrum workflow on every row", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockedApi.searchTasks.mockResolvedValue([]);
     window.localStorage.clear();
+    window.sessionStorage.clear();
     // The default "Meine & offen" scope only shows the selected member's own
     // stories plus unassigned ones (see the dedicated filtering describe
     // block below) — this whole suite is about the workflow gestures, not
@@ -702,6 +720,7 @@ describe("ProjectsPage – workflow sections", () => {
     vi.clearAllMocks();
     mockedApi.searchTasks.mockResolvedValue([]);
     window.localStorage.clear();
+    window.sessionStorage.clear();
     window.localStorage.setItem("machbar:identity-member-id", "1");
     mockedApi.getMembers.mockResolvedValue([makeMember({ id: 1, name: "Mira" })]);
   });
@@ -713,6 +732,7 @@ describe("ProjectsPage – workflow sections", () => {
       status: "backlog",
       effectivelyDeferred: true,
     });
+
     const nestedProject = makeProject({
       id: 81,
       title: "Nested deferred plan",
@@ -758,6 +778,157 @@ describe("ProjectsPage – workflow sections", () => {
     expect(screen.getByText("Deferred standalone root")).toBeVisible();
     expect(screen.getByText("Deferred child")).toBeVisible();
     expect(screen.queryByText("Nested deferred plan")).not.toBeInTheDocument();
+  });
+
+  it("keeps known standalone tasks visible but marks the inventory incomplete when projects fail", async () => {
+    const standalone = makeTask({ id: 501, title: "Known standalone", status: "someday" });
+    const projectTask = makeTask({
+      id: 502,
+      title: "Unknown project task",
+      projectId: 999,
+      status: "someday",
+    });
+    mockedApi.getProjects.mockRejectedValue(new Error("Projects unavailable"));
+    mockedApi.searchTasks.mockResolvedValue([standalone, projectTask]);
+
+    renderWithProviders(<ProjectsPage />);
+
+    expect(await screen.findByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+    expect(await screen.findByText(standalone.title)).toBeInTheDocument();
+    expect(screen.queryByText(projectTask.title)).not.toBeInTheDocument();
+    expect(screen.getByText("Ein Teil des Bestands wird noch geladen; angezeigte Einträge und Anzahl sind möglicherweise unvollständig.")).toBeVisible();
+    expect(screen.getByText("Projects unavailable")).toBeVisible();
+  });
+
+  it("shows project refresh failures and restores a fresh complete inventory on retry", async () => {
+    const project = makeProject({ id: 503, title: "Stale plan", status: "backlog" });
+    let failRefresh = false;
+    mockedApi.getProjects.mockImplementation(async () => {
+      if (failRefresh) throw new Error("Project refresh unavailable");
+      return [project];
+    });
+    mockedApi.searchTasks.mockResolvedValue([]);
+
+    renderWithProviders(
+      <>
+        <ProjectsPage />
+        <RefreshTrigger onRefresh={() => { failRefresh = true; }} />
+      </>,
+    );
+    expect(await screen.findByText(project.title)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    expect(await screen.findByText("Project refresh unavailable")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+    expect(screen.getByText(project.title)).toBeInTheDocument();
+
+    failRefresh = false;
+    const retries = screen.getAllByRole("button", { name: "Erneut versuchen" });
+    await userEvent.click(retries[0]!);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Später (1)" })).toBeVisible());
+    expect(screen.queryByText("Der angezeigte Bestand ist veraltet; angezeigte Einträge und Anzahl können veraltet sein.")).not.toBeInTheDocument();
+  });
+
+  it("keeps Later task lifecycle commands unavailable after a stale task refresh", async () => {
+    const task = makeTask({ id: 504, title: "Stale deferred task", status: "someday" });
+    let failRefresh = false;
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(async () => {
+      if (failRefresh) throw new Error("Task refresh unavailable");
+      return [task];
+    });
+    mockedApi.completeTask.mockResolvedValue(task);
+
+    renderWithProviders(
+      <>
+        <ProjectsPage />
+        <RefreshTrigger onRefresh={() => { failRefresh = true; }} />
+      </>,
+    );
+    const row = (await screen.findByText(task.title)).closest("li")!;
+    await userEvent.click(screen.getByRole("heading", { name: "Später (1)" }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    expect(await screen.findByText("Task refresh unavailable")).toBeVisible();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Erledigt" }));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+    expect(mockedApi.transitionTaskStatus).not.toHaveBeenCalled();
+  });
+
+  it("retires an open Later child decision on access loss and restores it after a successful read", async () => {
+    const child = makeTask({ id: 506, title: "Open child", status: "actionable" });
+    const parent = makeTask({
+      id: 505,
+      title: "Deferred parent",
+      status: "someday",
+      children: [child],
+    });
+    let access: "granted" | "denied" = "granted";
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(async () => {
+      if (access === "denied") throw new ApiError(403, "Task access revoked");
+      return [parent, child];
+    });
+    mockedApi.completeTask.mockResolvedValue(parent);
+
+    renderWithProviders(
+      <>
+        <ProjectsPage />
+        <RefreshTrigger onRefresh={() => { access = "denied"; }} />
+      </>,
+    );
+    const parentRow = (await screen.findByText(parent.title)).closest("li")!;
+    await userEvent.click(screen.getByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(parentRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(screen.getAllByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+
+    access = "granted";
+    await userEvent.click(screen.getAllByRole("button", { name: "Erneut versuchen" })[0]!);
+    const restoredRow = (await screen.findByText(parent.title)).closest("li")!;
+    fireEvent.click(restoredRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+  });
+
+  it("owns one child-policy prompt across grouped Later task outlines", async () => {
+    const areaA = makeTag({ id: 507, name: "Area A", kind: "area" });
+    const areaB = makeTag({ id: 508, name: "Area B", kind: "area" });
+    const child = makeTask({ id: 510, title: "Open child", status: "actionable" });
+    const parent = makeTask({
+      id: 509,
+      title: "Deferred parent",
+      status: "someday",
+      effectiveTags: [areaA],
+      children: [child],
+    });
+    const other = makeTask({
+      id: 511,
+      title: "Other deferred task",
+      status: "someday",
+      effectiveTags: [areaB],
+    });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child, other]);
+    mockedApi.completeTask.mockResolvedValue(parent);
+
+    renderWithProviders(<ProjectsPage />);
+    await screen.findByRole("heading", { name: "Später (2)" });
+    fireEvent.click(screen.getByRole("button", { name: /Gruppierung.*Keine/ }));
+    fireEvent.click(within(screen.getByRole("group", { name: "Gruppieren nach" })).getByRole("button", { name: "Bereich" }));
+    const parentRow = screen.getByText(parent.title).closest("li")!;
+    fireEvent.click(parentRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+
+    const prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    expect(screen.getAllByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("heading", { name: "Area A" }));
+    expect(prompt).toBeInTheDocument();
+    await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
   });
 
   it("shows inherited deferral without changing active status and groups deferred task roots", async () => {
@@ -861,7 +1032,7 @@ describe("ProjectsPage – workflow sections", () => {
     mockedApi.getProjects.mockResolvedValue([]);
     mockedApi.searchTasks.mockImplementation(async () => {
       taskReads += 1;
-      return taskReads === 1 ? [deferred] : [activated];
+      return mockedApi.updateTask.mock.calls.length > 0 ? [activated] : [deferred];
     });
     mockedApi.updateTask.mockResolvedValue(activated);
 
@@ -893,9 +1064,11 @@ describe("ProjectsPage – workflow sections", () => {
         nextAction: makeTask({ id: 940, title: "Continue the project" }),
       }),
     ]);
-    mockedApi.searchTasks
-      .mockRejectedValueOnce(new Error("task inventory unavailable"))
-      .mockResolvedValueOnce([]);
+    let taskReadUnavailable = true;
+    mockedApi.searchTasks.mockImplementation(async () => {
+      if (taskReadUnavailable) throw new Error("task inventory unavailable");
+      return [];
+    });
 
     const { container } = renderWithProviders(<ProjectsPage />);
     const projectTitle = "Available project despite task read failure";
@@ -905,8 +1078,10 @@ describe("ProjectsPage – workflow sections", () => {
 
     const readError = screen.getByRole("alert");
     expect(readError).toHaveTextContent("task inventory unavailable");
+    taskReadUnavailable = false;
+    const readsBeforeRetry = mockedApi.searchTasks.mock.calls.length;
     await userEvent.click(within(readError).getByRole("button", { name: "Erneut versuchen" }));
-    await waitFor(() => expect(mockedApi.searchTasks).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockedApi.searchTasks.mock.calls.length).toBeGreaterThan(readsBeforeRetry));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(screen.getByText(projectTitle)).toBeVisible();
   });

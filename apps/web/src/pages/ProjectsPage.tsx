@@ -1,7 +1,7 @@
 import { localizedErrorMessage } from "../lib/errorMessage";
 import type { Tag } from "@machbar/shared";
 import type { ProjectWithActions, CreationIntent } from "../lib/api";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
@@ -33,6 +33,9 @@ import { InteractionScopeProvider } from "../lib/interactionScope";
 import { nextAgendaScope, readTodayScope, writeTodayScope } from "../lib/todayScope";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
 import { selectLaterInventoryRoots } from "../lib/laterInventory";
+import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
+import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
+import { ChildPolicyPrompt } from "../components/ChildPolicyPrompt";
 
 /**
  * The Vorhaben tab: current and terminal projects are user stories, and every
@@ -56,24 +59,35 @@ function ProjectsPageContent() {
   const { data: homeAssistant } = useHomeAssistantStatus();
   const { locale } = useLocale();
   const navigate = useNavigate();
-  const { data: projects, loading, error, reload } = useAsync(() => api.getProjects(), []);
+  const { currentMemberId } = useIdentity();
+  const [scope, setScope] = useState<ProjectVisibilityScope>(readTodayScope);
+  const [query, setQuery] = useState("");
+  const { data: projects, loading, error, refreshError, reload } = useAsync(
+    () => api.getProjects(),
+    [currentMemberId],
+  );
+  const accessResource = useMemo(
+    () => ({ type: "view" as const, key: `projects-later:${currentMemberId}:${scope}` }),
+    [currentMemberId, scope],
+  );
   const {
     data: tasks,
     loading: tasksLoading,
     error: tasksError,
     refreshError: tasksRefreshError,
     reload: reloadTasks,
-  } = useAsync(() => api.searchTasks({ includeTerminal: true }), []);
+  } = useAsync(
+    (signal) => api.searchTasks({ includeTerminal: true }, signal),
+    [currentMemberId, scope],
+    accessResource,
+  );
   const { bump } = useRefresh();
-  const { currentMemberId } = useIdentity();
   const actions = useProjectActions();
   const [creating, setCreating] = useState(false);
   const createFormId = useId();
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [creationError, setCreationError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [scope, setScope] = useState<ProjectVisibilityScope>(readTodayScope);
   const selectScope = (nextScope: ProjectVisibilityScope) => {
     setScope(nextScope);
     writeTodayScope(nextScope);
@@ -125,6 +139,7 @@ function ProjectsPageContent() {
     scope,
     currentMemberId,
     locale,
+    projectsComplete: projects !== null,
   });
   const laterProjects = laterInventory.projects;
   const laterTasks = laterInventory.tasks;
@@ -218,10 +233,21 @@ function ProjectsPageContent() {
   const revealTerminalProjects = query.trim() !== "" && terminalProjects.length > 0;
   const revealQuietProjects = query.trim() !== "" && quietProjects.length > 0;
   const revealLater = query.trim() !== "" && laterCount > 0;
-  const readError = error ?? tasksError ?? tasksRefreshError;
+  const readError = error ?? tasksError;
   const readsLoading = loading || tasksLoading;
+  const inventoryComplete = projects !== null && tasks !== null &&
+    refreshError === null && tasksRefreshError === null;
+  const inventoryIncomplete = !inventoryComplete &&
+    (projects !== null || tasks !== null || readError !== null ||
+      refreshError !== null || tasksRefreshError !== null);
+  const taskReadUnavailable = tasksError !== null || tasksRefreshError !== null;
 
   return (
+    <ViewCompletionNotice
+      accessResource={accessResource}
+      enabled={tasks !== null}
+      readUnavailable={taskReadUnavailable}
+    >
     <div className="projects-page">
       <PageHeader
         title={strings.projects}
@@ -308,11 +334,19 @@ function ProjectsPageContent() {
       </div>
       {readsLoading ? <LoadingState /> : null}
       {readError ? <ErrorState message={readError} onRetry={() => { reload(); reloadTasks(); }} /> : null}
-      {projects ? (
-        allProjects.length === 0 && laterCount === 0 ? (
-          tasks ? <EmptyState message={strings.noProjects} /> : null
-        ) : activeProjects.length + quietProjects.length + laterCount + terminalProjects.length === 0 ? (
-          tasks ? <EmptyState message={strings.noMatchingProjects} /> : null
+      {refreshError ? <ErrorState message={refreshError} onRetry={reload} /> : null}
+      {tasksRefreshError ? <ErrorState message={tasksRefreshError} onRetry={reloadTasks} /> : null}
+      {inventoryIncomplete ? (
+        <p className="text-muted" role="status">
+          {refreshError || tasksRefreshError ? strings.laterInventoryStale : strings.laterInventoryPartial}
+        </p>
+      ) : null}
+      {projects !== null || tasks !== null ? (
+        inventoryComplete && allProjects.length === 0 && laterCount === 0 ? (
+          <EmptyState message={strings.noProjects} />
+        ) : inventoryComplete &&
+          activeProjects.length + quietProjects.length + laterCount + terminalProjects.length === 0 ? (
+          <EmptyState message={strings.noMatchingProjects} />
         ) : (
           <>
             {activeProjects.length > 0 ? (
@@ -339,16 +373,16 @@ function ProjectsPageContent() {
                 {renderGroups("quiet", 3)}
               </details>
             ) : null}
-            {laterCount > 0 ? (
+            {laterCount > 0 || !inventoryComplete ? (
               <details
                 className="section"
                 data-project-section="later"
                 aria-labelledby="later-heading"
-                open={revealLater}
+                open={revealLater || (inventoryIncomplete && laterCount > 0)}
               >
                 <summary className="section-title disclosure-summary">
                   <span id="later-heading" role="heading" aria-level={2}>
-                    {strings.laterSection(laterCount)}
+                    {inventoryComplete ? strings.laterSection(laterCount) : strings.laterSectionIncomplete}
                   </span>
                 </summary>
                 {backlogProjects.length > 0 ? (
@@ -364,32 +398,37 @@ function ProjectsPageContent() {
                     <h3 id="later-tasks-heading" className="section-title">
                       {strings.laterTasksGroup(laterTasks.length)}
                     </h3>
-                    {laterTaskGroups.map((group) =>
-                      groupBy ? (
-                        <CollapsibleGroup
-                          key={`later-task-${groupBy}-${group.tag?.id ?? "none"}`}
-                          title={group.tag?.name ?? strings.withoutTagKindLabels[groupBy]}
-                          headingLevel={3}
-                        >
+                    <div {...(taskReadUnavailable ? { inert: "" } : {})}>
+                      {laterTaskGroups.map((group) =>
+                        groupBy ? (
+                          <CollapsibleGroup
+                            key={`later-task-${groupBy}-${group.tag?.id ?? "none"}`}
+                            title={group.tag?.name ?? strings.withoutTagKindLabels[groupBy]}
+                            headingLevel={3}
+                          >
+                            <TaskOutline
+                              tasks={group.items}
+                              emptyMessage={strings.noMatchingProjects}
+                              showSwipeHint={false}
+                              preserveRootOrder
+                              renderChildPolicyPrompt={false}
+                            />
+                          </CollapsibleGroup>
+                        ) : (
                           <TaskOutline
+                            key="later-task-all"
                             tasks={group.items}
                             emptyMessage={strings.noMatchingProjects}
                             showSwipeHint={false}
                             preserveRootOrder
+                            renderChildPolicyPrompt={false}
                           />
-                        </CollapsibleGroup>
-                      ) : (
-                        <TaskOutline
-                          key="later-task-all"
-                          tasks={group.items}
-                          emptyMessage={strings.noMatchingProjects}
-                          showSwipeHint={false}
-                          preserveRootOrder
-                        />
-                      ),
-                    )}
+                        ),
+                      )}
+                    </div>
                   </section>
                 ) : null}
+                <LaterTaskDecision />
               </details>
             ) : null}
             {terminalProjects.length > 0 ? (
@@ -449,5 +488,25 @@ function ProjectsPageContent() {
         </BottomSheet>
       ) : null}
     </div>
+    </ViewCompletionNotice>
+  );
+}
+
+function LaterTaskDecision() {
+  const actions = useTaskActions();
+  const eligibility = useTaskCommandEligibility();
+  if (
+    !eligibility?.active ||
+    !actions.pendingTask ||
+    !actions.pendingAction ||
+    actions.pendingCommandEligibilityId !== eligibility.id
+  ) return null;
+  return (
+    <ChildPolicyPrompt
+      taskTitle={actions.pendingTask.title}
+      action={actions.pendingAction}
+      onChoose={actions.resolvePolicy}
+      onClose={actions.cancelPrompt}
+    />
   );
 }
