@@ -105,6 +105,118 @@ describe("Home Assistant physical contexts", () => {
     expect(cleared.json().effectiveContexts).toEqual([]);
   });
 
+  it("uses a registered household boolean context without requiring a person mapping", async () => {
+    const member = (await post("/api/members", { name: "Hannes" })).json() as {
+      id: number;
+    };
+    const pairing = (
+      await post("/api/integrations/home-assistant/pairing-code")
+    ).json();
+    const paired = await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code,
+      protocolVersion: 4,
+    });
+    expect(paired.statusCode).toBe(200);
+    const token = paired.json().token as string;
+    const registrationId = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
+    const observedAt = new Date().toISOString();
+    const snapshot = (state: "on" | "off" | "unknown") =>
+      post(
+        "/api/integrations/home-assistant/context",
+        {
+          protocolVersion: 4,
+          observedAt,
+          contexts: [
+            {
+              externalId: "zone.home",
+              name: "Zuhause",
+              notifyOnAvailable: false,
+            },
+          ],
+          people: [],
+          booleanContexts: [
+            {
+              registrationId,
+              name: "PV surplus",
+              applicability: "household",
+              personExternalId: null,
+              notifyOnAvailable: false,
+              active: true,
+              state,
+              observedAt,
+            },
+          ],
+          intake: {
+            aiTask: {
+              entityId: null,
+              state: "not_configured",
+              supportsAttachments: false,
+            },
+            calendar: { entityId: null, state: "not_configured" },
+          },
+        },
+        token,
+      );
+
+    expect((await snapshot("off")).statusCode).toBe(204);
+    const context = (await ctx.app.inject({
+      method: "GET",
+      url: "/api/integrations/home-assistant/status",
+    }))
+      .json()
+      .contexts.find(
+        (candidate: { externalId: string }) =>
+          candidate.externalId === `ha-boolean:${registrationId}`,
+      );
+    expect(context).toMatchObject({
+      kind: "boolean",
+      applicability: "household",
+      state: "off",
+      notifyOnAvailable: false,
+    });
+    const task = (
+      await post("/api/tasks", {
+        title: "Laden",
+        status: "actionable",
+        ownerMemberId: member.id,
+        ownerInheritanceMode: "explicit",
+        contextInheritanceMode: "explicit",
+        contextIds: [context.id],
+      })
+    ).json();
+    expect(
+      contextAvailabilityForMember(
+        ctx.handle.db,
+        task.effectiveContexts,
+        member.id,
+      ).status,
+    ).toBe("unavailable");
+
+    expect((await snapshot("on")).statusCode).toBe(204);
+    const updated = (
+      await ctx.app.inject({
+        method: "GET",
+        url: "/api/integrations/home-assistant/status",
+      })
+    )
+      .json()
+      .contexts.find(
+        (candidate: { externalId: string }) =>
+          candidate.externalId === `ha-boolean:${registrationId}`,
+      );
+    expect(updated.state).toBe("on");
+    expect(
+      contextAvailabilityForMember(
+        ctx.handle.db,
+        task.effectiveContexts,
+        member.id,
+      ).status,
+    ).toBe("available");
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(
+      [],
+    );
+  });
+
   it("limits the machine token to household task synchronization", async () => {
     const token = await connect();
     const response = await post(
