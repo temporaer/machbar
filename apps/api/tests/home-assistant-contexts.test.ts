@@ -536,7 +536,7 @@ describe("Home Assistant physical contexts", () => {
         protocolVersion: 4,
         observedAt,
         allowTransitionNotifications,
-        contexts: [],
+        contexts: [] as Array<{ externalId: string; name: string; notifyOnAvailable: boolean }>,
         people: [
           {
             externalId: "person.alex",
@@ -672,6 +672,14 @@ describe("Home Assistant physical contexts", () => {
       ).status,
     ).toBe("unknown");
     expect(contextAvailabilityForMember(ctx.handle.db, [alexContext], blair.id).status)
+      .toBe("unavailable");
+    const mixed = makeSnapshot("unknown");
+    mixed.contexts.push({ externalId: "zone.home", name: "Home", notifyOnAvailable: false });
+    mixed.people[1]!.state = "unknown";
+    expect((await post("/api/integrations/home-assistant/context", mixed, token)).statusCode).toBe(204);
+    const home = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.home")).get()!;
+    expect(contextAvailabilityForMember(ctx.handle.db, [home, alexContext], blair.id).status)
       .toBe("unavailable");
   });
 

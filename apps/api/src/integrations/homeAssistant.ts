@@ -884,6 +884,16 @@ export function contextAvailabilityForMember(
     person?.integrationId === integration.id &&
     person.state === "known" &&
     isFresh(person.observedAt, now);
+  const nonApplicable = contexts.find((context) => {
+    if (context.kind !== "boolean" || context.applicability !== "person" || !context.personExternalId) {
+      return false;
+    }
+    const applicable = mappingsByPerson.get(context.personExternalId);
+    return applicable !== undefined && applicable.memberId !== memberId;
+  });
+  if (nonApplicable) {
+    return { status: "unavailable", availableNow: false, missingContexts: [nonApplicable] };
+  }
   if (hasRequiredZone && !personKnown) {
     return { status: "unknown", availableNow: true, missingContexts: [] };
   }
