@@ -339,7 +339,7 @@ for (const filteredBy of ["search", "owner scope"] as const) {
       const child = await childResponse.json();
 
       await page.goto("/#/projects");
-      if (filteredBy === "search") await page.getByLabel("Suchen").fill(marker);
+      await page.getByLabel("Suchen").fill(marker);
       const later = page.getByRole("heading", { name: "Später (1)" });
       await expect(later).toBeVisible();
       const laterSection = page.locator('[data-project-section="later"]');
