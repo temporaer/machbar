@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import type { Task } from "@machbar/shared";
 import { api, type CreateTaskStepBatchInput } from "../lib/api";
 import { localizedErrorMessage } from "../lib/errorMessage";
@@ -12,6 +12,7 @@ import { discardStepDraft, StepComposer, type StepDraft } from "./StepComposer";
 import { useNavigate } from "react-router-dom";
 import { useIdentity } from "../lib/identity";
 import { useTaskDetail } from "../lib/taskDetailContext";
+import { ChildPolicyOwnerProvider, useTaskActions } from "../lib/useTaskActions";
 
 /** The shared task-step workflow combines the existing outline organizer with
  * one atomic, revision-checked batch creation. */
@@ -44,6 +45,9 @@ export function TaskSplitSheet({
   const detail = useTaskDetail();
   const { currentMemberId } = useIdentity();
   const { bump } = useRefresh();
+  const { retireOwnedDecision } = useTaskActions();
+  const [decisionOwner] = useState(() => Symbol("split-child-policy"));
+  useLayoutEffect(() => () => retireOwnedDecision(decisionOwner), [decisionOwner, retireOwnedDecision]);
   const [draftSteps, setDraftSteps] = useState<StepDraft[]>([]);
   const [convertParent, setConvertParent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -104,7 +108,9 @@ export function TaskSplitSheet({
           <div className="stack">
             <h3 className="task-split-section-heading">{strings.splitTaskExistingHeading}</h3>
             <InteractionScopeProvider>
-              <TaskOutline tasks={sortByPosition(existingChildren)} emptyMessage={strings.noSubtasks} organizable showSwipeHint={false} />
+              <ChildPolicyOwnerProvider owner={decisionOwner}>
+                <TaskOutline tasks={sortByPosition(existingChildren)} emptyMessage={strings.noSubtasks} organizable showSwipeHint={false} />
+              </ChildPolicyOwnerProvider>
             </InteractionScopeProvider>
           </div>
         ) : null}

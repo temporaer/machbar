@@ -37,6 +37,7 @@ vi.mock("../lib/api", () => ({
     acknowledgeProjectReview: vi.fn(),
     acknowledgeTaskReview: vi.fn(),
     completeTask: vi.fn(),
+    cancelTask: vi.fn(),
     updateTask: vi.fn(),
     activateProject: vi.fn(),
     returnProjectToBacklog: vi.fn(),
@@ -591,6 +592,42 @@ describe("ReviewPage", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Erneut versuchen$/ }));
     await waitFor(() => expect(within(card).getByRole("button", { name: "Verwerfen" })).toBeEnabled());
     expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["Aufgabe abschließen", "Nur diese Aufgabe erledigen", "complete"],
+    ["Verwerfen", "Nur diese Aufgabe verwerfen", "cancel"],
+  ] as const)("uses one detail-owned child decision for %s", async (action, choice, kind) => {
+    const parent = makeTask({
+      ...task,
+      children: [makeTask({ id: 11, parentTaskId: task.id, status: "actionable" })],
+    });
+    mockedApi.getReviewItems.mockResolvedValue([reviewItems[2]!]);
+    mockedApi.searchTasks.mockResolvedValue([parent]);
+    mockedApi.getTask.mockResolvedValue(parent);
+    mockedApi.completeTask.mockResolvedValue({ ...parent, status: "done" });
+    mockedApi.cancelTask.mockResolvedValue({ ...parent, status: "cancelled" });
+    renderWithProviders(<><ReviewPage /><TestTaskDetailHost /></>);
+    const card = (await screen.findByText(task.title)).closest("article")!;
+    fireEvent.click(within(card).getAllByRole("button", { name: "Details öffnen" })[0]!);
+    await waitFor(() => expect(document.querySelector(".detail-meta-status-button")).toBeInTheDocument());
+    const openDecision = () => {
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".detail-meta-status-button")!);
+      fireEvent.click(within(screen.getByRole("dialog", { name: "Details" })).getByRole("button", { name: action }));
+    };
+    openDecision();
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." }))
+      .getByRole("button", { name: "Abbrechen" }));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+    expect(mockedApi.cancelTask).not.toHaveBeenCalled();
+    openDecision();
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." }))
+      .getByRole("button", { name: new RegExp(choice) }));
+    const mutation = kind === "complete" ? mockedApi.completeTask : mockedApi.cancelTask;
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+    expect(mutation.mock.calls[0]).toContain(parent.revision);
   });
 
   it("rejects detail completion after a supporting Review read fails", async () => {

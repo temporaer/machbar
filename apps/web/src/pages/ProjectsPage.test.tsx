@@ -9,6 +9,7 @@ import { renderWithProviders } from "../test/testUtils";
 import { ProjectsPage } from "./ProjectsPage";
 import { IdentitySelector } from "../components/IdentitySelector";
 import { TaskDetailSheet } from "../components/TaskDetailSheet";
+import { TaskWorkflowHost } from "../components/TaskWorkflowHost";
 import { useTaskDetail } from "../lib/taskDetailContext";
 import { CompletionFeedbackOwnerProvider, TaskCommandEligibilityProvider } from "../lib/useTaskActions";
 import { api, ApiError } from "../lib/api";
@@ -1051,6 +1052,44 @@ describe("ProjectsPage – workflow sections", () => {
     await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
     expect(mutation.mock.calls[0]?.[0]).toBe(parent.id);
     expect(mutation.mock.calls[0]).toContain(parent.revision);
+  });
+
+  it.each([
+    ["visible", false, "complete"],
+    ["filtered", true, "cancel"],
+  ] as const)("owns one split-sheet child decision when the child is %s in Later", async (_label, filtered, action) => {
+    const grandchild = makeTask({ id: 534, title: "Split grandchild", parentTaskId: 533 });
+    const child = makeTask({ id: 533, title: "Split child", parentTaskId: 532, children: [grandchild] });
+    const parent = makeTask({ id: 532, title: "Findable split parent", status: "someday", children: [child] });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child, grandchild]);
+    mockedApi.getTask.mockResolvedValue(parent);
+    mockedApi.completeTask.mockResolvedValue({ ...child, status: "done" });
+    mockedApi.cancelTask.mockResolvedValue({ ...child, status: "cancelled" });
+    renderWithProviders(<><ProjectsPage /><DetailHost /><TaskWorkflowHost /></>);
+    await screen.findByRole("heading", { name: "Später (1)" });
+    if (filtered) fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: parent.title } });
+    else await userEvent.click(screen.getByRole("heading", { name: "Später (1)" }));
+    const row = screen.getByText(parent.title).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-main")!);
+    const detail = await screen.findByRole("dialog", { name: "Details" });
+    fireEvent.click(await within(detail).findByRole("button", { name: "Aufgabe aufteilen" }));
+    const sheet = await screen.findByRole("dialog", { name: "Aufgabe aufteilen" });
+    const childRow = within(sheet).getByText(child.title).closest("li")!;
+    if (action === "complete") {
+      fireEvent.click(childRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    } else {
+      swipeTaskRow(childRow, 140);
+      fireEvent.click(within(childRow).getByRole("button", { name: "Verworfen" }));
+    }
+    expect(document.querySelectorAll("#child-policy-title")).toHaveLength(1);
+    const prompt = screen.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await userEvent.click(within(prompt).getByRole("button", {
+      name: action === "complete" ? /Nur diese Aufgabe erledigen/ : /Nur diese Aufgabe verwerfen/,
+    }));
+    const mutation = action === "complete" ? mockedApi.completeTask : mockedApi.cancelTask;
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+    expect(mutation.mock.calls[0]).toContain(child.revision);
   });
 
   it("keeps a detail child's decision when search hides that child from Later", async () => {
