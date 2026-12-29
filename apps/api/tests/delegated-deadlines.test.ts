@@ -260,6 +260,8 @@ describe("project-driver deadline attention", () => {
     }
     expect(entry.nextAction).toBeTruthy();
     expect(entry.nextActionContextAvailability).toBeTruthy();
+    expect(entry.additionalNextActions.map((item: Task) => item.id))
+      .toEqual(expect.arrayContaining([own.id, shared.id]));
   });
 
   it("does not embed a separately placed child inside an unplanned task", async () => {
