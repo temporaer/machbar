@@ -17,7 +17,7 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
-from homeassistant.helpers import config_validation as cv, selector
+from homeassistant.helpers import config_validation as cv, entity_registry as er, selector
 import voluptuous as vol
 from dataclasses import dataclass
 
@@ -32,7 +32,7 @@ from .const import (
     SNAPSHOT_RETRY_INITIAL_SECONDS,
     SNAPSHOT_RETRY_MAX_SECONDS,
 )
-from .snapshot import build_snapshot
+from .snapshot import build_snapshot, source_entity_id
 from .worker import RequestWorker
 
 _LOGGER = logging.getLogger(__name__)
@@ -233,6 +233,8 @@ class SnapshotPublisher:
             entry.data[CONF_TOKEN],
         )
         self._cancel_listener: Any = None
+        self._cancel_registry_listener: Any = None
+        self._source_ids: set[str] = set()
         self._cancel_scheduled: Any = None
         self._cancel_refresh: Any = None
         self._cancel_retry: Any = None
@@ -241,18 +243,34 @@ class SnapshotPublisher:
         self._allow_transition_notifications = False
         self._retry_delay_seconds = SNAPSHOT_RETRY_INITIAL_SECONDS
         self._stopped = False
+        self._starting = False
 
     async def async_start(self) -> None:
         """Push initial state and subscribe for relevant changes."""
-        await self._async_push(False)
+        self._starting = True
+        self._source_ids = self._registered_source_ids()
         self._cancel_listener = self._hass.bus.async_listen(
             EVENT_STATE_CHANGED, self._state_changed
         )
+        self._cancel_registry_listener = self._hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
+        )
+        try:
+            await self._async_push(False)
+        except BaseException:
+            await self.async_stop()
+            raise
+        finally:
+            self._starting = False
         self._cancel_refresh = async_track_time_interval(
             self._hass,
             self._scheduled_refresh,
             timedelta(seconds=SNAPSHOT_REFRESH_SECONDS),
         )
+        if self._push_pending and self._push_task is None:
+            self._push_task = self._hass.async_create_task(
+                self._async_push_safely(), f"{DOMAIN} snapshot push", eager_start=False
+            )
 
     @callback
     def _state_changed(self, event: Event) -> None:
@@ -263,17 +281,38 @@ class SnapshotPublisher:
             self._entry.options.get("ai_task_entity_id"),
             self._entry.options.get("calendar_entity_id"),
         }
-        configured.update(
-            context.get("entity_id")
-            for context in self._entry.options.get(CONF_BOOLEAN_CONTEXTS, [])
-            if isinstance(context, dict)
-        )
+        configured.update(self._registered_source_ids())
         if not entity_id.startswith(("person.", "zone.")) and entity_id not in configured:
             return
-        self._allow_transition_notifications = True
+        if (
+            not self._starting
+            and event.data.get("old_state") is not None
+            and event.data.get("new_state") is not None
+        ):
+            self._allow_transition_notifications = True
         if self._cancel_retry is not None:
             self._cancel_retry()
             self._cancel_retry = None
+        if self._cancel_scheduled is not None:
+            self._cancel_scheduled()
+        self._cancel_scheduled = async_call_later(
+            self._hass, PUSH_DELAY_SECONDS, self._scheduled_push
+        )
+
+    def _registered_source_ids(self) -> set[str]:
+        return {
+            entity_id
+            for context in self._entry.options.get(CONF_BOOLEAN_CONTEXTS, [])
+            if isinstance(context, dict)
+            if (entity_id := source_entity_id(self._hass, context)) is not None
+        }
+
+    @callback
+    def _registry_changed(self, _event: Event) -> None:
+        current = self._registered_source_ids()
+        if self._stopped or current == self._source_ids:
+            return
+        self._source_ids = current
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
         self._cancel_scheduled = async_call_later(
@@ -289,7 +328,7 @@ class SnapshotPublisher:
             self._cancel_retry()
             self._cancel_retry = None
         self._push_pending = True
-        if self._push_task is None:
+        if not self._starting and self._push_task is None:
             self._push_task = self._hass.async_create_task(
                 self._async_push_safely(), f"{DOMAIN} snapshot push", eager_start=False
             )
@@ -362,6 +401,9 @@ class SnapshotPublisher:
         if self._cancel_listener is not None:
             self._cancel_listener()
             self._cancel_listener = None
+        if self._cancel_registry_listener is not None:
+            self._cancel_registry_listener()
+            self._cancel_registry_listener = None
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
             self._cancel_scheduled = None

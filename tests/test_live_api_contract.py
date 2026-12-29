@@ -12,6 +12,7 @@ import aiohttp
 import pytest
 
 from custom_components.machbar.client import MachbarClient, InvalidAuth
+from custom_components.machbar.const import PROTOCOL_VERSION
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED") == "1",
@@ -67,7 +68,8 @@ async def test_python_client_pairs_polls_and_completes_real_api_request(live_api
     pairing = await MachbarClient(session, origin).pair(code)
     client = MachbarClient(session, origin, pairing["token"])
     await client.push_snapshot({
-        "protocolVersion": 3, "observedAt": datetime.now(UTC).isoformat(), "contexts": [], "people": [],
+        "protocolVersion": PROTOCOL_VERSION, "observedAt": datetime.now(UTC).isoformat(),
+        "allowTransitionNotifications": False, "contexts": [], "people": [], "booleanContexts": [],
         "intake": {"aiTask": {"entityId": "ai_task.test", "state": "ok", "supportsAttachments": True},
                    "calendar": {"entityId": "calendar.test", "state": "ok"}},
     })

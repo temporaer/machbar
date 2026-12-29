@@ -79,6 +79,13 @@ registration retires it instead of deleting task/project references. Attached
 work continues to show that context as inactive/unknown; restoring the same
 registration reuses its identity.
 
+Sources are bound to their Home Assistant entity-registry identity, so renaming
+an entity does not switch the context to a different entity that reuses its old
+ID. Sources without a registry identity (including older registrations made
+before identity binding) remain unknown until explicitly edited to select a
+registered entity. Deleted registry entries also remain unknown; restoring a
+different entity requires an explicit edit.
+
 Assign contexts in the existing task and project context pickers. Multiple
 required contexts use AND semantics and continue to inherit or override through
 the existing project/task rules. A boolean may be selected while off. `on` is

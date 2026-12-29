@@ -49,6 +49,63 @@ describe("Home Assistant physical contexts", () => {
     ).json() as { token: string };
   }
 
+  it("rejects legacy zone definitions and associations in the boolean namespace without writing", async () => {
+    const token = (await connect()).token;
+    const observedAt = new Date().toISOString();
+    const registrationId = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
+    const externalId = `ha-boolean:${registrationId}`;
+    const intake = {
+      aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+      calendar: { entityId: null, state: "not_configured" },
+    };
+    expect((await post("/api/integrations/home-assistant/context", {
+      protocolVersion: 4, observedAt, allowTransitionNotifications: false,
+      contexts: [], people: [], intake,
+      booleanContexts: [{
+        registrationId, name: "PV", applicability: "household", personExternalId: null,
+        notifyOnAvailable: false, active: true, state: "on", observedAt,
+      }],
+    }, token)).statusCode).toBe(204);
+    const before = ctx.handle.db.select().from(schema.physicalContexts).all();
+    for (const [contexts, personContexts] of [
+      [[{ externalId, name: "Impostor" }], []],
+      [[], [externalId]],
+    ] as const) {
+      const response = await post("/api/integrations/home-assistant/context", {
+        protocolVersion: 3, observedAt, contexts,
+        people: [{ externalId: "person.alex", name: "Alex", state: "known", contexts: personContexts }],
+        intake,
+      }, token);
+      expect(response.statusCode).toBe(400);
+      expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
+    }
+  });
+
+  it("does not apply older or duplicate snapshots or refresh their freshness", async () => {
+    const token = (await connect()).token;
+    const base = Date.now();
+    const id = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
+    const snapshot = (time: number, state: "on" | "off") => ({
+      protocolVersion: 4, observedAt: new Date(time).toISOString(),
+      allowTransitionNotifications: true, contexts: [], people: [],
+      booleanContexts: [{
+        registrationId: id, name: "PV", applicability: "household",
+        personExternalId: null, notifyOnAvailable: true, active: true, state,
+        observedAt: new Date(time).toISOString(),
+      }],
+      intake: { aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+        calendar: { entityId: null, state: "not_configured" } },
+    });
+    expect((await post("/api/integrations/home-assistant/context", snapshot(base, "on"), token)).statusCode).toBe(204);
+    const before = ctx.handle.db.select().from(schema.physicalContexts).all();
+    const integration = ctx.handle.db.select().from(schema.homeAssistantIntegrations).get()!;
+    for (const time of [base - 1000, base]) {
+      expect((await post("/api/integrations/home-assistant/context", snapshot(time, "off"), token)).statusCode).toBe(204);
+      expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
+      expect(ctx.handle.db.select().from(schema.homeAssistantIntegrations).get()!.lastUpdateAt).toBe(integration.lastUpdateAt);
+    }
+  });
+
   it("inherits, overrides, and clears project context requirements", async () => {
     const context = ctx.handle.db
       .insert(schema.physicalContexts)
@@ -120,13 +177,14 @@ describe("Home Assistant physical contexts", () => {
     expect(paired.statusCode).toBe(200);
     const token = paired.json().token as string;
     const registrationId = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
-    const observedAt = new Date().toISOString();
+    let sequence = 0;
     const snapshot = (
       state: "on" | "off" | "unknown",
       active = true,
       allowTransitionNotifications = false,
-    ) =>
-      post(
+    ) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post(
         "/api/integrations/home-assistant/context",
         {
           protocolVersion: 4,
@@ -163,6 +221,7 @@ describe("Home Assistant physical contexts", () => {
         },
         token,
       );
+    };
 
     expect((await snapshot("off")).statusCode).toBe(204);
     const context = (await ctx.app.inject({
@@ -365,7 +424,7 @@ describe("Home Assistant physical contexts", () => {
           "/api/integrations/home-assistant/context",
           {
             protocolVersion: 4,
-            observedAt: futureObservedAt,
+            observedAt: new Date().toISOString(),
             allowTransitionNotifications: false,
             contexts: [],
             people: [],
@@ -433,11 +492,13 @@ describe("Home Assistant physical contexts", () => {
       blair: "552f868c-f893-4af6-b1ca-2859b03582c9",
       unmapped: "b0ca6f1c-40ee-4be6-b0a2-870f580ab0c2",
     };
+    let snapshotSequence = 0;
     const makeSnapshot = (
       alexState: "on" | "off" | "unknown",
       allowTransitionNotifications = false,
+      alexLocation: "known" | "unknown" = alexState === "unknown" ? "unknown" : "known",
     ) => {
-      const observedAt = new Date().toISOString();
+      const observedAt = new Date(Date.now() + snapshotSequence++).toISOString();
       return {
         protocolVersion: 4,
         observedAt,
@@ -447,7 +508,7 @@ describe("Home Assistant physical contexts", () => {
           {
             externalId: "person.alex",
             name: "Alex",
-            state: alexState === "unknown" ? "unknown" : "known",
+            state: alexLocation,
             contexts: [],
           },
           {
@@ -556,6 +617,11 @@ describe("Home Assistant physical contexts", () => {
       ]).status,
     ).toBe("unavailable");
 
+    expect((await post("/api/integrations/home-assistant/context", makeSnapshot("off", false, "unknown"), token)).statusCode).toBe(204);
+    expect(contextAvailabilityForMember(ctx.handle.db, [alexContext], alex.id).status).toBe("unavailable");
+    expect((await post("/api/integrations/home-assistant/context", makeSnapshot("on", false, "unknown"), token)).statusCode).toBe(204);
+    expect(contextAvailabilityForMember(ctx.handle.db, [alexContext], alex.id).status).toBe("available");
+
     expect(
       (
         await post(
@@ -572,6 +638,8 @@ describe("Home Assistant physical contexts", () => {
         alex.id,
       ).status,
     ).toBe("unknown");
+    expect(contextAvailabilityForMember(ctx.handle.db, [alexContext], blair.id).status)
+      .toBe("unavailable");
   });
 
   it("notifies only when an opted-in context completes a known available transition", async () => {
@@ -1210,6 +1278,7 @@ describe("Home Assistant physical contexts", () => {
     const member = (
       await post("/api/members", { name: "Hannes" })
     ).json() as { id: number };
+    await post("/api/members", { name: "Unmapped" });
     const first = await connect();
     const snapshot = async (token: string, contexts: string[]) =>
       await post(
@@ -1240,6 +1309,9 @@ describe("Home Assistant physical contexts", () => {
       url: "/api/integrations/home-assistant/people/person.hannes/mapping",
       payload: { memberId: member.id },
     });
+    const home = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.home")).get()!;
+    expect(contextAvailabilityForHousehold(ctx.handle.db, [home]).status).toBe("unavailable");
     expect(
       (await ctx.app.inject({
         method: "GET",

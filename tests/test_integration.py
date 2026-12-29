@@ -67,8 +67,9 @@ async def test_setup_and_reload_push_initial_snapshot(hass):
     assert "longitude" not in str(snapshot)
 
 
-def test_snapshot_contains_only_configured_boolean_entities_and_safe_states(hass):
+def test_snapshot_contains_only_configured_boolean_entities_and_safe_states(hass, entity_registry):
     """Signal snapshots expose registration data, never raw entity attributes."""
+    source = entity_registry.async_get_or_create("binary_sensor", "example", "pv", suggested_object_id="pv_surplus")
     hass.states.async_set(
         "binary_sensor.pv_surplus",
         "on",
@@ -84,6 +85,7 @@ def test_snapshot_contains_only_configured_boolean_entities_and_safe_states(hass
                 {
                     "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
                     "entity_id": "binary_sensor.pv_surplus",
+                    "source_registry_id": source.id,
                     "name": "PV surplus",
                     "applicability": "household",
                     "person_entity_id": None,
@@ -161,8 +163,85 @@ def test_snapshot_refreshes_observation_time_without_a_state_change(hass):
     )
 
 
-async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass):
+def test_snapshot_tracks_registry_identity_after_rename_and_id_reuse(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "binary_sensor", "example", "original", suggested_object_id="solar"
+    )
+    hass.states.async_set(source.entity_id, "on")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={CONF_BOOLEAN_CONTEXTS: [{
+            "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+            "entity_id": source.entity_id,
+            "source_registry_id": source.id,
+            "name": "PV surplus",
+            "applicability": "household",
+            "person_entity_id": None,
+            "notify_on_available": False,
+        }]},
+    )
+    old_id = source.entity_id
+    entity_registry.async_update_entity(old_id, new_entity_id="binary_sensor.renamed")
+    entity_registry.async_get_or_create(
+        "binary_sensor", "example", "replacement", suggested_object_id="solar"
+    )
+    hass.states.async_set(old_id, "off")
+    hass.states.async_set("binary_sensor.renamed", "on")
+    assert build_snapshot(hass, entry)["booleanContexts"][0]["state"] == "on"
+    entity_registry.async_remove("binary_sensor.renamed")
+    assert build_snapshot(hass, entry)["booleanContexts"][0]["state"] == "unknown"
+
+
+async def test_publisher_observes_changes_during_startup_and_registry_rename(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={CONF_BOOLEAN_CONTEXTS: [{
+            "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+            "entity_id": source.entity_id, "source_registry_id": source.id,
+            "name": "PV", "applicability": "household", "person_entity_id": None,
+            "notify_on_available": True,
+        }]},
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+    snapshots = []
+
+    async def push(snapshot):
+        snapshots.append(snapshot)
+        if len(snapshots) == 1:
+            started.set()
+            await release.wait()
+
+    publisher = SnapshotPublisher(hass, entry)
+    with patch("custom_components.machbar.client.MachbarClient.push_snapshot", side_effect=push), patch(
+        "custom_components.machbar.PUSH_DELAY_SECONDS", 0
+    ):
+        task = asyncio.create_task(publisher.async_start())
+        await started.wait()
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.01)
+        release.set()
+        await task
+        await hass.async_block_till_done()
+        assert snapshots[-1]["booleanContexts"][0]["state"] == "on"
+        assert snapshots[-1]["allowTransitionNotifications"] is False
+        entity_registry.async_update_entity(source.entity_id, new_entity_id="input_boolean.renamed")
+        hass.states.async_set("input_boolean.renamed", "off")
+        await asyncio.sleep(0.01)
+        await hass.async_block_till_done()
+        assert snapshots[-1]["booleanContexts"][0]["state"] == "off"
+        await publisher.async_stop()
+
+
+async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass, entity_registry):
     """Only configured signal changes trigger event snapshots; heartbeat is quiet."""
+    source = entity_registry.async_get_or_create("input_boolean", "example", "pv", suggested_object_id="pv_surplus")
     hass.states.async_set("input_boolean.pv_surplus", "off")
     hass.states.async_set("input_boolean.unregistered", "off")
     entry = MockConfigEntry(
@@ -178,6 +257,7 @@ async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass):
                 {
                     "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
                     "entity_id": "input_boolean.pv_surplus",
+                    "source_registry_id": source.id,
                     "name": "PV surplus",
                     "applicability": "household",
                     "person_entity_id": None,

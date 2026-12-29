@@ -1,6 +1,7 @@
 """Tests for Machbar intake entity options."""
 
 from types import SimpleNamespace
+from unittest.mock import patch, AsyncMock
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant.components.ai_task.const import AITaskEntityFeature
@@ -43,6 +44,91 @@ async def test_options_flow_saves_entities(hass):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"]["calendar_entity_id"] == "calendar.test"
     assert result["data"][CONF_BOOLEAN_CONTEXTS] == [{"id": "keep"}]
+
+
+async def test_options_manager_saves_and_clears_settings_without_losing_contexts(hass):
+    registration = {"id": "keep"}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "http://x", "token": "t"},
+        options={CONF_BOOLEAN_CONTEXTS: [registration]},
+    )
+    entry.add_to_hass(hass)
+    hass.data[ai_task.DATA_COMPONENT] = SimpleNamespace(
+        get_entity=lambda _: SimpleNamespace(supported_features=AITaskEntityFeature.GENERATE_DATA)
+    )
+    hass.data[calendar.DATA_COMPONENT] = SimpleNamespace(
+        get_entity=lambda _: SimpleNamespace(supported_features=CalendarEntityFeature.CREATE_EVENT)
+    )
+    with patch("custom_components.machbar.async_setup_entry", AsyncMock(return_value=True)):
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        settings = await hass.config_entries.options.async_configure(
+            menu["flow_id"], {"next_step_id": "settings"}
+        )
+        assert settings["step_id"] == "settings"
+        result = await hass.config_entries.options.async_configure(
+            menu["flow_id"],
+            {"ai_task_entity_id": "ai_task.test", "calendar_entity_id": "calendar.test"},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_BOOLEAN_CONTEXTS] == [registration]
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(
+            menu["flow_id"], {"next_step_id": "settings"}
+        )
+        result = await hass.config_entries.options.async_configure(menu["flow_id"], {})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert not entry.options.get("ai_task_entity_id")
+        assert not entry.options.get("calendar_entity_id")
+        assert entry.options[CONF_BOOLEAN_CONTEXTS] == [registration]
+
+
+async def test_options_manager_adds_edits_removes_and_restores_context(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "binary_sensor", "example", "solar", suggested_object_id="solar"
+    )
+    hass.states.async_set(source.entity_id, "on")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "http://x", "token": "t"},
+        options={CONF_CALENDAR_ENTITY: "calendar.family"},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.machbar.async_setup_entry", AsyncMock(return_value=True)):
+        async def open_context_step(step):
+            menu = await hass.config_entries.options.async_init(entry.entry_id)
+            contexts = await hass.config_entries.options.async_configure(
+                menu["flow_id"], {"next_step_id": "contexts"}
+            )
+            assert contexts["step_id"] == "contexts"
+            form = await hass.config_entries.options.async_configure(
+                menu["flow_id"], {"next_step_id": step}
+            )
+            assert form["step_id"] == step
+            return menu["flow_id"]
+
+        flow_id = await open_context_step("add_context")
+        await hass.config_entries.options.async_configure(flow_id, {
+            "entity_id": source.entity_id, "name": "PV", "applicability": "household",
+            "notify_on_available": False,
+        })
+        registration = entry.options[CONF_BOOLEAN_CONTEXTS][0]
+        assert registration["source_registry_id"] == source.id
+        flow_id = await open_context_step("edit_context")
+        await hass.config_entries.options.async_configure(flow_id, {"registration_id": registration["id"]})
+        await hass.config_entries.options.async_configure(flow_id, {
+            "entity_id": source.entity_id, "name": "PV edited", "applicability": "household",
+            "notify_on_available": True,
+        })
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["id"] == registration["id"]
+        flow_id = await open_context_step("remove_context")
+        await hass.config_entries.options.async_configure(flow_id, {"registration_id": registration["id"]})
+        assert not entry.options[CONF_BOOLEAN_CONTEXTS]
+        flow_id = await open_context_step("restore_context")
+        await hass.config_entries.options.async_configure(flow_id, {"registration_id": registration["id"]})
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["id"] == registration["id"]
+        assert entry.options[CONF_CALENDAR_ENTITY] == "calendar.family"
+        assert entry.data["token"] == "t"
 
 
 async def test_context_add_edit_remove_and_restore_preserve_registration_id(hass):

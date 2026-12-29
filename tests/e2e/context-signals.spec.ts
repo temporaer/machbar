@@ -155,6 +155,7 @@ test("registered boolean context is selectable, gates Today, and stays separate 
     const saved = await (await page.request.get(`/api/tasks/${task.id}`)).json();
     return saved.effectiveContexts.map((context: { name: string }) => context.name);
   }).toEqual([signalName]);
+  await expect(picker.getByRole("button", { name: "Schließen", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(picker).toHaveCount(0);
 

@@ -224,7 +224,17 @@ export function applyHomeAssistantSnapshot(
     }
 
     const txDb = tx as unknown as Db;
-    const now = new Date(snapshot.observedAt);
+    const now = new Date();
+    const observedAt = new Date(snapshot.observedAt).getTime();
+    const previousObservedAt = integration.capabilitiesJson
+      ? (JSON.parse(integration.capabilitiesJson) as { snapshotObservedAt?: string }).snapshotObservedAt
+      : undefined;
+    if (
+      !isFresh(snapshot.observedAt, now) ||
+      (previousObservedAt !== undefined && observedAt <= new Date(previousObservedAt).getTime())
+    ) {
+      return;
+    }
     const priorContexts = tx
       .select()
       .from(schema.physicalContexts)
@@ -264,7 +274,6 @@ export function applyHomeAssistantSnapshot(
         ),
       ]),
     );
-    const priorGraph = Graph.load(txDb);
     const entryPairs = new Map<string, { contextId: number; memberId: number }>();
     const addEntryPair = (contextId: number, memberId: number) => {
       entryPairs.set(`${contextId}:${memberId}`, { contextId, memberId });
@@ -353,18 +362,21 @@ export function applyHomeAssistantSnapshot(
     }
 
     const priorUnavailableByTaskMember = new Set<string>();
-    for (const { contextId, memberId } of entryPairs.values()) {
-      for (const task of priorGraph.tasksById.values()) {
-        if (
-          task.effectiveContexts.some((context) => context.id === contextId) &&
-          contextAvailabilityForMember(
-            txDb,
-            task.effectiveContexts,
-            memberId,
-            now,
-          ).status === "unavailable"
-        ) {
-          priorUnavailableByTaskMember.add(`${task.id}:${memberId}`);
+    if (entryPairs.size > 0) {
+      const priorGraph = Graph.load(txDb);
+      for (const { contextId, memberId } of entryPairs.values()) {
+        for (const task of priorGraph.tasksById.values()) {
+          if (
+            task.effectiveContexts.some((context) => context.id === contextId) &&
+            contextAvailabilityForMember(
+              txDb,
+              task.effectiveContexts,
+              memberId,
+              now,
+            ).status === "unavailable"
+          ) {
+            priorUnavailableByTaskMember.add(`${task.id}:${memberId}`);
+          }
         }
       }
     }
@@ -477,7 +489,7 @@ export function applyHomeAssistantSnapshot(
       if (person.state === "known") {
         for (const externalId of new Set(person.contexts)) {
           const context = contextsByExternalId.get(externalId);
-          if (context?.active) {
+          if (context?.active && context.kind === "zone") {
             tx.insert(schema.homeAssistantPersonContexts)
               .values({ personId: stored.id, contextId: context.id })
               .onConflictDoNothing()
@@ -543,7 +555,7 @@ export function applyHomeAssistantSnapshot(
       .set({
         lastUpdateAt: nowIso(),
         protocolVersion: snapshot.protocolVersion,
-        capabilitiesJson: JSON.stringify(snapshot.intake),
+        capabilitiesJson: JSON.stringify({ ...snapshot.intake, snapshotObservedAt: snapshot.observedAt }),
       })
       .where(eq(schema.homeAssistantIntegrations.id, integrationId))
       .run();
@@ -693,8 +705,11 @@ export function homeAssistantStatus(
     .select()
     .from(schema.homeAssistantPersonContexts)
     .all();
-  const intake = integration.capabilitiesJson
+  const storedIntake = integration.capabilitiesJson
     ? (JSON.parse(integration.capabilitiesJson) as HomeAssistantIntegrationStatus["intake"])
+    : null;
+  const intake = storedIntake
+    ? { aiTask: storedIntake.aiTask, calendar: storedIntake.calendar }
     : null;
   const protocolOutdated =
     integration.protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION;
@@ -878,15 +893,6 @@ export function contextAvailabilityForMember(
       continue;
     }
 
-    if (
-      !context.active ||
-      integration.protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION ||
-      !isFresh(context.observedAt ?? null, now) ||
-      !isFresh(integration.lastUpdateAt, now)
-    ) {
-      unknown = true;
-      continue;
-    }
     if (context.applicability === "person") {
       const applicableMapping = context.personExternalId
         ? mappingsByPerson.get(context.personExternalId)
@@ -899,13 +905,14 @@ export function contextAvailabilityForMember(
         missingContexts.push(context);
         continue;
       }
-      if (
-        !personKnown ||
-        person?.externalId !== context.personExternalId
-      ) {
-        unknown = true;
-        continue;
-      }
+    }
+    if (
+      !context.active ||
+      integration.protocolVersion !== HOME_ASSISTANT_PROTOCOL_VERSION ||
+      !isFresh(context.observedAt ?? null, now)
+    ) {
+      unknown = true;
+      continue;
     }
     if (context.state === "off") missingContexts.push(context);
     else if (context.state !== "on") unknown = true;
@@ -923,11 +930,11 @@ export function contextAvailabilityForHousehold(
   requiredContexts: PhysicalContext[],
   now = new Date(),
 ): ContextAvailability {
-  const memberIds = db
-    .select({ memberId: schema.members.id })
-    .from(schema.members)
-    .all()
-    .map((row) => row.memberId);
+  const memberIds = requiredContexts.some((context) => (context.kind ?? "zone") === "zone")
+    ? db.select({ memberId: schema.homeAssistantMemberMappings.memberId })
+        .from(schema.homeAssistantMemberMappings).all().map((row) => row.memberId)
+    : db.select({ memberId: schema.members.id })
+        .from(schema.members).all().map((row) => row.memberId);
   if (memberIds.length === 0) {
     return requiredContexts.length === 0
       ? { status: "available", availableNow: true, missingContexts: [] }

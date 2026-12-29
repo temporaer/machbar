@@ -102,7 +102,11 @@
     "step": {
       "init": {
         "title": "Machbar konfigurieren",
-        "description": "Konfiguriere Verarbeitung und Aufgabenkontexte."
+        "description": "Konfiguriere Verarbeitung und Aufgabenkontexte.",
+        "menu_options": {
+          "settings": "AI-Task und Kalender",
+          "contexts": "Aufgabenkontexte"
+        }
       },
       "settings": {
         "title": "KI-Verarbeitung konfigurieren",
@@ -114,7 +118,15 @@
       },
       "contexts": {
         "title": "Aufgabenkontexte",
-        "description": "Registrierte Kontexte:\n{registered_contexts}\n\nStillgelegte Kontexte:\n{retired_contexts}"
+        "description": "Registrierte Kontexte:\n{registered_contexts}\n\nStillgelegte Kontexte:\n{retired_contexts}",
+        "menu_options": {
+          "add_context": "Kontext hinzufügen",
+          "edit_context": "Kontext bearbeiten",
+          "remove_context": "Kontext entfernen",
+          "restore_context": "Stillgelegten Kontext wiederherstellen",
+          "settings": "AI-Task und Kalender",
+          "init": "Zurück"
+        }
       },
       "add_context": {
         "title": "Aufgabenkontext hinzufügen",
@@ -149,15 +161,6 @@
           "registration_id": "Wiederherzustellender Kontext"
         }
       }
-    },
-    "menu_options": {
-      "settings": "AI-Task und Kalender",
-      "contexts": "Aufgabenkontexte",
-      "add_context": "Kontext hinzufügen",
-      "edit_context": "Kontext bearbeiten",
-      "remove_context": "Kontext entfernen",
-      "restore_context": "Stillgelegten Kontext wiederherstellen",
-      "init": "Zurück"
     },
     "error": {
       "ai_task_no_generate_data": "Die ausgewählte AI-Task-Entität unterstützt keine strukturierte Datengenerierung.",

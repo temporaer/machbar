@@ -483,7 +483,7 @@ export const homeAssistantLegacySnapshotSchema = z
     contexts: z.array(
       z
         .object({
-          externalId: z.string().trim().min(1).max(255),
+          externalId: z.string().regex(/^zone\.[a-z0-9_]+$/).max(255),
           name: z.string().trim().min(1).max(255),
         })
         .strict(),
@@ -491,16 +491,28 @@ export const homeAssistantLegacySnapshotSchema = z
     people: z.array(
       z
         .object({
-          externalId: z.string().trim().min(1).max(255),
+          externalId: z.string().regex(/^person\.[a-z0-9_]+$/).max(255),
           name: z.string().trim().min(1).max(255),
           state: z.enum(["known", "unknown"]),
-          contexts: z.array(z.string().trim().min(1).max(255)),
+          contexts: z.array(z.string().regex(/^zone\.[a-z0-9_]+$/).max(255)),
         })
         .strict(),
     ),
     intake: homeAssistantIntakeSnapshotSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((snapshot, refinement) => {
+    const ensureUnique = (values: string[], path: (string | number)[]) => {
+      if (new Set(values).size !== values.length) {
+        refinement.addIssue({ code: "custom", message: "Snapshot IDs must be unique.", path });
+      }
+    };
+    ensureUnique(snapshot.contexts.map(({ externalId }) => externalId), ["contexts"]);
+    ensureUnique(snapshot.people.map(({ externalId }) => externalId), ["people"]);
+    snapshot.people.forEach((person, index) =>
+      ensureUnique(person.contexts, ["people", index, "contexts"]),
+    );
+  });
 
 export const homeAssistantSnapshotSchema = z
   .object({

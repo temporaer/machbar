@@ -9,6 +9,7 @@ from uuid import UUID
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.helpers import entity_registry as er
 
 from .const import PROTOCOL_VERSION
 from . import calendar_bridge, intake
@@ -24,6 +25,18 @@ _ATTR_IN_ZONES = "in_zones"
 
 def _name(state: State) -> str:
     return str(state.attributes.get("friendly_name") or state.name)
+
+
+def source_entity_id(hass: HomeAssistant, context: dict[str, Any]) -> str | None:
+    """Resolve the registered source without trusting a reusable entity ID."""
+    registry_id = context.get("source_registry_id")
+    if not registry_id:
+        return None
+    registry = er.async_get(hass)
+    return next(
+        (entity.entity_id for entity in registry.entities.values() if entity.id == registry_id),
+        None,
+    )
 
 
 def build_snapshot(
@@ -104,7 +117,8 @@ def build_snapshot(
             raise ValueError("Invalid boolean context registration")
         seen_registration_ids.add(registration_id)
         seen_entity_ids.add(entity_id)
-        state = hass.states.get(entity_id) if active else None
+        current_entity_id = source_entity_id(hass, context) if active else None
+        state = hass.states.get(current_entity_id) if current_entity_id else None
         state_value = (
             state.state
             if state is not None and state.state in ("on", "off")

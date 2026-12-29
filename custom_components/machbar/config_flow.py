@@ -8,7 +8,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry as er, selector
 from yarl import URL
 
 from .client import (
@@ -31,6 +31,7 @@ from .const import (
     CONF_BOOLEAN_CONTEXTS,
     CONF_RETIRED_BOOLEAN_CONTEXTS,
 )
+from .snapshot import source_entity_id
 
 
 def normalize_origin(value: str) -> str:
@@ -136,21 +137,25 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 return self.async_create_entry(
                     title="",
-                    data={**self._entry.options, **user_input},
+                    data={
+                        **self._entry.options,
+                        CONF_AI_TASK_ENTITY: ai_id,
+                        CONF_CALENDAR_ENTITY: cal_id,
+                    },
                 )
         ai_entities = self.hass.states.async_entity_ids("ai_task")
         schema = vol.Schema(
             {
-                vol.Optional(CONF_AI_TASK_ENTITY, default=self._entry.options.get(CONF_AI_TASK_ENTITY)): selector.EntitySelector(
+                vol.Optional(CONF_AI_TASK_ENTITY, description={"suggested_value": self._entry.options.get(CONF_AI_TASK_ENTITY)}): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="ai_task")
                 ),
-                vol.Optional(CONF_CALENDAR_ENTITY, default=self._entry.options.get(CONF_CALENDAR_ENTITY)): selector.EntitySelector(
+                vol.Optional(CONF_CALENDAR_ENTITY, description={"suggested_value": self._entry.options.get(CONF_CALENDAR_ENTITY)}): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="calendar")
                 ),
             }
         )
         return self.async_show_form(
-            step_id="init",
+            step_id="settings",
             data_schema=schema,
             errors=errors,
             description_placeholders={"ai_task_hint": "Add an AI Task entity in your AI provider integration." if not ai_entities else ""},
@@ -181,8 +186,8 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         labels = self._household_labels()
         lines: list[str] = []
         for context in contexts:
-            entity_id = context["entity_id"]
-            state = self.hass.states.get(entity_id)
+            entity_id = source_entity_id(self.hass, context)
+            state = self.hass.states.get(entity_id) if entity_id else None
             source_state = (
                 labels["missing"]
                 if state is None
@@ -196,7 +201,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                     person.name if person is not None else person_id or labels["missing"]
                 )
             lines.append(
-                f'{entity_id} · {context["name"]} · {applies} · '
+                f'{entity_id or context["entity_id"]} · {context["name"]} · {applies} · '
                 f'{labels["notify"] if context["notify_on_available"] else labels["quiet"]} · '
                 f"{source_state}"
             )
@@ -255,7 +260,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
             {
                 vol.Required(
                     "entity_id",
-                    default=defaults.get("entity_id"),
+                    default=source_entity_id(self.hass, defaults) or defaults.get("entity_id"),
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(
                         domain=["binary_sensor", "input_boolean"]
@@ -271,7 +276,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                 ): self._applicability_selector(),
                 vol.Optional(
                     "person_entity_id",
-                    default=defaults.get("person_entity_id"),
+                    description={"suggested_value": defaults.get("person_entity_id")},
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="person")
                 ),
@@ -304,7 +309,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         ):
             errors["entity_id"] = "entity_missing"
         if any(
-            existing.get("entity_id") == entity_id
+            (source_entity_id(self.hass, existing) or existing.get("entity_id")) == entity_id
             and existing.get("id") != (previous or {}).get("id")
             for existing in contexts + retired
         ):
@@ -336,6 +341,9 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                     {
                         "id": str(uuid4()),
                         "entity_id": user_input["entity_id"],
+                        "source_registry_id": (
+                            source.id if (source := er.async_get(self.hass).async_get(user_input["entity_id"])) else None
+                        ),
                         "name": user_input["name"].strip(),
                         "applicability": user_input["applicability"],
                         "person_entity_id": user_input.get("person_entity_id")
@@ -370,7 +378,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                                             "value": context["id"],
                                             "label": (
                                                 f'{context["name"]} · '
-                                                f'{context["entity_id"]}'
+                                                f'{source_entity_id(self.hass, context) or context["entity_id"]}'
                                             ),
                                         }
                                         for context in contexts
@@ -400,6 +408,11 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                 retired=retired,
             )
             if not errors:
+                old_source = source_entity_id(self.hass, current)
+                selected_source = user_input["entity_id"]
+                if selected_source != (old_source or current["entity_id"]) or not current.get("source_registry_id"):
+                    source = er.async_get(self.hass).async_get(selected_source)
+                    current["source_registry_id"] = source.id if source else None
                 current.update(
                     entity_id=user_input["entity_id"],
                     name=user_input["name"].strip(),
@@ -437,7 +450,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                                         "value": context["id"],
                                         "label": (
                                             f'{context["name"]} · '
-                                            f'{context["entity_id"]}'
+                                            f'{source_entity_id(self.hass, context) or context["entity_id"]}'
                                         ),
                                     }
                                     for context in contexts
@@ -473,7 +486,7 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                                         "value": context["id"],
                                         "label": (
                                             f'{context["name"]} · '
-                                            f'{context["entity_id"]}'
+                                            f'{source_entity_id(self.hass, context) or context["entity_id"]}'
                                         ),
                                     }
                                     for context in retired
