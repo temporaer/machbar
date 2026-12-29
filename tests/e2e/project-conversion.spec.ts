@@ -2,6 +2,29 @@ import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
 const memberIds = new WeakMap<Page, number>();
+const memberNames = new WeakMap<Page, string>();
+
+async function openProjectsAfterIdentitySettles(page: Page) {
+  await page.goto("/#/more");
+  const memberOption = page.getByRole("option").filter({
+    hasText: memberNames.get(page)!,
+  });
+  await expect(memberOption).toHaveAttribute("aria-selected", "true");
+
+  const projectsRead = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/projects" &&
+    response.request().method() === "GET",
+  );
+  const tasksRead = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/search" &&
+    response.request().method() === "GET",
+  );
+  await page.goto("/#/projects");
+  const [projectsResponse, tasksResponse] = await Promise.all([projectsRead, tasksRead]);
+  expect(projectsResponse.ok()).toBe(true);
+  expect(tasksResponse.ok()).toBe(true);
+  await expect(page.getByRole("heading", { name: "Vorhaben" })).toBeVisible();
+}
 
 async function completeTaskRow(page: Page, taskId: number, mobile: boolean) {
   const row = page.locator(`[data-workitem-id="${taskId}"]`).first();
@@ -30,11 +53,42 @@ async function completeTaskRow(page: Page, taskId: number, mobile: boolean) {
   await touch.detach();
 }
 
+async function openTaskStatusRail(page: Page, row: ReturnType<Page["locator"]>, mobile: boolean) {
+  const content = row.locator(".task-row-content");
+  const bounds = await content.boundingBox();
+  expect(bounds).not.toBeNull();
+  const x = bounds!.x + 50;
+  const y = bounds!.y + bounds!.height / 2;
+  if (mobile) {
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y }],
+    });
+    for (const distance of [35, 70, 105, 145]) {
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: x + distance, y }],
+      });
+    }
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await touch.detach();
+  } else {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 145, y, { steps: 6 });
+    await page.mouse.up();
+  }
+  await expect(row.getByRole("group", { name: "Status" })).toBeVisible();
+}
+
 test.beforeEach(async ({ page }) => {
+  const memberName = `Conversion ${randomUUID()}`;
   const member = await (await page.request.post("/api/members", {
-    data: { name: `Conversion ${randomUUID()}` },
+    data: { name: memberName },
   })).json();
   memberIds.set(page, member.id);
+  memberNames.set(page, memberName);
   await page.addInitScript(id => {
     localStorage.setItem("machbar:identity-member-id", String(id));
     localStorage.setItem("machbar:locale", "de");
@@ -49,7 +103,7 @@ test("converts from project actions, replaces history, and keeps stale project e
   expect(response.status()).toBe(201);
   const project = await response.json();
 
-  await page.goto("/#/projects");
+  await openProjectsAfterIdentitySettles(page);
   await page.goto(`/#/projects/${project.id}`);
   await expect(page.getByRole("heading", { name: project.title })).toBeVisible();
   await page.getByRole("button", { name: "Weitere Aktionen", exact: true }).click();
@@ -98,8 +152,10 @@ test("groups deferred projects and standalone tasks in Later and removes a react
   expect(taskResponse.status()).toBe(201);
   const task = await taskResponse.json();
 
-  await page.goto("/#/projects");
-  await page.getByLabel("Suchen").fill(marker);
+  await openProjectsAfterIdentitySettles(page);
+  const search = page.getByLabel("Suchen");
+  await search.fill(marker);
+  await expect(search).toHaveValue(marker);
   const later = page.getByRole("heading", { name: "Später (2)" });
   await expect(later).toBeVisible();
   await expect(page.getByRole("heading", { name: "Projekte (1)" })).toBeVisible();
@@ -158,8 +214,10 @@ test("lists a deferred project beneath a deferred task separately and preserves 
   const project = await conversionResponse.json();
   expect(project.parentId).toBe(root.id);
 
-  await page.goto("/#/projects");
-  await page.getByLabel("Suchen").fill(marker);
+  await openProjectsAfterIdentitySettles(page);
+  const search = page.getByLabel("Suchen");
+  await search.fill(marker);
+  await expect(search).toHaveValue(marker);
   await expect(page.getByRole("heading", { name: "Später (2)" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Projekte (1)" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Einzelaufgaben (1)" })).toBeVisible();
@@ -188,8 +246,10 @@ test("Later task actions confirm in-view and are disabled after a stale task rea
   expect(response.status()).toBe(201);
   const task = await response.json();
 
-  await page.goto("/#/projects");
-  await page.getByLabel("Suchen").fill(marker);
+  await openProjectsAfterIdentitySettles(page);
+  const search = page.getByLabel("Suchen");
+  await search.fill(marker);
+  await expect(search).toHaveValue(marker);
   await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
   const row = page.locator(`[data-workitem-id="${task.id}"]`);
   await row.getByRole("button", { name: task.title }).click();
@@ -266,8 +326,10 @@ test("grouped Later completion owns one child decision and preserves descendants
   });
   expect(tagOther.ok()).toBe(true);
 
-  await page.goto("/#/projects");
-  await page.getByLabel("Suchen").fill(marker);
+  await openProjectsAfterIdentitySettles(page);
+  const search = page.getByLabel("Suchen");
+  await search.fill(marker);
+  await expect(search).toHaveValue(marker);
   await expect(page.getByRole("heading", { name: "Später (2)" })).toBeVisible();
   await page.getByRole("button", { name: /Gruppierung.*Keine/ }).click();
   await page.getByRole("group", { name: "Gruppieren nach" })
@@ -338,8 +400,10 @@ for (const filteredBy of ["search", "owner scope"] as const) {
       expect(childResponse.status()).toBe(201);
       const child = await childResponse.json();
 
-      await page.goto("/#/projects");
-      await page.getByLabel("Suchen").fill(marker);
+      await openProjectsAfterIdentitySettles(page);
+      const search = page.getByLabel("Suchen");
+      await search.fill(marker);
+      await expect(search).toHaveValue(marker);
       const later = page.getByRole("heading", { name: "Später (1)" });
       await expect(later).toBeVisible();
       const laterSection = page.locator('[data-project-section="later"]');
@@ -390,3 +454,61 @@ for (const filteredBy of ["search", "owner scope"] as const) {
     });
   }
 }
+
+test("the Later row status rail prompts before cancelling a filtered parent", async ({ page, isMobile }) => {
+  const marker = randomUUID();
+  const parentResponse = await page.request.post("/api/tasks", {
+    data: { title: `Deferred rail parent ${marker}`, status: "someday" },
+  });
+  expect(parentResponse.status()).toBe(201);
+  const parent = await parentResponse.json();
+  const childResponse = await page.request.post(`/api/tasks/${parent.id}/children`, {
+    data: { title: `Hidden rail child ${randomUUID()}`, status: "actionable" },
+  });
+  expect(childResponse.status()).toBe(201);
+  const child = await childResponse.json();
+
+  await openProjectsAfterIdentitySettles(page);
+  const search = page.getByLabel("Suchen");
+  await search.fill(marker);
+  await expect(search).toHaveValue(marker);
+  await expect(page.getByRole("heading", { name: "Später (1)" })).toBeVisible();
+  await expect(page.getByText(child.title)).toHaveCount(0);
+
+  const row = page.locator(`[data-workitem-id="${parent.id}"]`).first();
+  await expect(row).toBeVisible();
+  let cancelRequests = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" &&
+        new URL(request.url()).pathname === `/api/tasks/${parent.id}/cancel`) {
+      cancelRequests += 1;
+    }
+  });
+  const cancelFromRow = async () => {
+    await openTaskStatusRail(page, row, isMobile);
+    await row.getByRole("group", { name: "Status" })
+      .getByRole("button", { name: "Verworfen", exact: true }).click();
+  };
+  await cancelFromRow();
+  let prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+  await expect(prompt).toHaveCount(1);
+  await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+  await expect(prompt).toHaveCount(0);
+  expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status).toBe("someday");
+  expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
+  expect(cancelRequests).toBe(0);
+
+  await cancelFromRow();
+  prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+  await expect(prompt).toHaveCount(1);
+  const mutation = page.waitForResponse(response =>
+    response.request().method() === "POST" &&
+    new URL(response.url()).pathname === `/api/tasks/${parent.id}/cancel`,
+  );
+  await prompt.getByRole("button", { name: /Nur diese Aufgabe verwerfen/ }).click();
+  expect((await mutation).ok()).toBe(true);
+  await expect(prompt).toHaveCount(0);
+  await expect.poll(() => cancelRequests).toBe(1);
+  expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status).toBe("cancelled");
+  expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("actionable");
+});
