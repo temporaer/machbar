@@ -432,6 +432,66 @@ async def test_state_change_pushes_complete_snapshot(hass):
     await publisher.async_stop()
 
 
+async def test_boolean_transition_while_away_precedes_quiet_home_entry(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set("zone.home", "0", {"friendly_name": "Home"})
+    hass.states.async_set("person.alex", "not_home", {"friendly_name": "Alex"})
+    hass.states.async_set("input_boolean.pv_surplus", "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "origin": "https://machbar.example",
+            "token": "secret-token",
+            "instanceId": "instance-1",
+            "protocolVersion": 4,
+        },
+        options={
+            CONF_BOOLEAN_CONTEXTS: [
+                {
+                    "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                    "entity_id": source.entity_id,
+                    "source_registry_id": source.id,
+                    "name": "PV surplus",
+                    "applicability": "household",
+                    "person_entity_id": None,
+                    "notify_on_available": True,
+                }
+            ]
+        },
+    )
+    snapshots = []
+
+    async def push(snapshot):
+        snapshots.append(snapshot)
+
+    publisher = SnapshotPublisher(hass, entry)
+    with (
+        patch("custom_components.machbar.client.MachbarClient.push_snapshot", side_effect=push),
+        patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.05),
+    ):
+        await publisher.async_start()
+        hass.states.async_set("input_boolean.pv_surplus", "on")
+        await asyncio.sleep(0.01)
+        hass.states.async_set(
+            "person.alex",
+            "home",
+            {"friendly_name": "Alex", "in_zones": ["zone.home"]},
+        )
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        await publisher.async_stop()
+
+    assert [
+        (
+            snapshot["booleanContexts"][0]["state"],
+            snapshot["people"][0]["contexts"],
+        )
+        for snapshot in snapshots[1:]
+    ] == [("on", []), ("on", ["zone.home"])]
+
+
 async def test_unload_cleans_up_listener_and_pending_push(hass):
     """Unloading prevents queued and future events from being published."""
     hass.states.async_set("zone.home", "0")
