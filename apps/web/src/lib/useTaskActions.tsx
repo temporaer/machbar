@@ -16,6 +16,7 @@ export type PendingAction = "complete" | "cancel";
 export interface TaskCommandEligibility {
   id: symbol;
   active: boolean;
+  feedbackActive?: boolean;
 }
 type WithoutExpectedRevision<T> = T extends unknown ? Omit<T, "expectedRevision"> : never;
 const CompletionFeedbackOwnerContext = createContext<CompletionFeedbackOwner | null>(null);
@@ -132,7 +133,8 @@ function useTaskActionsState() {
         return committedRefreshOptions;
       },
       onCommitted: () => {
-        if (commandEligibility && !commandEligibility.active && !committedRefreshOptions?.deferQuery) return;
+        if (commandEligibility && !(commandEligibility.feedbackActive ?? commandEligibility.active) &&
+          !committedRefreshOptions?.deferQuery) return;
         if (observer && completionFeedbackOwner &&
           completionFeedback.current.get(completionFeedbackOwner) === observer) {
           observer.onCommitted({
