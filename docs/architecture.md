@@ -917,7 +917,9 @@ routes use Bearer authentication and cannot substitute for browser sessions.
 Protocol 4 adds explicitly allowlisted boolean registrations and tri-state
 observations without sending signal entity IDs or arbitrary attributes;
 protocol 3 continues to update zones and people but cannot alter boolean
-registrations.
+registrations. New snapshot observations outside the accepted freshness window
+are rejected distinctly; duplicate and replayed observations remain no-op
+acknowledgements.
 Geographic zones remain automatic, with `zone.home` quiet. Boolean contexts
 carry household or selected-person applicability and explicit notification
 policy. `Graph` resolves stable requirements; availability evaluates each

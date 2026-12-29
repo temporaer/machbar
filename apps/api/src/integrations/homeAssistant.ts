@@ -232,10 +232,16 @@ export function applyHomeAssistantSnapshot(
       ? (JSON.parse(integration.capabilitiesJson) as { snapshotObservedAt?: string }).snapshotObservedAt
       : undefined;
     if (
-      !isFresh(snapshot.observedAt, now) ||
-      (previousObservedAt !== undefined && observedAt <= new Date(previousObservedAt).getTime())
+      previousObservedAt !== undefined &&
+      observedAt <= new Date(previousObservedAt).getTime()
     ) {
       return;
+    }
+    if (!isFresh(snapshot.observedAt, now)) {
+      throw AppError.badRequest(
+        "snapshot_observation_out_of_window",
+        "The Home Assistant snapshot observation is outside the accepted time window.",
+      );
     }
     const priorContexts = tx
       .select()
@@ -575,18 +581,53 @@ export function applyHomeAssistantSnapshot(
       .run();
 
     if (entryPairs.size > 0) {
-      const graph = Graph.load(txDb);
       const timezone = householdTimezone(txDb);
-      const notificationSelection = createAgendaSelection(graph, {
-        now: now.toISOString(),
-        executionDate: householdToday(txDb, now),
-        householdTimezone: timezone,
-      });
+      const executionDate = householdToday(txDb, now);
+      const nowInstant = now.toISOString();
+      const graphs = new Map<number, Graph>();
+      const selections = new Map<
+        number,
+        {
+          household: ReturnType<typeof createAgendaSelection>;
+          work: ReturnType<typeof createAgendaSelection>;
+        }
+      >();
+      for (const memberId of new Set(
+        [...entryPairs.values()].map(({ memberId }) => memberId),
+      )) {
+        const graph = Graph.load(txDb, executionDate, memberId, nowInstant);
+        const selectionOptions = {
+          now: nowInstant,
+          executionDate,
+          householdTimezone: timezone,
+          memberId,
+          contextAvailability: (task: Task) =>
+            contextAvailabilityForMember(
+              txDb,
+              task.effectiveContexts,
+              memberId,
+              now,
+            ),
+        };
+        graphs.set(memberId, graph);
+        selections.set(memberId, {
+          household: createAgendaSelection(graph, {
+            ...selectionOptions,
+            scope: "mine",
+          }),
+          work: createAgendaSelection(graph, {
+            ...selectionOptions,
+            scope: "work",
+          }),
+        });
+      }
       const notifications = new Map<
         string,
         { memberId: number; task: Task; contexts: Map<number, PhysicalContext> }
       >();
       for (const { contextId, memberId } of entryPairs.values()) {
+        const graph = graphs.get(memberId)!;
+        const memberSelections = selections.get(memberId)!;
         for (const task of graph.tasksById.values()) {
           const triggerContext = task.effectiveContexts.find(
             (item) => item.id === contextId,
@@ -601,9 +642,10 @@ export function applyHomeAssistantSnapshot(
             (task.scope === "work" && task.effectiveOwnerId !== memberId) ||
             !task.effectiveContexts.some((item) => item.id === contextId) ||
             (triggerContext.kind === "boolean" &&
-              (!notificationSelection.isOperationalTask(task) ||
-                !notificationSelection.isScheduledDateEligible(task) ||
-                !notificationSelection.isWindowAvailable(task))) ||
+              !(task.scope === "work"
+                ? memberSelections.work
+                : memberSelections.household
+              ).isExecutableWork(task)) ||
             contextAvailabilityForMember(
               txDb,
               task.effectiveContexts,

@@ -172,6 +172,7 @@
       "entity_missing": "Die ausgewählte Entität ist nicht vorhanden.",
       "entity_unregistered": "Wähle eine Entität mit stabiler Home-Assistant-Entitätsregister-Identität.",
       "duplicate_entity": "Diese Entität ist bereits registriert oder stillgelegt. Stelle ihren Kontext wieder her oder bearbeite ihn.",
+      "source_changed": "Die Quelle wurde geändert, während dieses Formular geöffnet war. Bestätige die neue Bindung an diesen Kontext.",
       "person_required": "Wähle eine Home-Assistant-Person aus.",
       "person_missing": "Die ausgewählte Home-Assistant-Person ist nicht vorhanden.",
       "person_not_applicable": "Wähle nur für einen persönlichen Kontext eine Person aus.",

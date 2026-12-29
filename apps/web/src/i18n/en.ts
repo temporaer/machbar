@@ -1829,6 +1829,7 @@ When the person ends the reflection, provide a concise human-readable summary an
   apiErrorMessages: {
     home_assistant_not_connected: "Home Assistant is not connected.",
     home_assistant_protocol_outdated: "Update the Home Assistant integration.",
+    snapshot_observation_out_of_window: "The Home Assistant snapshot observation is outside the accepted time window.",
     ai_task_not_configured: "No AI Task entity is configured.",
     ai_task_attachments_unsupported: "This AI Task entity does not support attachments.",
     ai_task_failed: "Analysis failed.",

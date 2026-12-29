@@ -374,15 +374,80 @@ async def test_publisher_retries_failed_snapshot_with_bounded_delay(hass, entity
         await publisher.async_stop()
 
 
+async def test_events_and_heartbeat_preserve_retry_head_and_backoff(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
+    publisher = SnapshotPublisher(hass, entry)
+    with (
+        patch(
+            "custom_components.machbar.client.MachbarClient.push_snapshot",
+            AsyncMock(),
+        ),
+        patch("custom_components.machbar.SNAPSHOT_RETRY_INITIAL_SECONDS", 60),
+        patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.01),
+    ):
+        await publisher.async_start()
+        push = AsyncMock(side_effect=[CannotConnect(), None, None, None])
+        publisher._async_push = push
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.03)
+        await hass.async_block_till_done()
+        original_head = publisher._queued_snapshots[0]
+        retry_callback = publisher._cancel_retry
+        assert retry_callback is not None
+
+        hass.states.async_set("person.alex", "home")
+        await hass.async_block_till_done()
+        assert publisher._cancel_retry is retry_callback
+        assert publisher._queued_snapshots[0] is original_head
+        publisher._scheduled_refresh(None)
+        assert publisher._cancel_retry is retry_callback
+        assert publisher._queued_snapshots[0] is original_head
+        assert publisher._queued_snapshots[-1]["observedAt"] > original_head["observedAt"]
+        assert publisher._queued_snapshots[-1]["allowTransitionNotifications"] is False
+
+        retry_callback()
+        publisher._cancel_retry = None
+        publisher._scheduled_retry(None)
+        await hass.async_block_till_done()
+        assert push.await_count == 4
+        assert push.await_args_list[0].args[0] == push.await_args_list[1].args[0]
+        assert push.await_args_list[3].args[0]["allowTransitionNotifications"] is False
+        assert push.await_args_list[3].args[0]["observedAt"] > original_head["observedAt"]
+        await publisher.async_stop()
+
+
 async def test_refresh_flushes_pending_debounce(hass):
     """A stream of events cannot indefinitely postpone the freshness refresh."""
-    hass.states.async_set("person.alex", "home")
+    hass.states.async_set("zone.home", "0", {"friendly_name": "Home"})
+    hass.states.async_set(
+        "person.alex", "home", {"friendly_name": "Alex", "in_zones": ["zone.home"]}
+    )
     publisher = SnapshotPublisher(hass, _entry())
     push = AsyncMock()
     with patch("custom_components.machbar.client.MachbarClient.push_snapshot", push):
         await publisher.async_start()
         push.reset_mock()
-        hass.states.async_set("person.alex", "away")
+        hass.states.async_set(
+            "person.alex", "away", {"friendly_name": "Alex", "in_zones": []}
+        )
         await hass.async_block_till_done()
         assert publisher._cancel_scheduled is not None
         publisher._scheduled_refresh(None)
@@ -512,6 +577,116 @@ async def test_boolean_transition_while_away_precedes_quiet_home_entry(hass, ent
         for snapshot in snapshots[1:]
     ] == [("on", []), ("on", ["zone.home"])]
     assert snapshots[1]["observedAt"] < snapshots[2]["observedAt"]
+
+
+async def test_new_relevant_entity_preserves_queued_boolean_transition(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
+    snapshots = []
+    publisher = SnapshotPublisher(hass, entry)
+    with (
+        patch(
+            "custom_components.machbar.client.MachbarClient.push_snapshot",
+            AsyncMock(side_effect=lambda snapshot: snapshots.append(snapshot)),
+        ),
+        patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.05),
+    ):
+        await publisher.async_start()
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.005)
+        hass.states.async_set("person.alex", "home")
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        await publisher.async_stop()
+
+    assert [
+        (
+            snapshot["booleanContexts"][0]["state"],
+            snapshot["allowTransitionNotifications"],
+        )
+        for snapshot in snapshots[1:]
+    ] == [("on", True), ("on", False)]
+
+
+async def test_registry_change_appends_quiet_baseline_after_queued_transition(
+    hass, entity_registry
+):
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    added_source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "battery", suggested_object_id="battery_ready"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    hass.states.async_set(added_source.entity_id, "off")
+    registration = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+        "entity_id": source.entity_id,
+        "source_registry_id": source.id,
+        "name": "PV surplus",
+        "applicability": "household",
+        "person_entity_id": None,
+        "notify_on_available": True,
+    }
+    added_registration = {
+        **registration,
+        "id": "bb2c28e0-ccbd-4cb0-bc9f-b2be6bd498d4",
+        "entity_id": added_source.entity_id,
+        "source_registry_id": added_source.id,
+        "name": "Battery ready",
+        "notify_on_available": False,
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={CONF_BOOLEAN_CONTEXTS: [registration]},
+    )
+    entry.add_to_hass(hass)
+    snapshots = []
+    publisher = SnapshotPublisher(hass, entry)
+    with (
+        patch(
+            "custom_components.machbar.client.MachbarClient.push_snapshot",
+            AsyncMock(side_effect=lambda snapshot: snapshots.append(snapshot)),
+        ),
+        patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.05),
+    ):
+        await publisher.async_start()
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.005)
+        hass.config_entries.async_update_entry(
+            entry, options={CONF_BOOLEAN_CONTEXTS: [registration, added_registration]}
+        )
+        publisher._registry_changed(Event("entity_registry_updated", {}))
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        await publisher.async_stop()
+
+    assert snapshots[1]["booleanContexts"][0]["state"] == "on"
+    assert snapshots[1]["allowTransitionNotifications"] is True
+    assert len(snapshots[1]["booleanContexts"]) == 1
+    assert snapshots[2]["allowTransitionNotifications"] is False
+    assert [context["state"] for context in snapshots[2]["booleanContexts"]] == [
+        "on",
+        "off",
+    ]
 
 
 async def test_boolean_unknown_recovery_is_published_quietly(hass, entity_registry):

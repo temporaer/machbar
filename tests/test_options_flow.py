@@ -314,8 +314,161 @@ async def test_manager_unbound_same_id_requires_explicit_repair(hass, entity_reg
         entity_registry.async_update_entity(replacement.entity_id, new_entity_id=source.entity_id)
         hass.states.async_set(source.entity_id, "on")
         result = await edit(False)
-        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"]["entity_id"] == "source_changed"
         assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == source.id
         result = await edit(True)
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == replacement.id
+
+
+async def test_manager_reconfirms_reused_source_identity_before_rebinding(hass, entity_registry):
+    source = entity_registry.async_get_or_create(
+        "binary_sensor", "example", "solar", suggested_object_id="solar"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    registration = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+        "entity_id": source.entity_id,
+        "source_registry_id": source.id,
+        "name": "Solar",
+        "applicability": "household",
+        "person_entity_id": None,
+        "notify_on_available": False,
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "http://x", "token": "t"},
+        options={CONF_BOOLEAN_CONTEXTS: [registration]},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.machbar.async_setup_entry", AsyncMock(return_value=True)):
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(
+            menu["flow_id"], {"next_step_id": "contexts"}
+        )
+        await hass.config_entries.options.async_configure(
+            menu["flow_id"], {"next_step_id": "edit_context"}
+        )
+        await hass.config_entries.options.async_configure(
+            menu["flow_id"], {"registration_id": registration["id"]}
+        )
+
+        original_entity_id = source.entity_id
+        entity_registry.async_update_entity(
+            original_entity_id, new_entity_id="binary_sensor.renamed"
+        )
+        hass.states.async_remove(original_entity_id)
+        hass.states.async_set("binary_sensor.renamed", "off")
+        replacement = entity_registry.async_get_or_create(
+            "binary_sensor", "replacement", "solar", suggested_object_id="other"
+        )
+        entity_registry.async_update_entity(
+            replacement.entity_id, new_entity_id=original_entity_id
+        )
+        hass.states.async_set(original_entity_id, "on")
+
+        fields = {
+            "entity_id": original_entity_id,
+            "name": "Solar updated",
+            "applicability": "household",
+            "notify_on_available": False,
+        }
+        result = await hass.config_entries.options.async_configure(
+            menu["flow_id"], fields
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"]["entity_id"] == "source_changed"
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0] == registration
+
+        result = await hass.config_entries.options.async_configure(
+            menu["flow_id"], {**fields, "confirm_source": True}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == replacement.id
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["id"] == registration["id"]
+
+
+async def test_stale_remove_and_restore_selections_abort_without_changing_options(hass):
+    registration = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+        "entity_id": "binary_sensor.solar",
+        "name": "Solar",
+        "applicability": "household",
+        "person_entity_id": None,
+        "notify_on_available": False,
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "http://x", "token": "t"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [registration],
+            CONF_RETIRED_BOOLEAN_CONTEXTS: [dict(registration)],
+        },
+    )
+    entry.add_to_hass(hass)
+    remove_flow = MachbarOptionsFlow(entry)
+    remove_flow.hass = hass
+    await remove_flow.async_step_remove_context()
+    hass.config_entries.async_update_entry(
+        entry,
+        options={**entry.options, CONF_BOOLEAN_CONTEXTS: []},
+    )
+    remove_result = await remove_flow.async_step_remove_context(
+        {"registration_id": registration["id"]}
+    )
+    assert remove_result["type"] is FlowResultType.ABORT
+    assert entry.options[CONF_RETIRED_BOOLEAN_CONTEXTS] == [registration]
+
+    restore_flow = MachbarOptionsFlow(entry)
+    restore_flow.hass = hass
+    await restore_flow.async_step_restore_context()
+    hass.config_entries.async_update_entry(
+        entry,
+        options={**entry.options, CONF_RETIRED_BOOLEAN_CONTEXTS: []},
+    )
+    restore_result = await restore_flow.async_step_restore_context(
+        {"registration_id": registration["id"]}
+    )
+    assert restore_result["type"] is FlowResultType.ABORT
+    assert entry.options[CONF_BOOLEAN_CONTEXTS] == []
+
+
+async def test_reused_entity_id_is_not_a_duplicate_of_a_deleted_bound_source(
+    hass, entity_registry
+):
+    source = entity_registry.async_get_or_create(
+        "binary_sensor", "replacement", "solar", suggested_object_id="reused"
+    )
+    hass.states.async_set(source.entity_id, "on")
+    retired = {
+        "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+        "entity_id": source.entity_id,
+        "source_registry_id": "deleted-registry-identity",
+        "name": "Old solar",
+        "applicability": "household",
+        "person_entity_id": None,
+        "notify_on_available": False,
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "http://x", "token": "t"},
+        options={CONF_RETIRED_BOOLEAN_CONTEXTS: [retired]},
+    )
+    flow = MachbarOptionsFlow(entry)
+    flow.hass = hass
+
+    result = await flow.async_step_add_context(
+        {
+            "entity_id": source.entity_id,
+            "name": "Replacement solar",
+            "applicability": "household",
+            "notify_on_available": False,
+        }
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    active = result["data"][CONF_BOOLEAN_CONTEXTS][0]
+    assert active["entity_id"] == source.entity_id
+    assert active["source_registry_id"] == source.id
+    assert result["data"][CONF_RETIRED_BOOLEAN_CONTEXTS] == [retired]

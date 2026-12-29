@@ -13,7 +13,11 @@ from unittest.mock import patch
 import aiohttp
 import pytest
 
-from custom_components.machbar.client import MachbarClient, InvalidAuth
+from custom_components.machbar.client import (
+    ApplicationError,
+    InvalidAuth,
+    MachbarClient,
+)
 from custom_components.machbar import SnapshotPublisher
 from custom_components.machbar.const import CONF_BOOLEAN_CONTEXTS, DOMAIN, PROTOCOL_VERSION
 from custom_components.machbar.snapshot import build_snapshot
@@ -99,6 +103,82 @@ async def test_python_client_rejects_real_api_invalid_auth(live_api):
     client = MachbarClient(session, origin, "invalid_test_token")
     with pytest.raises(InvalidAuth):
         await client.next_request(0)
+
+
+async def test_publisher_recovers_from_clock_skew_against_live_api(
+    live_api, hass, entity_registry
+):
+    session, origin = live_api
+    async with session.post(
+        origin + "/api/integrations/home-assistant/pairing-code", json={}
+    ) as response:
+        code = (await response.json())["code"]
+    pairing = await MachbarClient(session, origin).pair(code)
+    source = entity_registry.async_get_or_create(
+        "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
+    )
+    hass.states.async_set(source.entity_id, "off")
+    registration_id = "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "origin": origin,
+            "token": pairing["token"],
+            "instanceId": "clock-test",
+            "protocolVersion": PROTOCOL_VERSION,
+        },
+        options={
+            CONF_BOOLEAN_CONTEXTS: [{
+                "id": registration_id,
+                "entity_id": source.entity_id,
+                "source_registry_id": source.id,
+                "name": "PV surplus",
+                "applicability": "household",
+                "person_entity_id": None,
+                "notify_on_available": True,
+            }]
+        },
+    )
+    errors = []
+    with patch(
+        "custom_components.machbar.async_get_clientsession",
+        return_value=session,
+    ), patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.01):
+        publisher = SnapshotPublisher(hass, entry)
+        await publisher.async_start()
+        original_push = publisher._client.push_snapshot
+
+        async def record_rejection(snapshot):
+            try:
+                await original_push(snapshot)
+            except ApplicationError as error:
+                errors.append(error.error_code)
+                raise
+
+        publisher._client.push_snapshot = record_rejection
+        publisher._snapshot_clock[publisher._clock_key] = int(
+            datetime.now(UTC).timestamp() * 1000
+        ) + 24 * 60 * 60 * 1000
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.08)
+        await hass.async_block_till_done()
+
+        assert errors == ["snapshot_observation_out_of_window"]
+        assert publisher._cancel_retry is None
+        assert not publisher._queued_snapshots
+        assert publisher._snapshot_clock[publisher._clock_key] < int(
+            datetime.now(UTC).timestamp() * 1000
+        ) + 60_000
+        async with session.get(
+            origin + "/api/integrations/home-assistant/status"
+        ) as response:
+            status = await response.json()
+        assert next(
+            context
+            for context in status["contexts"]
+            if context["externalId"] == f"ha-boolean:{registration_id}"
+        )["state"] == "on"
+        await publisher.async_stop()
 
 
 async def test_invalid_legacy_names_do_not_block_real_snapshot_ingestion(live_api, hass):

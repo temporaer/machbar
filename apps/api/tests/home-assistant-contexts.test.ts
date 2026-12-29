@@ -118,6 +118,87 @@ describe("Home Assistant physical contexts", () => {
     expect(ctx.handle.db.select().from(schema.physicalContexts).all()).toEqual(before);
   });
 
+  it("reports skewed snapshots and accepts a corrected observation without re-pairing", async () => {
+    const token = (await connect()).token;
+    const base = Date.now();
+    const snapshot = (time: number, name: string) => ({
+      protocolVersion: 4,
+      observedAt: new Date(time).toISOString(),
+      allowTransitionNotifications: false,
+      contexts: [{ externalId: "zone.home", name, notifyOnAvailable: false }],
+      people: [],
+      booleanContexts: [],
+      intake: {
+        aiTask: {
+          entityId: null,
+          state: "not_configured",
+          supportsAttachments: false,
+        },
+        calendar: { entityId: null, state: "not_configured" },
+      },
+    });
+
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          snapshot(base, "Home"),
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+    const lastUpdateAt = ctx.handle.db
+      .select()
+      .from(schema.homeAssistantIntegrations)
+      .get()!.lastUpdateAt;
+    const skewed = await post(
+      "/api/integrations/home-assistant/context",
+      snapshot(base + 6 * 60_000, "Skewed"),
+      token,
+    );
+    expect(skewed.statusCode).toBe(400);
+    expect(skewed.json().error.code).toBe(
+      "snapshot_observation_out_of_window",
+    );
+    expect(
+      ctx.handle.db.select().from(schema.homeAssistantIntegrations).get()!
+        .lastUpdateAt,
+    ).toBe(lastUpdateAt);
+
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          snapshot(base + 1000, "Corrected"),
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.physicalContexts)
+        .where(eq(schema.physicalContexts.externalId, "zone.home"))
+        .get()!.name,
+    ).toBe("Corrected");
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          snapshot(base, "Replay"),
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+    expect(
+      ctx.handle.db
+        .select()
+        .from(schema.physicalContexts)
+        .where(eq(schema.physicalContexts.externalId, "zone.home"))
+        .get()!.name,
+    ).toBe("Corrected");
+  });
+
   it("accepts fresh observations after re-pairing when the previous clock was ahead", async () => {
     const first = await connect();
     const id = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
@@ -850,6 +931,35 @@ describe("Home Assistant physical contexts", () => {
       contextInheritanceMode: "explicit",
       contextIds: [home.id, solar.id],
     })).json();
+    const clarificationTask = (await post("/api/tasks", {
+      title: "Unclarified solar",
+      status: "actionable",
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit",
+      contextIds: [home.id, solar.id],
+    })).json();
+    await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/tasks/${clarificationTask.id}`,
+      payload: {
+        needsClarification: true,
+        expectedRevision: clarificationTask.revision,
+      },
+    });
+    const containerTask = (await post("/api/tasks", {
+      title: "Container solar",
+      status: "actionable",
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit",
+      contextIds: [home.id, solar.id],
+    })).json();
+    await ctx.app.inject({
+      method: "POST",
+      url: `/api/tasks/${containerTask.id}/children`,
+      payload: { title: "Unclarified child", needsClarification: true },
+    });
 
     expect((await snapshot("on", ["zone.home"], true)).statusCode).toBe(204);
     expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(expect.arrayContaining([
@@ -873,6 +983,8 @@ describe("Home Assistant physical contexts", () => {
       .map(({ entityId }) => entityId);
     expect(notificationEntityIds).not.toContain(futureTask.id);
     expect(notificationEntityIds).not.toContain(closedWindowTask.id);
+    expect(notificationEntityIds).not.toContain(clarificationTask.id);
+    expect(notificationEntityIds).not.toContain(containerTask.id);
     await snapshot("on", ["zone.home"], true);
     await snapshot("on", ["zone.shop"], true);
     await snapshot("off", ["zone.shop"], true);

@@ -1777,6 +1777,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   apiErrorMessages: {
     home_assistant_not_connected: "Home Assistant ist nicht verbunden.",
     home_assistant_protocol_outdated: "Aktualisiere die Home-Assistant-Integration.",
+    snapshot_observation_out_of_window: "Die Beobachtungszeit des Home-Assistant-Snapshots liegt außerhalb des zulässigen Zeitfensters.",
     ai_task_not_configured: "Kein AI-Task-Entity konfiguriert.",
     ai_task_attachments_unsupported: "Diese AI-Task-Entity unterstützt keine Anhänge.",
     ai_task_failed: "Die Analyse ist fehlgeschlagen.",

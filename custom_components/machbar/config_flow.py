@@ -111,6 +111,8 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
     def __init__(self, entry: config_entries.ConfigEntry) -> None:
         self._entry = entry
         self._selected_context_id: str | None = None
+        self._selected_source_entity_id: str | None = None
+        self._selected_source_registry_id: str | None = None
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         return self.async_show_menu(
@@ -260,6 +262,8 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
     def _context_form(
         self,
         context: dict[str, Any] | None = None,
+        *,
+        confirm_source_required: bool = False,
     ) -> vol.Schema:
         defaults = context or {}
         fields = {
@@ -290,7 +294,10 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                     default=defaults.get("notify_on_available", False),
                 ): selector.BooleanSelector(),
             }
-        if context is not None and source_entity_id(self.hass, context) is None:
+        if context is not None and (
+            confirm_source_required
+            or source_entity_id(self.hass, context) is None
+        ):
             fields[vol.Optional("confirm_source", default=False)] = selector.BooleanSelector()
         return vol.Schema(fields)
 
@@ -320,9 +327,20 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
             errors["entity_id"] = "entity_missing"
         elif selecting_source and er.async_get(self.hass).async_get(entity_id) is None:
             errors["entity_id"] = "entity_unregistered"
+        selected_source = er.async_get(self.hass).async_get(entity_id)
         if any(
-            (source_entity_id(self.hass, existing) or existing.get("entity_id")) == entity_id
-            and existing.get("id") != (previous or {}).get("id")
+            existing.get("id") != (previous or {}).get("id")
+            and (
+                (
+                    existing.get("source_registry_id")
+                    and selected_source is not None
+                    and existing["source_registry_id"] == selected_source.id
+                )
+                or (
+                    not existing.get("source_registry_id")
+                    and existing.get("entity_id") == entity_id
+                )
+            )
             for existing in contexts + retired
         ):
             errors["entity_id"] = "duplicate_entity"
@@ -378,6 +396,22 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         if self._selected_context_id is None:
             if user_input is not None:
                 self._selected_context_id = user_input["registration_id"]
+                selected = next(
+                    (
+                        context
+                        for context in contexts
+                        if context["id"] == self._selected_context_id
+                    ),
+                    None,
+                )
+                if selected is not None:
+                    self._selected_source_entity_id = (
+                        source_entity_id(self.hass, selected)
+                        or selected.get("entity_id")
+                    )
+                    self._selected_source_registry_id = selected.get(
+                        "source_registry_id"
+                    )
             else:
                 return self.async_show_form(
                     step_id="edit_context",
@@ -411,6 +445,8 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
         )
         if current is None:
             self._selected_context_id = None
+            self._selected_source_entity_id = None
+            self._selected_source_registry_id = None
             return self.async_abort(reason="context_not_found")
         if user_input is not None and "entity_id" in user_input:
             errors = self._valid_context_input(
@@ -419,14 +455,24 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                 contexts=contexts,
                 retired=retired,
             )
+            selected_source = er.async_get(self.hass).async_get(
+                user_input["entity_id"]
+            )
+            selected_registry_id = selected_source.id if selected_source else None
+            if (
+                self._selected_source_registry_id is not None
+                and user_input["entity_id"] == self._selected_source_entity_id
+                and selected_registry_id != self._selected_source_registry_id
+                and not user_input.get("confirm_source", False)
+            ):
+                errors["entity_id"] = "source_changed"
             if not errors:
                 old_source = source_entity_id(self.hass, current)
-                selected_source = user_input["entity_id"]
-                if selected_source != (old_source or current["entity_id"]) or user_input.get("confirm_source", False):
-                    source = er.async_get(self.hass).async_get(selected_source)
-                    current["source_registry_id"] = source.id if source else None
+                selected_entity_id = user_input["entity_id"]
+                if selected_entity_id != (old_source or current["entity_id"]) or user_input.get("confirm_source", False):
+                    current["source_registry_id"] = selected_registry_id
                 current.update(
-                    entity_id=user_input["entity_id"],
+                    entity_id=selected_entity_id,
                     name=user_input["name"].strip(),
                     applicability=user_input["applicability"],
                     person_entity_id=(
@@ -437,12 +483,17 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                     notify_on_available=user_input["notify_on_available"],
                 )
                 self._selected_context_id = None
+                self._selected_source_entity_id = None
+                self._selected_source_registry_id = None
                 return self._save_contexts(contexts, retired)
         else:
             errors = {}
         return self.async_show_form(
             step_id="edit_context",
-            data_schema=self._context_form(current),
+            data_schema=self._context_form(
+                current,
+                confirm_source_required=errors.get("entity_id") == "source_changed",
+            ),
             errors=errors,
         )
 
@@ -474,10 +525,15 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                 errors={"base": "no_contexts"} if not contexts else {},
             )
         selected = next(
-            context
-            for context in contexts
-            if context["id"] == user_input["registration_id"]
+            (
+                context
+                for context in contexts
+                if context["id"] == user_input["registration_id"]
+            ),
+            None,
         )
+        if selected is None:
+            return self.async_abort(reason="context_not_found")
         contexts.remove(selected)
         retired.append(selected)
         return self._save_contexts(contexts, retired)
@@ -510,10 +566,15 @@ class MachbarOptionsFlow(config_entries.OptionsFlow):
                 errors={"base": "no_retired_contexts"} if not retired else {},
             )
         selected = next(
-            context
-            for context in retired
-            if context["id"] == user_input["registration_id"]
+            (
+                context
+                for context in retired
+                if context["id"] == user_input["registration_id"]
+            ),
+            None,
         )
+        if selected is None:
+            return self.async_abort(reason="context_not_found")
         retired.remove(selected)
         contexts.append(selected)
         return self._save_contexts(contexts, retired)

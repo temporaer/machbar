@@ -30,6 +30,10 @@ class CannotConnect(MachbarError):
 class ApplicationError(MachbarError):
     """Machbar rejected a request that should not be retried unchanged."""
 
+    def __init__(self, error_code: str | None = None) -> None:
+        super().__init__(error_code)
+        self.error_code = error_code
+
 
 class InvalidAuth(MachbarError):
     """Credentials were rejected."""
@@ -173,7 +177,7 @@ class MachbarClient:
             response.release()
             if error_code == "unsupported_protocol_version":
                 raise UnsupportedVersion
-            raise InvalidPairing if not authenticated else ApplicationError
+            raise InvalidPairing if not authenticated else ApplicationError(error_code)
         if response.status == 409 and authenticated:
             response.release()
             raise LeaseLost

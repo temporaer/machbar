@@ -250,6 +250,7 @@ export type ApiErrorCode =
   | "waiting_query_invalid"
   | "inbox_query_invalid"
   | "unsupported_protocol_version"
+  | "snapshot_observation_out_of_window"
   | "home_assistant_not_connected"
   | "home_assistant_protocol_outdated"
   | "ai_task_not_configured"

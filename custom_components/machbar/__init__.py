@@ -21,7 +21,13 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 import voluptuous as vol
 from dataclasses import dataclass
 
-from .client import CannotConnect, InvalidAuth, MachbarClient
+from .client import (
+    ApplicationError,
+    CannotConnect,
+    InvalidAuth,
+    MachbarClient,
+    UnsupportedVersion,
+)
 from .const import (
     CONF_ORIGIN,
     CONF_TOKEN,
@@ -268,7 +274,14 @@ class SnapshotPublisher:
             er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
         )
         try:
-            await self._async_push(initial)
+            try:
+                await self._async_push(initial)
+            except ApplicationError as err:
+                if err.error_code != "snapshot_observation_out_of_window":
+                    raise
+                self._snapshot_clock[self._clock_key] = 0
+                initial = self._reset_projection()
+                await self._async_push(initial)
             if self._queued_snapshots and self._queued_snapshots[0] is initial:
                 self._queued_snapshots.pop(0)
         except BaseException:
@@ -301,12 +314,11 @@ class SnapshotPublisher:
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
         if old_state is None or new_state is None:
-            self._reset_projection()
+            changed = self._enqueue_live_baseline()
         else:
-            self._project_event(entity_id, old_state, new_state)
-        if self._cancel_retry is not None:
-            self._cancel_retry()
-            self._cancel_retry = None
+            changed = self._project_event(entity_id, old_state, new_state)
+        if not changed or self._cancel_retry is not None:
+            return
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
         self._cancel_scheduled = async_call_later(
@@ -329,6 +341,7 @@ class SnapshotPublisher:
         }
         self._people_shadow = {
             person["externalId"]: {
+                "name": person["name"],
                 "state": person["state"],
                 "contexts": list(person["contexts"]),
             }
@@ -384,6 +397,7 @@ class SnapshotPublisher:
         known = state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
         zone_ids = state.attributes.get("in_zones", [])
         return {
+            "name": str(state.attributes.get("friendly_name") or state.name),
             "state": "known" if known else "unknown",
             "contexts": [
                 zone_id
@@ -398,18 +412,19 @@ class SnapshotPublisher:
     def _boolean_value(state: Any) -> str:
         return state.state if state.state in ("on", "off") else "unknown"
 
-    def _project_event(self, entity_id: str, old_state: Any, new_state: Any) -> None:
+    def _project_event(
+        self, entity_id: str, old_state: Any, new_state: Any
+    ) -> bool:
         if self._overflow_recovery:
             self._overflow_dirty = True
-            return
+            return False
         allow_transition = False
         changed = False
         if entity_id.startswith("person."):
             previous = self._person_projection(old_state)
             current = self._person_projection(new_state)
             if self._people_shadow.get(entity_id) != previous:
-                self._reset_projection()
-                return
+                return self._enqueue_live_baseline()
             changed = previous != current
             if previous["state"] == current["state"] == "known":
                 allow_transition = bool(
@@ -422,11 +437,9 @@ class SnapshotPublisher:
             for context in self._source_registrations[entity_id]:
                 registration_id = context.get("id")
                 if not isinstance(registration_id, str):
-                    self._reset_projection()
-                    return
+                    return self._enqueue_live_baseline()
                 if self._boolean_shadow.get(registration_id) != previous:
-                    self._reset_projection()
-                    return
+                    return self._enqueue_live_baseline()
                 self._boolean_shadow[registration_id] = current
                 changed = changed or previous != current
                 allow_transition = allow_transition or (
@@ -434,26 +447,25 @@ class SnapshotPublisher:
                 )
         else:
             if entity_id.startswith("zone."):
-                self._zone_ids = {
-                    state.entity_id for state in self._hass.states.async_all("zone")
-                }
-            self._append_snapshot(False)
-            return
+                return self._enqueue_live_baseline()
+            return self._append_snapshot(False)
         if changed:
-            self._append_snapshot(allow_transition)
+            return self._append_snapshot(allow_transition)
+        return False
 
-    def _append_snapshot(self, allow_transition: bool) -> None:
+    def _append_snapshot(self, allow_transition: bool, *, force: bool = False) -> bool:
         snapshot = self._capture_snapshot(allow_transition)
-        if self._queued_snapshots and self._same_projection(
+        if not force and self._queued_snapshots and self._same_projection(
             self._queued_snapshots[-1], snapshot
         ):
-            return
+            return False
         if len(self._queued_snapshots) >= MAX_QUEUED_SNAPSHOTS:
             self._overflow_baseline = self._reset_projection()
             self._overflow_recovery = True
             self._overflow_dirty = False
-            return
+            return True
         self._queued_snapshots.append(snapshot)
+        return True
 
     @staticmethod
     def _same_projection(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -469,10 +481,10 @@ class SnapshotPublisher:
 
         return normalized(left) == normalized(right)
 
-    def _enqueue_live_baseline(self) -> None:
+    def _enqueue_live_baseline(self, *, force: bool = False) -> bool:
         live_snapshot = build_snapshot(self._hass, self._entry)
         self._seed_projection(live_snapshot)
-        self._append_snapshot(False)
+        return self._append_snapshot(False, force=force)
 
     def _reset_projection_if_stale(self) -> None:
         if not self._queued_snapshots:
@@ -492,7 +504,8 @@ class SnapshotPublisher:
             return
         self._source_registrations = current
         self._source_ids = set(current)
-        self._reset_projection()
+        if not self._enqueue_live_baseline() or self._cancel_retry is not None:
+            return
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
         self._cancel_scheduled = async_call_later(
@@ -504,11 +517,10 @@ class SnapshotPublisher:
         self._cancel_scheduled = None
         if self._stopped:
             return
+        if self._cancel_retry is not None:
+            return
         if not self._queued_snapshots:
             self._append_snapshot(False)
-        if self._cancel_retry is not None:
-            self._cancel_retry()
-            self._cancel_retry = None
         if not self._starting and self._push_task is None:
             self._push_task = self._hass.async_create_task(
                 self._async_push_safely(), f"{DOMAIN} snapshot push", eager_start=False
@@ -520,7 +532,9 @@ class SnapshotPublisher:
             self._cancel_scheduled()
             self._cancel_scheduled = None
         self._reset_projection_if_stale()
-        self._enqueue_live_baseline()
+        self._enqueue_live_baseline(
+            force=self._cancel_retry is not None or self._push_task is not None
+        )
         self._scheduled_push(None)
 
     @callback
@@ -552,12 +566,42 @@ class SnapshotPublisher:
                 snapshot = self._queued_snapshots[0]
                 try:
                     await self._async_push(snapshot)
-                except Exception:
+                except CannotConnect:
                     _LOGGER.warning(
                         "Unable to publish Machbar physical context", exc_info=True
                     )
                     self._schedule_retry()
                     return
+                except ApplicationError as err:
+                    _LOGGER.error(
+                        "Machbar rejected a physical-context snapshot: %s",
+                        err.error_code,
+                    )
+                    if (
+                        self._queued_snapshots
+                        and self._queued_snapshots[0] is snapshot
+                    ):
+                        self._queued_snapshots.pop(0)
+                    if err.error_code == "snapshot_observation_out_of_window":
+                        self._snapshot_clock[self._clock_key] = 0
+                        self._overflow_recovery = False
+                        self._overflow_baseline = None
+                        self._overflow_dirty = False
+                        self._reset_projection()
+                except (InvalidAuth, UnsupportedVersion) as err:
+                    _LOGGER.error("Machbar stopped context publishing: %s", err)
+                    self._stopped = True
+                    self._cancel_callbacks()
+                    if isinstance(err, InvalidAuth):
+                        self._entry.async_start_reauth(self._hass)
+                    return
+                except Exception:
+                    _LOGGER.exception("Unable to publish Machbar physical context")
+                    if (
+                        self._queued_snapshots
+                        and self._queued_snapshots[0] is snapshot
+                    ):
+                        self._queued_snapshots.pop(0)
                 else:
                     if self._queued_snapshots and self._queued_snapshots[0] is snapshot:
                         self._queued_snapshots.pop(0)
@@ -577,9 +621,7 @@ class SnapshotPublisher:
         finally:
             self._push_task = None
 
-    async def async_stop(self) -> None:
-        """Remove listeners and cancel pending work."""
-        self._stopped = True
+    def _cancel_callbacks(self) -> None:
         if self._cancel_listener is not None:
             self._cancel_listener()
             self._cancel_listener = None
@@ -595,6 +637,11 @@ class SnapshotPublisher:
         if self._cancel_retry is not None:
             self._cancel_retry()
             self._cancel_retry = None
+
+    async def async_stop(self) -> None:
+        """Remove listeners and cancel pending work."""
+        self._stopped = True
+        self._cancel_callbacks()
         if self._push_task is not None:
             task = self._push_task
             task.cancel()

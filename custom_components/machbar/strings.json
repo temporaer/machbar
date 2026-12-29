@@ -96,6 +96,7 @@
       "entity_missing": "The selected entity does not exist.",
       "entity_unregistered": "Select an entity with a stable Home Assistant entity registry identity.",
       "duplicate_entity": "This entity is already registered or retired. Restore or edit its existing context.",
+      "source_changed": "The selected source changed while this form was open. Confirm binding it to this context.",
       "person_required": "Select a Home Assistant person.",
       "person_missing": "The selected Home Assistant person does not exist.",
       "person_not_applicable": "Select a person only for a personal context.",
