@@ -104,6 +104,22 @@ describe("project-driver deadline attention", () => {
     ];
   }
 
+  it("places a deep chain of delegated deadlines once without losing its unplanned leaf", async () => {
+    const datedIds: number[] = [];
+    let parentTaskId: number | undefined;
+    for (let index = 0; index < 64; index++) {
+      const node = task(`Deadline ${index}`, { parentTaskId, dueDate: today });
+      datedIds.push(node.id);
+      parentTaskId = node.id;
+    }
+    const leaf = task("Own leaf", { parentTaskId, ownerMemberId: driverId });
+    const week = await weekAgenda(driverId);
+    const dated = week.days.flatMap((day) => day.items).filter((item) => item.role === "task");
+    expect(dated.map((item) => item.id).sort((a, b) => a - b)).toEqual(datedIds);
+    expect(dated.flatMap((item) => taskIds(item.task)).sort((a, b) => a - b)).toEqual(datedIds);
+    expect(week.unplanned.flatMap((item) => taskIds(item.task))).toContain(leaf.id);
+  });
+
   it.each([
     ["owned", false, false],
     ["shared", true, false],

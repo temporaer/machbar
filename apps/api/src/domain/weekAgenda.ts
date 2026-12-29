@@ -11,7 +11,6 @@ import type { Graph, ProjectRecord, TaskRecord } from "./graph.js";
 import {
   createAgendaSelection,
   selectCurrentAvailableWork,
-  taskDescendantIds,
 } from "./agendaSelection.js";
 import {
   pruneProjectForCompiledView,
@@ -98,6 +97,7 @@ function taskSummary(
   attentionDate: string | null,
   delegatedDeadline = false,
   excludedTaskIds: ReadonlySet<number> = new Set(),
+  isAvailable: (task: TaskRecord) => boolean = () => true,
 ): WeekWorkItemSummary {
   const parent =
     task.parentTaskId !== null ? graph.tasksById.get(task.parentTaskId) ?? null : null;
@@ -123,7 +123,10 @@ function taskSummary(
     executable: task.executable,
     stuckReason: null,
     task: {
-      ...pruneReferenceContainers(task, () => true, { excludedSubtrees: excludedTaskIds }),
+      ...pruneReferenceContainers(task, isAvailable, {
+        excludedSubtrees: excludedTaskIds,
+        promoteUnavailableChildren: delegatedDeadline,
+      }),
       ...(delegatedDeadline ? { delegatedDeadline: true } : {}),
     },
     project: null,
@@ -194,6 +197,11 @@ export function buildWeekAgenda(
   const unplanned: WeekWorkItemSummary[] = [];
   const selection = createAgendaSelection(graph, options);
   const placedIds = new Set<number>();
+  const datedTasks: Array<{
+    task: TaskRecord;
+    projection: WeekAttentionProjection;
+    delegatedDeadline: boolean;
+  }> = [];
 
   const place = (
     item: WeekWorkItemSummary,
@@ -223,16 +231,8 @@ export function buildWeekAgenda(
       today,
     );
     if (!projection || !dateSet.has(projection.attentionDate)) continue;
-    place(
-      taskSummary(
-        task,
-        graph,
-        projection.placement,
-        projection.attentionDate,
-        delegatedDeadline,
-      ),
-      projection,
-    );
+    datedTasks.push({ task, projection, delegatedDeadline });
+    placedIds.add(task.id);
   }
 
   const available = selectCurrentAvailableWork(graph, {
@@ -246,36 +246,31 @@ export function buildWeekAgenda(
   });
   const unplannedTasks = [...available.shared, ...available.unscheduled]
     .filter((task) => !placedIds.has(task.id));
-  const delegatedDescendants = new Set(
-    days.flatMap((day) => day.items).flatMap((item) => {
-      const task = item.role === "task" ? graph.tasksById.get(item.id) : undefined;
-      return task && selection.isProjectDriverDeadlineTask(task)
-        ? taskDescendantIds(task) : [];
-    }),
-  );
+  const delegatedDescendants = new Set<number>();
+  const visited = new Set<number>();
+  const pending = datedTasks.filter((item) => item.delegatedDeadline).map((item) => item.task);
+  while (pending.length > 0) {
+    const task = pending.pop()!;
+    if (visited.has(task.id)) continue;
+    visited.add(task.id);
+    for (const child of task.children) {
+      delegatedDescendants.add(child.id);
+      if (!visited.has(child.id)) pending.push(child);
+    }
+  }
   const projectedRootIds = new Set([
     ...placedIds,
     ...unplannedTasks.filter((task) => delegatedDescendants.has(task.id)).map((task) => task.id),
   ]);
 
-  for (const day of days) {
-    for (const item of day.items) {
-      if (item.role !== "task" || !item.task) continue;
-      const task = graph.tasksById.get(item.id);
-      if (!task) continue;
-      const delegated = selection.isProjectDriverDeadlineTask(task);
-      item.task = {
-        ...pruneReferenceContainers(task, delegated
-          ? (child) => selection.matchesOwner(child) && selection.matchesScope(child)
-          : () => true, {
-          excludedSubtrees: delegated ? projectedRootIds : placedIds,
-          promoteUnavailableChildren: delegated,
-        }),
-        ...(delegated
-          ? { delegatedDeadline: true }
-          : {}),
-      };
-    }
+  for (const { task, projection, delegatedDeadline } of datedTasks) {
+    place(taskSummary(
+      task, graph, projection.placement, projection.attentionDate, delegatedDeadline,
+      delegatedDeadline ? projectedRootIds : placedIds,
+      delegatedDeadline
+        ? (child) => selection.matchesOwner(child) && selection.matchesScope(child)
+        : () => true,
+    ), projection);
   }
 
   for (const story of graph.listProjectsWithComputed()) {
