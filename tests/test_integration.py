@@ -113,9 +113,7 @@ def test_snapshot_contains_only_configured_boolean_entities_and_safe_states(hass
             "notifyOnAvailable": False,
             "active": True,
             "state": "on",
-            "observedAt": hass.states.get("binary_sensor.pv_surplus")
-            .last_updated.isoformat()
-            .replace("+00:00", "Z"),
+            "observedAt": snapshot["observedAt"],
         },
         {
             "registrationId": "f1f48dad-e98a-47eb-a464-c18303164596",
@@ -132,6 +130,35 @@ def test_snapshot_contains_only_configured_boolean_entities_and_safe_states(hass
     assert "binary_sensor.pv_surplus" not in str(snapshot)
     assert "api_key" not in str(snapshot)
     assert "latitude" not in str(snapshot)
+
+
+def test_snapshot_refreshes_observation_time_without_a_state_change(hass):
+    """Unchanged source state is re-observed on each bounded snapshot refresh."""
+    hass.states.async_set("binary_sensor.pv_surplus", "on")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "https://machbar.example", "token": "secret-token"},
+        options={
+            CONF_BOOLEAN_CONTEXTS: [
+                {
+                    "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+                    "entity_id": "binary_sensor.pv_surplus",
+                    "name": "PV surplus",
+                    "applicability": "household",
+                    "person_entity_id": None,
+                    "notify_on_available": False,
+                }
+            ]
+        },
+    )
+    source_updated_at = hass.states.get("binary_sensor.pv_surplus").last_updated
+
+    snapshot = build_snapshot(hass, entry)
+
+    assert snapshot["booleanContexts"][0]["observedAt"] == snapshot["observedAt"]
+    assert snapshot["booleanContexts"][0]["observedAt"] != (
+        source_updated_at.isoformat().replace("+00:00", "Z")
+    )
 
 
 async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass):
@@ -179,11 +206,16 @@ async def test_publisher_tracks_registered_sources_and_refreshes_quietly(hass):
         assert push.await_count == 1
         assert push.await_args.args[0]["booleanContexts"][0]["state"] == "on"
         assert push.await_args.args[0]["allowTransitionNotifications"] is True
+        event_observed_at = push.await_args.args[0]["booleanContexts"][0]["observedAt"]
 
         publisher._scheduled_refresh(None)
         await hass.async_block_till_done()
         assert push.await_count == 2
         assert push.await_args.args[0]["allowTransitionNotifications"] is False
+        assert (
+            push.await_args.args[0]["booleanContexts"][0]["observedAt"]
+            > event_observed_at
+        )
         await publisher.async_stop()
     assert publisher._cancel_refresh is None
 

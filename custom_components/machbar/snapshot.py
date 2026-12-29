@@ -33,6 +33,7 @@ def build_snapshot(
     allow_transition_notifications: bool = False,
 ) -> dict[str, Any]:
     """Build a complete snapshot without transmitting coordinates."""
+    snapshot_observed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     zone_states = sorted(
         hass.states.async_all("zone"), key=lambda state: state.entity_id
     )
@@ -109,11 +110,6 @@ def build_snapshot(
             if state is not None and state.state in ("on", "off")
             else "unknown"
         )
-        observed_at = (
-            state.last_updated.isoformat().replace("+00:00", "Z")
-            if state is not None
-            else datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        )
         boolean_contexts.append(
             {
                 "registrationId": registration_id,
@@ -123,13 +119,13 @@ def build_snapshot(
                 "notifyOnAvailable": notify,
                 "active": active,
                 "state": state_value if active else "unknown",
-                "observedAt": observed_at,
+                "observedAt": snapshot_observed_at,
             }
         )
 
     return {
         "protocolVersion": PROTOCOL_VERSION,
-        "observedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "observedAt": snapshot_observed_at,
         "allowTransitionNotifications": allow_transition_notifications,
         "contexts": contexts,
         "people": people,

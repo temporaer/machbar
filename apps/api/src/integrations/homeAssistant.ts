@@ -23,6 +23,7 @@ import { enqueueNotification } from "../notifications/outbox.js";
 export const HOME_ASSISTANT_PROTOCOL_VERSION = 4 as const;
 const PREVIOUS_HOME_ASSISTANT_PROTOCOL_VERSION = 3 as const;
 export const HOME_ASSISTANT_STALE_MS = 30 * 60 * 1_000;
+const HOME_ASSISTANT_MAX_FUTURE_SKEW_MS = 5 * 60 * 1_000;
 const PAIRING_TTL_MS = 10 * 60 * 1_000;
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -620,9 +621,12 @@ function activeIntegration(db: Db) {
 }
 
 function isFresh(value: string | null, now: Date): boolean {
+  if (value === null) return false;
+  const ageMs = now.getTime() - new Date(value).getTime();
   return (
-    value !== null &&
-    now.getTime() - new Date(value).getTime() <= HOME_ASSISTANT_STALE_MS
+    Number.isFinite(ageMs) &&
+    ageMs <= HOME_ASSISTANT_STALE_MS &&
+    ageMs >= -HOME_ASSISTANT_MAX_FUTURE_SKEW_MS
   );
 }
 
@@ -725,7 +729,7 @@ export function homeAssistantStatus(
     workerOnline,
     intake,
     intakeReady:
-      !protocolOutdated &&
+      integration.protocolVersion >= 3 &&
       intake?.aiTask.state === "ok",
   };
 }

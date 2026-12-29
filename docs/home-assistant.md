@@ -1,8 +1,9 @@
 # Home Assistant
 
 Machbar ships a Home Assistant custom integration. Machbar remains a standalone
-service; the integration sends zone and `person.*` state to it and never
-exposes the Machbar UI through Home Assistant. It also provides the narrow,
+service; the integration sends zone and `person.*` state, plus explicitly
+registered boolean entity states, to it and never exposes the Machbar UI through
+Home Assistant. It also provides the narrow,
 bidirectional bridge used by **Verarbeiten**: Machbar leases
 `intake_analyze`, `cleanup_round_analyze`, and `calendar_create` requests,
 and the Home Assistant worker
@@ -17,11 +18,15 @@ executes them using the entities configured locally in Home Assistant.
 5. Open **Settings → Devices & services → Add integration → Machbar**.
 6. Complete the pairing flow below.
 
-The integration requires Home Assistant **2025.8.0 or newer**. Machbar and
-the bundled component speak protocol **2** and must be upgraded together;
-there is no v1 compatibility mode. After an upgrade, reopen the integration's
-options flow and save the entity selections again if the intake card reports
-an outdated protocol or missing configuration.
+The integration requires Home Assistant **2025.8.0 or newer**. Boolean contexts
+require the protocol 4 server and component; the server applies the additive
+database migration on startup. It continues to accept protocol 3 snapshots for
+zone/person updates, but those snapshots cannot publish boolean registrations
+or states. Protocol 3 continues to support the existing AI Task and calendar
+bridge as well as zones and people while awaiting the component update. Update
+Machbar, install the current HACS component, and restart Home Assistant to use
+boolean contexts. Pairing, AI Task settings, and calendar settings are
+preserved; no YAML migration or re-pair is required.
 
 Adding the custom repository only makes Machbar discoverable in HACS; it does
 not install the integration. Until tagged releases are published, HACS installs
@@ -40,7 +45,8 @@ rotates the integration token; disconnecting revokes it immediately.
 
 ## Configure Verarbeiten
 
-Open **Settings → Devices & services → Machbar → Configure** and select:
+Open **Settings → Devices & services → Machbar → Configure → Settings** and
+select:
 
 - an `ai_task.*` entity with the **Generate data** feature; for photos and
   PDFs, the entity must also support AI Task attachments. `.txt` uploads are
@@ -53,6 +59,44 @@ The AI Task entity is required; Verarbeiten does not use
 Home Assistant and the selected provider remain authoritative for AI execution
 and calendar objects. Machbar stores no AI-provider credentials, OpenAI key,
 Google credentials, or Home Assistant access token.
+
+## Configure contexts
+
+Open **Settings → Devices & services → Machbar → Configure → Contexts** and add
+the boolean signals the household wants to use. Select a `binary_sensor.*` or
+`input_boolean.*` entity; other conditions can be combined in Home Assistant
+with a template binary sensor. Give the registration a human-readable Machbar
+name, choose **Entire household** or one existing `person.*` mapping, and
+choose whether newly available work should notify the applicable member.
+Notifications default to off. This is an allowlist: only registered signal
+states are sent, not signal entity IDs, raw attributes, coordinates, or HA
+history.
+
+Registrations keep their identity when their name or entity ID is edited. The
+options list shows the source's current state, name, applicability, and
+notification policy, including missing sources or unmapped people. Removing a
+registration retires it instead of deleting task/project references. Attached
+work continues to show that context as inactive/unknown; restoring the same
+registration reuses its identity.
+
+Assign contexts in the existing task and project context pickers. Multiple
+required contexts use AND semantics and continue to inherit or override through
+the existing project/task rules. A boolean may be selected while off. `on` is
+known available; `off` is known unavailable; missing, unknown, unavailable,
+unmapped, retired, or stale data is unknown and follows Machbar's existing
+fail-open availability behavior. A personal signal applies only to its selected
+person's currently mapped Machbar member; it does not identify any other
+household member. Household signals are evaluated for each authorized member
+independently, so requirements are never combined across different people.
+
+Contexts affect availability only. They do not change task status, ownership,
+deadlines, reminders, priority, blockers, project activation, or automatic task
+creation. Geographic zones remain auto-registered: `zone.home` stays quiet and
+other zone-entry notifications retain their existing behavior. A boolean sends
+a context-entry notification only when its explicit policy is enabled and its
+known off-to-on transition makes the whole required context set available.
+Heartbeats, startup snapshots, duplicates, unknown-to-known recovery, and quiet
+signals do not create transition notifications.
 
 The same AI Task entity also powers the **Aufräumrunde** (More →
 Aufräumrunde): Machbar sends a few sampled work items with coaching
@@ -73,13 +117,15 @@ reviewed calendar event is being created.
 ## Data and behavior
 
 Home Assistant sends complete snapshots of zone names and person-to-zone
-presence. Coordinates are never sent. Machbar uses this transient state only
-to filter Today and populate the context section in Waiting.
+presence, plus state and observation time for the configured boolean
+registrations. Coordinates and arbitrary entity attributes are never sent.
+Machbar exposes both kinds in the existing physical-context catalog; only
+geographic zones are rendered as a person's location.
 
 Context requirements do not change blockers, executability, dependencies,
 project activation readiness, canonical next actions, or stuck diagnosis.
-Disconnected, unmapped, unknown, inactive, and data older than 30 minutes all
-fail open.
+Disconnected, unknown, retired, unmapped, and data older than 30 minutes all
+fail open. A known `off` boolean is unavailable, not unknown.
 
 Verarbeiten is an intake/clarification adapter rather than a calendar system or
 AI assistant. The review page remains the human decision point. Calendar

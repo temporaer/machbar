@@ -68,6 +68,29 @@ describe("PhysicalContextPicker", () => {
     );
   });
 
+  it("keeps a retired context visible when it is still attached", () => {
+    const retired = makePhysicalContext({
+      id: 4,
+      externalId: "ha-boolean:retired-signal",
+      name: "Retired signal",
+      active: false,
+      kind: "boolean",
+      state: "unknown",
+    });
+    render(
+      <PhysicalContextPicker
+        contexts={[]}
+        selected={[retired]}
+        mode="explicit"
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Retired signal (inaktiv)" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("shows active context choices immediately when there is no meaningful inherited value", () => {
     render(
       <PhysicalContextPicker

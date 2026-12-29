@@ -111,17 +111,37 @@ describe("HomeAssistantPage", () => {
           state: "off",
           observedAt: "2026-09-03T12:00:00.000Z",
         },
+        {
+          id: 4,
+          source: "home_assistant",
+          externalId: "ha-boolean:retired-office",
+          name: "Retired office",
+          active: false,
+          updatedAt: "2026-09-03T12:00:00.000Z",
+          kind: "boolean",
+          applicability: "household",
+          personExternalId: null,
+          personName: null,
+          mappedMemberId: null,
+          notifyOnAvailable: false,
+          state: "unknown",
+          observedAt: null,
+        },
       ],
       people: [],
     });
     renderWithProviders(<HomeAssistantPage />);
 
     expect(await screen.findByText("PV surplus")).toBeInTheDocument();
-    expect(screen.getByText(/Binäres Signal/)).toBeInTheDocument();
-    expect(screen.getByText(/Aus/)).toBeInTheDocument();
-    expect(screen.getByText(/Persönlich: Alex/)).toBeInTheDocument();
-    expect(screen.getByText(/Nicht zugeordnet/)).toBeInTheDocument();
-    expect(screen.getByText(/Ohne Benachrichtigung/)).toBeInTheDocument();
+    const pvSignal = screen.getByText("PV surplus").closest("li")!;
+    expect(pvSignal).toHaveTextContent("Binäres Signal");
+    expect(pvSignal).toHaveTextContent("Aus");
+    expect(pvSignal).toHaveTextContent("Persönlich: Alex");
+    expect(pvSignal).toHaveTextContent("Nicht zugeordnet");
+    expect(pvSignal).toHaveTextContent("Ohne Benachrichtigung");
+    expect(screen.getByText("Retired office").closest("li")).toHaveTextContent(
+      "inaktiv",
+    );
   });
 
   it("shows AI and calendar readiness states", async () => {

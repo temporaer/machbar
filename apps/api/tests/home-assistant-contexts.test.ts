@@ -303,6 +303,118 @@ describe("Home Assistant physical contexts", () => {
     ).toBe("unknown");
   });
 
+  it("keeps protocol 3 AI Task capabilities ready while reporting the newer protocol", async () => {
+    const pairing = (
+      await post("/api/integrations/home-assistant/pairing-code")
+    ).json();
+    const paired = await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code,
+      protocolVersion: 3,
+    });
+    const token = paired.json().token as string;
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          {
+            protocolVersion: 3,
+            observedAt: new Date().toISOString(),
+            contexts: [],
+            people: [],
+            intake: {
+              aiTask: {
+                entityId: "ai_task.household",
+                state: "ok",
+                supportsAttachments: false,
+              },
+              calendar: { entityId: null, state: "not_configured" },
+            },
+          },
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+
+    const status = (
+      await ctx.app.inject({
+        method: "GET",
+        url: "/api/integrations/home-assistant/status",
+      })
+    ).json();
+    expect(status.protocolOutdated).toBe(true);
+    expect(status.intakeReady).toBe(true);
+  });
+
+  it("treats a far-future boolean observation as unknown, not fresh", async () => {
+    const member = (await post("/api/members", { name: "Future signal" })).json() as {
+      id: number;
+    };
+    const pairing = (
+      await post("/api/integrations/home-assistant/pairing-code")
+    ).json();
+    const paired = await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code,
+      protocolVersion: 4,
+    });
+    const token = paired.json().token as string;
+    const registrationId = "e8f20a5c-5362-4d05-b0e6-730da6c0b878";
+    const futureObservedAt = new Date(Date.now() + 6 * 60_000).toISOString();
+    expect(
+      (
+        await post(
+          "/api/integrations/home-assistant/context",
+          {
+            protocolVersion: 4,
+            observedAt: futureObservedAt,
+            allowTransitionNotifications: false,
+            contexts: [],
+            people: [],
+            booleanContexts: [
+              {
+                registrationId,
+                name: "Future signal",
+                applicability: "household",
+                personExternalId: null,
+                notifyOnAvailable: false,
+                active: true,
+                state: "on",
+                observedAt: futureObservedAt,
+              },
+            ],
+            intake: {
+              aiTask: {
+                entityId: null,
+                state: "not_configured",
+                supportsAttachments: false,
+              },
+              calendar: { entityId: null, state: "not_configured" },
+            },
+          },
+          token,
+        )
+      ).statusCode,
+    ).toBe(204);
+
+    const context = ctx.handle.db
+      .select()
+      .from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationId}`))
+      .get()!;
+    expect(contextAvailabilityForMember(ctx.handle.db, [context], member.id).status)
+      .toBe("unknown");
+    const status = (
+      await ctx.app.inject({
+        method: "GET",
+        url: "/api/integrations/home-assistant/status",
+      })
+    ).json();
+    expect(
+      status.contexts.find(
+        (candidate: { id: number }) => candidate.id === context.id,
+      ).state,
+    ).toBe("unknown");
+  });
+
   it("limits personal boolean contexts to the mapped person and keeps unknown distinct", async () => {
     const alex = (await post("/api/members", { name: "Alex" })).json() as {
       id: number;
