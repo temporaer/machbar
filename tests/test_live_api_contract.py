@@ -2,7 +2,7 @@
 
 No Home Assistant account, AI provider or production service is contacted.
 """
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import asyncio
 import os
 from pathlib import Path
@@ -178,6 +178,26 @@ async def test_publisher_recovers_from_clock_skew_against_live_api(
             for context in status["contexts"]
             if context["externalId"] == f"ha-boolean:{registration_id}"
         )["state"] == "on"
+
+        class SkewedClock(datetime):
+            offset = timedelta(days=1)
+
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + cls.offset
+
+        with patch("custom_components.machbar.datetime", SkewedClock):
+            publisher._scheduled_refresh(None)
+            await hass.async_block_till_done()
+            assert errors == ["snapshot_observation_out_of_window"] * 3
+            assert publisher._cancel_retry is not None
+            SkewedClock.offset = timedelta()
+            publisher._cancel_retry()
+            publisher._cancel_retry = None
+            publisher._scheduled_retry(None)
+            await hass.async_block_till_done()
+            assert publisher._cancel_retry is None
+            assert not publisher._queued_snapshots
         await publisher.async_stop()
 
 
@@ -354,6 +374,93 @@ async def test_publisher_transition_order_controls_real_notification_outbox(
             if context["externalId"] == f"ha-boolean:{registration_id}"
         )["state"] == "unknown"
         assert notification_count() == 1
+        await publisher.async_stop()
+
+
+async def test_rejected_recovery_cannot_manufacture_boolean_notification(
+    live_api, hass, entity_registry, tmp_path
+):
+    session, origin = live_api
+    async with session.post(origin + "/api/integrations/home-assistant/pairing-code", json={}) as response:
+        code = (await response.json())["code"]
+    pairing = await MachbarClient(session, origin).pair(code)
+    source = entity_registry.async_get_or_create("input_boolean", "example", "pv")
+    hass.states.async_set(source.entity_id, "off")
+    hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+    hass.states.async_set("person.alex", "not_home", {"friendly_name": "Alex", "in_zones": []})
+    registration_id = "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": origin, "token": pairing["token"]},
+        options={CONF_BOOLEAN_CONTEXTS: [{
+            "id": registration_id, "entity_id": source.entity_id,
+            "source_registry_id": source.id, "name": "PV", "applicability": "household",
+            "person_entity_id": None, "notify_on_available": True,
+        }]},
+    )
+    with patch("custom_components.machbar.async_get_clientsession", return_value=session), patch(
+        "custom_components.machbar.PUSH_DELAY_SECONDS", 0.01
+    ):
+        publisher = SnapshotPublisher(hass, entry)
+        await publisher.async_start()
+        async with session.post(origin + "/api/members", json={"name": "Alex"}) as response:
+            member = await response.json()
+        async with session.put(
+            origin + "/api/integrations/home-assistant/people/person.alex/mapping",
+            json={"memberId": member["id"]},
+            headers={"Authorization": "Bearer " + pairing["token"]},
+        ) as response:
+            assert response.status == 204
+        async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+            status = await response.json()
+        signal_id = next(item["id"] for item in status["contexts"] if item["externalId"] == f"ha-boolean:{registration_id}")
+        async with session.post(origin + "/api/tasks", json={
+            "title": "Use PV", "status": "actionable", "ownerMemberId": member["id"],
+            "ownerInheritanceMode": "explicit", "contextInheritanceMode": "explicit",
+            "contextIds": [signal_id],
+        }) as response:
+            task = await response.json()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        original_push = publisher._async_push
+
+        async def reject_recovery(snapshot):
+            state = snapshot["booleanContexts"][0]["state"]
+            if state == "unknown":
+                raise ApplicationError("invalid_snapshot")
+            if state == "on" and not snapshot["allowTransitionNotifications"] and not started.is_set():
+                started.set()
+                await release.wait()
+                raise ApplicationError("invalid_snapshot")
+            await original_push(snapshot)
+
+        publisher._async_push = reject_recovery
+        hass.states.async_set(source.entity_id, "unavailable")
+        await asyncio.sleep(0.05)
+        await hass.async_block_till_done()
+        hass.states.async_set(source.entity_id, "on")
+        await asyncio.sleep(0.01)
+        if publisher._cancel_retry is not None:
+            publisher._cancel_retry()
+            publisher._cancel_retry = None
+            publisher._scheduled_retry(None)
+        await asyncio.wait_for(started.wait(), 2)
+        hass.states.async_set("person.alex", "office", {
+            "friendly_name": "Alex", "in_zones": ["zone.office"],
+        })
+        await asyncio.sleep(0.01)
+        release.set()
+        await asyncio.sleep(0.05)
+        await hass.async_block_till_done()
+        if publisher._cancel_retry is not None:
+            publisher._cancel_retry()
+            publisher._cancel_retry = None
+            publisher._scheduled_retry(None)
+            await hass.async_block_till_done()
+        with sqlite3.connect(tmp_path / "machbar.db") as db:
+            assert db.execute(
+                "SELECT COUNT(*) FROM notification_events WHERE entity_id = ?", (task["id"],)
+            ).fetchone()[0] == 0
         await publisher.async_stop()
 
 

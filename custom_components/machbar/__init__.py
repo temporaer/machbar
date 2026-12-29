@@ -254,9 +254,12 @@ class SnapshotPublisher:
         self._snapshot_clock = hass.data.setdefault(f"{DOMAIN}_snapshot_clock", {})
         self._clock_key = entry.entry_id
         self._zone_ids: set[str] = set()
+        self._zone_shadow: dict[str, dict[str, Any]] = {}
         self._overflow_recovery = False
         self._overflow_baseline: dict[str, Any] | None = None
         self._overflow_dirty = False
+        self._clock_recovery = False
+        self._clock_reset_attempted = False
         self._retry_delay_seconds = SNAPSHOT_RETRY_INITIAL_SECONDS
         self._stopped = False
         self._starting = False
@@ -281,7 +284,12 @@ class SnapshotPublisher:
                     raise
                 self._snapshot_clock[self._clock_key] = 0
                 initial = self._reset_projection()
-                await self._async_push(initial)
+                try:
+                    await self._async_push(initial)
+                except ApplicationError as retry_err:
+                    if retry_err.error_code == "snapshot_observation_out_of_window":
+                        raise ConfigEntryNotReady("Home Assistant clock is outside Machbar's accepted window") from retry_err
+                    raise
             if self._queued_snapshots and self._queued_snapshots[0] is initial:
                 self._queued_snapshots.pop(0)
         except BaseException:
@@ -314,7 +322,7 @@ class SnapshotPublisher:
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
         if old_state is None or new_state is None:
-            changed = self._enqueue_live_baseline()
+            changed = self._project_membership_change(entity_id, new_state)
         else:
             changed = self._project_event(entity_id, old_state, new_state)
         if not changed or self._cancel_retry is not None:
@@ -336,9 +344,10 @@ class SnapshotPublisher:
         return sources
 
     def _seed_projection(self, snapshot: dict[str, Any]) -> None:
-        self._zone_ids = {
-            context["externalId"] for context in snapshot["contexts"]
+        self._zone_shadow = {
+            context["externalId"]: dict(context) for context in snapshot["contexts"]
         }
+        self._zone_ids = set(self._zone_shadow)
         self._people_shadow = {
             person["externalId"]: {
                 "name": person["name"],
@@ -370,10 +379,13 @@ class SnapshotPublisher:
             allow_transition_notifications=allow_transition_notifications,
         )
         snapshot["observedAt"] = self._next_observed_at()
-        for person in snapshot["people"]:
-            projected = self._people_shadow.get(person["externalId"])
-            if projected is not None:
-                person.update(projected)
+        snapshot["contexts"] = [
+            dict(self._zone_shadow[zone_id]) for zone_id in sorted(self._zone_shadow)
+        ]
+        snapshot["people"] = [
+            {"externalId": person_id, **self._people_shadow[person_id]}
+            for person_id in sorted(self._people_shadow)
+        ]
         for context in snapshot["booleanContexts"]:
             if context["active"]:
                 context["state"] = self._boolean_shadow.get(
@@ -412,6 +424,41 @@ class SnapshotPublisher:
     def _boolean_value(state: Any) -> str:
         return state.state if state.state in ("on", "off") else "unknown"
 
+    def _project_membership_change(self, entity_id: str, new_state: Any) -> bool:
+        if self._overflow_recovery:
+            self._overflow_dirty = True
+            return False
+        if entity_id.startswith("person."):
+            if new_state is None:
+                self._people_shadow.pop(entity_id, None)
+            else:
+                self._people_shadow[entity_id] = self._person_projection(new_state)
+        elif entity_id.startswith("zone."):
+            if new_state is None:
+                self._zone_shadow.pop(entity_id, None)
+                self._zone_ids.discard(entity_id)
+                for person in self._people_shadow.values():
+                    person["contexts"] = [
+                        zone for zone in person["contexts"] if zone != entity_id
+                    ]
+            else:
+                self._zone_shadow[entity_id] = self._zone_projection(new_state)
+                self._zone_ids.add(entity_id)
+        elif entity_id in self._source_registrations:
+            for context in self._source_registrations[entity_id]:
+                self._boolean_shadow[context["id"]] = (
+                    self._boolean_value(new_state) if new_state else "unknown"
+                )
+        return self._append_snapshot(False)
+
+    @staticmethod
+    def _zone_projection(state: Any) -> dict[str, Any]:
+        return {
+            "externalId": state.entity_id,
+            "name": str(state.attributes.get("friendly_name") or state.name),
+            "notifyOnAvailable": state.entity_id != "zone.home",
+        }
+
     def _project_event(
         self, entity_id: str, old_state: Any, new_state: Any
     ) -> bool:
@@ -447,7 +494,12 @@ class SnapshotPublisher:
                 )
         else:
             if entity_id.startswith("zone."):
-                return self._enqueue_live_baseline()
+                old_zone = self._zone_projection(old_state)
+                new_zone = self._zone_projection(new_state)
+                if old_zone == new_zone:
+                    return False
+                self._zone_shadow[entity_id] = new_zone
+                return self._append_snapshot(False)
             return self._append_snapshot(False)
         if changed:
             return self._append_snapshot(allow_transition)
@@ -502,9 +554,25 @@ class SnapshotPublisher:
         current = self._registered_sources()
         if current == self._source_registrations:
             return
+        previous = self._source_registrations
         self._source_registrations = current
         self._source_ids = set(current)
-        if not self._enqueue_live_baseline() or self._cancel_retry is not None:
+        if self._overflow_recovery:
+            self._overflow_dirty = True
+            return
+        previous_sources = {
+            context["id"]: entity_id
+            for entity_id, contexts in previous.items() for context in contexts
+        }
+        current_sources = {
+            context["id"]: entity_id
+            for entity_id, contexts in current.items() for context in contexts
+        }
+        for registration_id in previous_sources.keys() | current_sources.keys():
+            if previous_sources.get(registration_id) != current_sources.get(registration_id):
+                state = self._hass.states.get(current_sources.get(registration_id, ""))
+                self._boolean_shadow[registration_id] = self._boolean_value(state) if state else "unknown"
+        if not self._append_snapshot(False) or self._cancel_retry is not None:
             return
         if self._cancel_scheduled is not None:
             self._cancel_scheduled()
@@ -532,14 +600,21 @@ class SnapshotPublisher:
             self._cancel_scheduled()
             self._cancel_scheduled = None
         self._reset_projection_if_stale()
-        self._enqueue_live_baseline(
-            force=self._cancel_retry is not None or self._push_task is not None
-        )
+        if self._overflow_recovery:
+            self._overflow_dirty = True
+        else:
+            self._append_snapshot(
+                False, force=self._cancel_retry is not None or self._push_task is not None
+            )
         self._scheduled_push(None)
 
     @callback
     def _scheduled_retry(self, _now: Any) -> None:
         self._cancel_retry = None
+        if self._overflow_recovery and (self._overflow_dirty or self._clock_recovery):
+            if self._clock_recovery:
+                self._snapshot_clock[self._clock_key] = 0
+            self._reset_projection()
         self._reset_projection_if_stale()
         self._scheduled_push(None)
 
@@ -577,17 +652,16 @@ class SnapshotPublisher:
                         "Machbar rejected a physical-context snapshot: %s",
                         err.error_code,
                     )
-                    if (
-                        self._queued_snapshots
-                        and self._queued_snapshots[0] is snapshot
-                    ):
-                        self._queued_snapshots.pop(0)
                     if err.error_code == "snapshot_observation_out_of_window":
                         self._snapshot_clock[self._clock_key] = 0
-                        self._overflow_recovery = False
-                        self._overflow_baseline = None
-                        self._overflow_dirty = False
-                        self._reset_projection()
+                        self._clock_recovery = True
+                    self._overflow_recovery = True
+                    self._reset_projection()
+                    if self._clock_recovery and not self._clock_reset_attempted:
+                        self._clock_reset_attempted = True
+                        continue
+                    self._schedule_retry()
+                    return
                 except (InvalidAuth, UnsupportedVersion) as err:
                     _LOGGER.error("Machbar stopped context publishing: %s", err)
                     self._stopped = True
@@ -597,11 +671,10 @@ class SnapshotPublisher:
                     return
                 except Exception:
                     _LOGGER.exception("Unable to publish Machbar physical context")
-                    if (
-                        self._queued_snapshots
-                        and self._queued_snapshots[0] is snapshot
-                    ):
-                        self._queued_snapshots.pop(0)
+                    self._overflow_recovery = True
+                    self._reset_projection()
+                    self._schedule_retry()
+                    return
                 else:
                     if self._queued_snapshots and self._queued_snapshots[0] is snapshot:
                         self._queued_snapshots.pop(0)
@@ -613,6 +686,8 @@ class SnapshotPublisher:
                             self._overflow_recovery = False
                             self._overflow_baseline = None
                     self._retry_delay_seconds = SNAPSHOT_RETRY_INITIAL_SECONDS
+                    self._clock_recovery = False
+                    self._clock_reset_attempted = False
                     if self._cancel_retry is not None:
                         self._cancel_retry()
                         self._cancel_retry = None

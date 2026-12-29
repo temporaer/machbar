@@ -381,11 +381,24 @@ async def test_manager_reconfirms_reused_source_identity_before_rebinding(hass, 
         assert result["errors"]["entity_id"] == "source_changed"
         assert entry.options[CONF_BOOLEAN_CONTEXTS][0] == registration
 
+        entity_registry.async_remove(original_entity_id)
+        hass.states.async_remove(original_entity_id)
+        second_replacement = entity_registry.async_get_or_create(
+            "binary_sensor", "second_replacement", "solar", suggested_object_id="solar"
+        )
+        assert second_replacement.entity_id == original_entity_id
+        hass.states.async_set(original_entity_id, "on")
+        result = await hass.config_entries.options.async_configure(
+            menu["flow_id"], {**fields, "confirm_source": True}
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"]["entity_id"] == "source_changed"
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0] == registration
         result = await hass.config_entries.options.async_configure(
             menu["flow_id"], {**fields, "confirm_source": True}
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == replacement.id
+        assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["source_registry_id"] == second_replacement.id
         assert entry.options[CONF_BOOLEAN_CONTEXTS][0]["id"] == registration["id"]
 
 

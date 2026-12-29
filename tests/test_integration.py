@@ -1,11 +1,12 @@
 """Tests for Machbar snapshot publishing."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import Event, State
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.machbar import SnapshotPublisher, async_setup_entry
@@ -379,6 +380,136 @@ async def test_publisher_retries_failed_snapshot_with_bounded_delay(hass, entity
         await publisher.async_stop()
 
 
+async def test_actual_clock_skew_is_backed_off_until_corrected(hass):
+    class SkewedClock(datetime):
+        offset = timedelta()
+
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + cls.offset
+
+    publisher = SnapshotPublisher(hass, _entry())
+    calls = []
+
+    async def push(snapshot):
+        calls.append(snapshot)
+        observed = datetime.fromisoformat(snapshot["observedAt"].replace("Z", "+00:00"))
+        if abs(datetime.now(UTC) - observed) > timedelta(minutes=5):
+            if len(calls) > 8:
+                raise CannotConnect()
+            raise ApplicationError("snapshot_observation_out_of_window")
+
+    with patch("custom_components.machbar.datetime", SkewedClock), patch(
+        "custom_components.machbar.SNAPSHOT_RETRY_INITIAL_SECONDS", 60
+    ):
+        publisher._async_push = push
+        await publisher.async_start()
+        SkewedClock.offset = timedelta(days=1)
+        publisher._scheduled_refresh(None)
+        await hass.async_block_till_done()
+        assert len(calls) == 3
+        assert publisher._cancel_retry is not None
+        publisher._cancel_retry()
+        publisher._cancel_retry = None
+        publisher._scheduled_retry(None)
+        await hass.async_block_till_done()
+        assert len(calls) == 4
+        retry = publisher._cancel_retry
+        assert retry is not None
+        publisher._scheduled_refresh(None)
+        assert publisher._cancel_retry is retry
+        assert len(calls) == 4
+        SkewedClock.offset = timedelta()
+        retry()
+        publisher._cancel_retry = None
+        publisher._scheduled_retry(None)
+        await hass.async_block_till_done()
+        assert len(calls) == 5
+        assert calls[-1]["allowTransitionNotifications"] is False
+        await publisher.async_stop()
+
+
+async def test_setup_defers_on_persistent_actual_clock_skew(hass):
+    class SkewedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=1)
+
+    calls = []
+
+    async def push(snapshot):
+        calls.append(snapshot)
+        observed = datetime.fromisoformat(snapshot["observedAt"].replace("Z", "+00:00"))
+        if abs(datetime.now(UTC) - observed) > timedelta(minutes=5):
+            raise ApplicationError("snapshot_observation_out_of_window")
+
+    with patch("custom_components.machbar.datetime", SkewedClock), patch(
+        "custom_components.machbar.client.MachbarClient.push_snapshot", side_effect=push
+    ):
+        with pytest.raises(ConfigEntryNotReady):
+            await async_setup_entry(hass, _entry())
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("zone_first", [True, False])
+async def test_zone_count_and_person_entry_keep_event_order(hass, zone_first):
+    hass.states.async_set("zone.office", "0", {"friendly_name": "Office"})
+    hass.states.async_set("person.alex", "not_home", {"friendly_name": "Alex", "in_zones": []})
+    publisher = SnapshotPublisher(hass, _entry())
+    snapshots = []
+    with patch(
+        "custom_components.machbar.client.MachbarClient.push_snapshot",
+        AsyncMock(side_effect=lambda snapshot: snapshots.append(snapshot)),
+    ), patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.01):
+        await publisher.async_start()
+        def zone():
+            hass.states.async_set("zone.office", "1", {"friendly_name": "Office"})
+        def person():
+            hass.states.async_set("person.alex", "office", {
+                "friendly_name": "Alex", "in_zones": ["zone.office"],
+            })
+        (zone if zone_first else person)()
+        (person if zone_first else zone)()
+        await asyncio.sleep(0.03)
+        await hass.async_block_till_done()
+        assert len(snapshots) == 2
+        assert snapshots[-1]["people"][0]["contexts"] == ["zone.office"]
+        assert snapshots[-1]["allowTransitionNotifications"] is True
+        await publisher.async_stop()
+
+
+async def test_earlier_signal_snapshot_uses_event_time_person_metadata(hass, entity_registry):
+    source = entity_registry.async_get_or_create("input_boolean", "example", "pv")
+    hass.states.async_set(source.entity_id, "off")
+    hass.states.async_set("person.alex", "not_home", {"friendly_name": "Before", "in_zones": []})
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"origin": "http://x", "token": "t"},
+        options={CONF_BOOLEAN_CONTEXTS: [{
+            "id": "9e251f3d-bbb4-492c-87d1-fdd7d77f9c92",
+            "entity_id": source.entity_id, "source_registry_id": source.id,
+            "name": "PV", "applicability": "household", "person_entity_id": None,
+            "notify_on_available": True,
+        }]},
+    )
+    snapshots = []
+    publisher = SnapshotPublisher(hass, entry)
+    with patch(
+        "custom_components.machbar.client.MachbarClient.push_snapshot",
+        AsyncMock(side_effect=lambda snapshot: snapshots.append(snapshot)),
+    ), patch("custom_components.machbar.PUSH_DELAY_SECONDS", 0.01):
+        await publisher.async_start()
+        hass.states.async_set(source.entity_id, "on")
+        hass.states.async_set("person.alex", "not_home", {"friendly_name": "After", "in_zones": []})
+        await asyncio.sleep(0.03)
+        await hass.async_block_till_done()
+        assert [snapshot["people"][0]["name"] for snapshot in snapshots] == [
+            "Before", "Before", "After"
+        ]
+        assert snapshots[1]["allowTransitionNotifications"] is True
+        await publisher.async_stop()
+
+
 async def test_events_and_heartbeat_preserve_retry_head_and_backoff(hass, entity_registry):
     source = entity_registry.async_get_or_create(
         "input_boolean", "example", "pv", suggested_object_id="pv_surplus"
@@ -439,7 +570,7 @@ async def test_events_and_heartbeat_preserve_retry_head_and_backoff(hass, entity
         await publisher.async_stop()
 
 
-async def test_permanent_snapshot_rejection_drops_only_the_rejected_head(
+async def test_permanent_snapshot_rejection_requires_quiet_baseline(
     hass, entity_registry
 ):
     source = entity_registry.async_get_or_create(
@@ -484,10 +615,17 @@ async def test_permanent_snapshot_rejection_drops_only_the_rejected_head(
         hass.states.async_set(source.entity_id, "on")
         release_first.set()
         await hass.async_block_till_done()
+        assert len(snapshots) == 1
+        assert publisher._cancel_retry is not None
+        publisher._cancel_retry()
+        publisher._cancel_retry = None
+        publisher._scheduled_retry(None)
+        await hass.async_block_till_done()
         assert len(snapshots) == 2
         assert snapshots[0] is not snapshots[1]
         assert snapshots[0]["allowTransitionNotifications"] is False
         assert snapshots[1]["booleanContexts"][0]["state"] == "on"
+        assert snapshots[1]["allowTransitionNotifications"] is False
         assert publisher._cancel_retry is None
         assert not publisher._queued_snapshots
         await publisher.async_stop()
