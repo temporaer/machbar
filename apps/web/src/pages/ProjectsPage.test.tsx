@@ -690,7 +690,7 @@ describe("ProjectsPage – search, visibility scope and sort", () => {
   it("distinguishes 'no projects at all' from 'no projects match the filter'", async () => {
     mockedApi.getProjects.mockResolvedValue([]);
     renderWithProviders(<ProjectsPage />);
-    expect(await screen.findByText("Keine Projekte vorhanden.")).toBeInTheDocument();
+    expect(await screen.findByText("Keine Projekte oder späteren Einzelaufgaben vorhanden.")).toBeInTheDocument();
   });
 
   it("shows the filtered-empty state when stories exist but none match the current search", async () => {
@@ -700,8 +700,63 @@ describe("ProjectsPage – search, visibility scope and sort", () => {
 
     fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "nichts passt hier" } });
 
-    expect(await screen.findByText("Keine Projekte für Suche/Filter.")).toBeInTheDocument();
+    expect(await screen.findByText("Keine Projekte oder späteren Einzelaufgaben für Suche/Filter.")).toBeInTheDocument();
     expect(screen.queryByText("Miras aktive Geschichte")).not.toBeInTheDocument();
+  });
+
+  it("distinguishes a search-hidden standalone Later task from an empty inventory", async () => {
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([
+      makeTask({ id: 501, title: "Later task", status: "someday" }),
+    ]);
+    renderWithProviders(<ProjectsPage />);
+    await screen.findByRole("heading", { name: "Später (1)" });
+    const reads = mockedApi.searchTasks.mock.calls.length;
+
+    fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "no match" } });
+    expect(screen.getByText("Keine Projekte oder späteren Einzelaufgaben für Suche/Filter.")).toBeInTheDocument();
+    expect(screen.queryByText("Keine Projekte oder späteren Einzelaufgaben vorhanden.")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Suchen"), { target: { value: "" } });
+    expect(screen.getByRole("heading", { name: "Später (1)" })).toBeInTheDocument();
+    expect(mockedApi.searchTasks).toHaveBeenCalledTimes(reads);
+  });
+
+  it("distinguishes a scope-hidden standalone Later task and restores it", async () => {
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([
+      makeTask({ id: 502, title: "Work Later task", status: "someday", scope: "work" }),
+    ]);
+    renderWithProviders(<ProjectsPage />);
+    expect(await screen.findByText("Keine Projekte oder späteren Einzelaufgaben für Suche/Filter.")).toBeInTheDocument();
+    const reads = mockedApi.searchTasks.mock.calls.length;
+
+    fireEvent.click(screen.getByRole("button", { name: "Projekte aller Personen anzeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nur eigene Arbeitsprojekte anzeigen" }));
+    expect(screen.getByRole("heading", { name: "Später (1)" })).toBeInTheDocument();
+    expect(mockedApi.searchTasks).toHaveBeenCalledTimes(reads);
+  });
+
+  it("finds another household member's Later task without exposing it in mine scope", async () => {
+    window.localStorage.setItem("machbar:identity-member-id", "1");
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([
+      makeTask({ id: 504, title: "Other Later task", status: "someday", effectiveOwnerId: 2 }),
+    ]);
+    renderWithProviders(<ProjectsPage />);
+    expect(await screen.findByText("Keine Projekte oder späteren Einzelaufgaben für Suche/Filter.")).toBeInTheDocument();
+    expect(screen.queryByText("Other Later task")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Projekte aller Personen anzeigen" }));
+    expect(screen.getByRole("heading", { name: "Später (1)" })).toBeInTheDocument();
+  });
+
+  it("does not count an active standalone task as Plans inventory", async () => {
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([
+      makeTask({ id: 503, status: "actionable", effectivelyDeferred: false }),
+    ]);
+    renderWithProviders(<ProjectsPage />);
+    expect(await screen.findByText("Keine Projekte oder späteren Einzelaufgaben vorhanden.")).toBeInTheDocument();
   });
 
   it("keeps a retained row subject to the same filter/search and never duplicates it against a refetch", async () => {
@@ -825,6 +880,19 @@ describe("ProjectsPage – workflow sections", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Suchen" }), projectTask.title);
     expect(screen.getByText(projectTask.title)).toBeVisible();
     expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+  });
+
+  it.each(["projects", "tasks"] as const)("does not claim an empty inventory when the %s read fails", async (failed) => {
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([]);
+    if (failed === "projects") mockedApi.getProjects.mockRejectedValue(new Error("Read unavailable"));
+    else mockedApi.searchTasks.mockRejectedValue(new Error("Read unavailable"));
+
+    renderWithProviders(<ProjectsPage />);
+    expect(await screen.findByText("Read unavailable")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Später (Bestand unvollständig)" })).toBeVisible();
+    expect(screen.queryByText("Keine Projekte oder späteren Einzelaufgaben vorhanden.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Keine Projekte oder späteren Einzelaufgaben für Suche/Filter.")).not.toBeInTheDocument();
   });
 
   it("shows project refresh failures and restores a fresh complete inventory on retry", async () => {

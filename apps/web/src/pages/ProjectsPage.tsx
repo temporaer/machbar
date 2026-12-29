@@ -266,6 +266,15 @@ function ProjectsPageContent() {
     (projects !== null || tasks !== null || readError !== null ||
       refreshError !== null || tasksRefreshError !== null);
   const taskReadUnavailable = tasksError !== null || tasksRefreshError !== null;
+  const inventoryEmpty = inventoryComplete && allProjects.length === 0 && laterCount === 0 &&
+    (["all", "work"] as const).every((inventoryScope) =>
+      selectLaterInventoryRoots(allProjects, allTasks, {
+        query: "",
+        scope: inventoryScope,
+        currentMemberId,
+        locale,
+      }).tasks.length === 0,
+    );
 
   return (
     <ViewCompletionNotice
@@ -374,7 +383,7 @@ function ProjectsPageContent() {
         </p>
       ) : null}
       {projects !== null || tasks !== null ? (
-        inventoryComplete && allProjects.length === 0 && laterCount === 0 ? (
+        inventoryEmpty ? (
           <EmptyState message={strings.noProjects} />
         ) : inventoryComplete &&
           activeProjects.length + quietProjects.length + laterCount + terminalProjects.length === 0 ? (

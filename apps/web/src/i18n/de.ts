@@ -587,7 +587,7 @@ const extra = {
   doneTasks: "Erledigt",
   addProject: "Projekt anlegen",
   projectTitle: "Projekttitel",
-  noProjects: "Keine Projekte vorhanden.",
+  noProjects: "Keine Projekte oder späteren Einzelaufgaben vorhanden.",
   noTasks: "Keine Aufgaben vorhanden.",
   addTag: "Tag hinzufügen",
   newTagPlaceholder: "Tag-Name …",
@@ -1415,7 +1415,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
       ? "1 weiterer Treffer bei anderen Personen"
       : `${count} weitere Treffer bei anderen Personen`,
   showAllProjects: "Alle anzeigen",
-  noMatchingProjects: "Keine Projekte für Suche/Filter.",
+  noMatchingProjects: "Keine Projekte oder späteren Einzelaufgaben für Suche/Filter.",
   activeProjectsSection: "Aktiv & festgefahren",
   quietProjectsSection: (count: number) => `Wartet / geplant (${count})`,
   laterSection: (count: number) => `Später (${count})`,

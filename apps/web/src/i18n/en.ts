@@ -661,7 +661,7 @@ const en = {
   doneTasks: "Done",
   addProject: "Create project",
   projectTitle: "Project title",
-  noProjects: "No projects yet.",
+  noProjects: "No projects or Later tasks yet.",
   noTasks: "No tasks yet.",
   addTag: "Add tag",
   newTagPlaceholder: "Tag name…",
@@ -1470,7 +1470,7 @@ When the person ends the reflection, provide a concise human-readable summary an
       ? "1 more match belongs to someone else"
       : `${count} more matches belong to someone else`,
   showAllProjects: "Show all",
-  noMatchingProjects: "No projects match your search and filters.",
+  noMatchingProjects: "No projects or Later tasks match your search and filters.",
   activeProjectsSection: "Active & stuck",
   quietProjectsSection: (count: number) => `Waiting / scheduled (${count})`,
   laterSection: (count: number) => `Later (${count})`,
