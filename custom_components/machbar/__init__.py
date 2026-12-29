@@ -252,6 +252,9 @@ class SnapshotPublisher:
         self._boolean_shadow: dict[str, str] = {}
         self._source_registrations: dict[str, list[dict[str, Any]]] = {}
         self._snapshot_clock = hass.data.setdefault(f"{DOMAIN}_snapshot_clock", {})
+        self._acknowledged_clock = hass.data.setdefault(
+            f"{DOMAIN}_snapshot_ack_clock", {}
+        )
         self._clock_key = entry.entry_id
         self._zone_ids: set[str] = set()
         self._zone_shadow: dict[str, dict[str, Any]] = {}
@@ -282,13 +285,17 @@ class SnapshotPublisher:
             except ApplicationError as err:
                 if err.error_code != "snapshot_observation_out_of_window":
                     raise
-                self._snapshot_clock[self._clock_key] = 0
+                self._snapshot_clock[self._clock_key] = self._acknowledged_clock.get(
+                    self._clock_key, 0
+                )
                 initial = self._reset_projection()
                 try:
                     await self._async_push(initial)
                 except ApplicationError as retry_err:
                     if retry_err.error_code == "snapshot_observation_out_of_window":
-                        raise ConfigEntryNotReady("Home Assistant clock is outside Machbar's accepted window") from retry_err
+                        raise ConfigEntryNotReady(
+                            "Home Assistant clock is outside Machbar's accepted window"
+                        ) from retry_err
                     raise
             if self._queued_snapshots and self._queued_snapshots[0] is initial:
                 self._queued_snapshots.pop(0)
@@ -613,7 +620,9 @@ class SnapshotPublisher:
         self._cancel_retry = None
         if self._overflow_recovery and (self._overflow_dirty or self._clock_recovery):
             if self._clock_recovery:
-                self._snapshot_clock[self._clock_key] = 0
+                self._snapshot_clock[self._clock_key] = self._acknowledged_clock.get(
+                    self._clock_key, 0
+                )
             self._reset_projection()
         self._reset_projection_if_stale()
         self._scheduled_push(None)
@@ -634,6 +643,11 @@ class SnapshotPublisher:
 
     async def _async_push(self, snapshot: dict[str, Any]) -> None:
         await self._client.push_snapshot(snapshot)
+        observed_at = datetime.fromisoformat(snapshot["observedAt"].replace("Z", "+00:00"))
+        self._acknowledged_clock[self._clock_key] = max(
+            self._acknowledged_clock.get(self._clock_key, 0),
+            round(observed_at.timestamp() * 1000),
+        )
 
     async def _async_push_safely(self) -> None:
         try:
@@ -653,7 +667,9 @@ class SnapshotPublisher:
                         err.error_code,
                     )
                     if err.error_code == "snapshot_observation_out_of_window":
-                        self._snapshot_clock[self._clock_key] = 0
+                        self._snapshot_clock[self._clock_key] = self._acknowledged_clock.get(
+                            self._clock_key, 0
+                        )
                         self._clock_recovery = True
                     self._overflow_recovery = True
                     self._reset_projection()

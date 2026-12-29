@@ -180,14 +180,25 @@ async def test_publisher_recovers_from_clock_skew_against_live_api(
         )["state"] == "on"
 
         class SkewedClock(datetime):
-            offset = timedelta(days=1)
+            offset = timedelta(minutes=4)
 
             @classmethod
             def now(cls, tz=None):
                 return datetime.now(tz) + cls.offset
 
         with patch("custom_components.machbar.datetime", SkewedClock):
-            publisher._scheduled_refresh(None)
+            hass.states.async_set(source.entity_id, "off")
+            await asyncio.sleep(0.08)
+            await hass.async_block_till_done()
+            async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+                status = await response.json()
+            assert next(
+                context for context in status["contexts"]
+                if context["externalId"] == f"ha-boolean:{registration_id}"
+            )["state"] == "off"
+            SkewedClock.offset = timedelta(days=1)
+            hass.states.async_set(source.entity_id, "on")
+            await asyncio.sleep(0.08)
             await hass.async_block_till_done()
             assert errors == ["snapshot_observation_out_of_window"] * 3
             assert publisher._cancel_retry is not None
@@ -198,6 +209,12 @@ async def test_publisher_recovers_from_clock_skew_against_live_api(
             await hass.async_block_till_done()
             assert publisher._cancel_retry is None
             assert not publisher._queued_snapshots
+            async with session.get(origin + "/api/integrations/home-assistant/status") as response:
+                status = await response.json()
+            assert next(
+                context for context in status["contexts"]
+                if context["externalId"] == f"ha-boolean:{registration_id}"
+            )["state"] == "on"
         await publisher.async_stop()
 
 
