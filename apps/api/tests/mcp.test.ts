@@ -2671,6 +2671,56 @@ describe("MCP integration", () => {
     }
   });
 
+  it("keeps missed plans inside the actual MCP work and private visibility boundaries", async () => {
+    const member = await createMember();
+    const other = await createMember("Other");
+    const scheduledDate = "2026-09-20";
+    const householdTask = insertTestTask(ctx.handle.db, { title: "Shared missed", scheduledDate });
+    const ownPrivate = insertTestTask(ctx.handle.db, {
+      title: "Own private missed", scheduledDate, privacyOwnerMemberId: member.id,
+    });
+    const otherPrivate = insertTestTask(ctx.handle.db, {
+      title: "Other private missed", scheduledDate, privacyOwnerMemberId: other.id,
+    });
+    const ownWork = insertTestTask(ctx.handle.db, {
+      title: "Own work missed", scheduledDate, scope: "work",
+      ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+    });
+    const otherWork = insertTestTask(ctx.handle.db, {
+      title: "Other work missed", scheduledDate, scope: "work",
+      ownerMemberId: other.id, ownerInheritanceMode: "explicit",
+    });
+    const household = await connectMcp(member.id, "household");
+    const work = await connectMcp(member.id, "work");
+    const before = ctx.handle.sqlite.serialize();
+    try {
+      for (const date of ["2026-09-21", "2026-09-22"]) {
+        const home = await household.client.callTool({ name: "machbar_today", arguments: { date, memberId: member.id } });
+        const atWork = await work.client.callTool({ name: "machbar_today", arguments: { date, memberId: other.id } });
+        expect(home.isError).not.toBe(true);
+        expect(atWork.isError).not.toBe(true);
+        expect(home.structuredContent).toMatchObject({
+          result: { missedPlans: [expect.objectContaining({ id: householdTask.id, scheduledDate })] },
+        });
+        expect(atWork.structuredContent).toMatchObject({
+          result: { missedPlans: [expect.objectContaining({ id: ownWork.id, scheduledDate })] },
+        });
+        for (const forbidden of [ownPrivate, otherPrivate, ownWork, otherWork]) {
+          expect(JSON.stringify(home.structuredContent)).not.toContain(forbidden.title);
+        }
+        for (const forbidden of [householdTask, ownPrivate, otherPrivate, otherWork]) {
+          expect(JSON.stringify(atWork.structuredContent)).not.toContain(forbidden.title);
+        }
+      }
+      expect(ctx.handle.sqlite.serialize()).toEqual(before);
+    } finally {
+      await household.client.close();
+      await household.server.close();
+      await work.client.close();
+      await work.server.close();
+    }
+  });
+
   it.each(["owned", "shared"] as const)("retains a due project's independently due %s next action in MCP Today", async (owner) => {
     const member = await createMember();
     const project = insertTestProject(ctx.handle.db, {

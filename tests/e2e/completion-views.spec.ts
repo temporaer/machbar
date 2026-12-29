@@ -3,6 +3,7 @@ import type { Task } from "@machbar/shared";
 import { randomUUID } from "node:crypto";
 
 const memberIds = new WeakMap<Page, number>();
+const missedPlanFixtures = new WeakMap<Page, number[]>();
 
 test.beforeEach(async ({ page, request }) => {
   const response = await request.post("/api/members", {
@@ -16,6 +17,13 @@ test.beforeEach(async ({ page, request }) => {
     localStorage.setItem("machbar:locale", "de");
     sessionStorage.setItem("machbar:today-scope", "mine");
   }, member.id);
+});
+
+test.afterEach(async ({ page, request }) => {
+  for (const id of missedPlanFixtures.get(page) ?? []) {
+    expect((await request.delete(`/api/tasks/${id}`)).ok()).toBe(true);
+  }
+  missedPlanFixtures.delete(page);
 });
 
 async function createTask(page: Page, title: string, extra: Record<string, unknown> = {}): Promise<Task> {
@@ -60,8 +68,12 @@ async function completeRow(page: Page, taskId: number, mobile: boolean) {
 }
 
 test("missed plans remain distinct from hard deadlines and can be completed", async ({ page, isMobile }) => {
+  const fixtureIds: number[] = [];
+  missedPlanFixtures.set(page, fixtureIds);
   const task = await createTask(page, `Missed ${randomUUID()}`, { scheduledDate: "2000-01-02" });
+  fixtureIds.push(task.id);
   const deadline = await createTask(page, `Deadline ${randomUUID()}`, { scheduledDate: "2000-01-02", dueDate: "2000-01-03" });
+  fixtureIds.push(deadline.id);
   await page.goto("/#/today");
   const missedSection = page.locator(".section").filter({ has: page.getByText("Verpasste Planung", { exact: true }) });
   const row = missedSection.locator(`[data-workitem-id="${task.id}"]`);
@@ -75,6 +87,24 @@ test("missed plans remain distinct from hard deadlines and can be completed", as
   await completeRow(page, task.id, isMobile);
   await expect.poll(async () => (await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("done");
   expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).scheduledDate).toBe("2000-01-02");
+});
+
+test("missed attention keeps ordinary work accessible through its disclosure", async ({ page }) => {
+  const fixtureIds: number[] = [];
+  missedPlanFixtures.set(page, fixtureIds);
+  const missed = await createTask(page, `Missed attention ${randomUUID()}`, { scheduledDate: "2000-01-02" });
+  fixtureIds.push(missed.id);
+  const ordinary = await createTask(page, `Ordinary work ${randomUUID()}`, { priority: 3 });
+  fixtureIds.push(ordinary.id);
+  await page.goto("/#/today");
+  await expect(page.locator(`[data-workitem-id="${missed.id}"]`)).toBeVisible();
+  const disclosure = page.locator(".today-page details.section").filter({ hasText: "Weitere machbare Aufgaben" });
+  const row = disclosure.locator(`[data-workitem-id="${ordinary.id}"]`);
+  await expect(disclosure).not.toHaveAttribute("open", "");
+  await expect(row).toHaveCount(1);
+  await expect(row).not.toBeVisible();
+  await disclosure.locator("summary").click();
+  await expect(row).toBeVisible();
 });
 
 const views = [
