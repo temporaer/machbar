@@ -353,6 +353,24 @@ async def test_publisher_retries_failed_snapshot_with_bounded_delay(hass):
         await publisher.async_stop()
 
 
+async def test_refresh_flushes_pending_debounce(hass):
+    """A stream of events cannot indefinitely postpone the freshness refresh."""
+    hass.states.async_set("person.alex", "home")
+    publisher = SnapshotPublisher(hass, _entry())
+    push = AsyncMock()
+    with patch("custom_components.machbar.client.MachbarClient.push_snapshot", push):
+        await publisher.async_start()
+        push.reset_mock()
+        hass.states.async_set("person.alex", "away")
+        await hass.async_block_till_done()
+        assert publisher._cancel_scheduled is not None
+        publisher._scheduled_refresh(None)
+        await hass.async_block_till_done()
+        push.assert_awaited_once()
+        assert publisher._cancel_scheduled is None
+        await publisher.async_stop()
+
+
 async def test_setup_reports_invalid_credentials(hass):
     """Revoked integration credentials trigger Home Assistant reauthentication."""
     entry = _entry()

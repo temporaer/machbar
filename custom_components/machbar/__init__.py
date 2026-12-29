@@ -336,7 +336,8 @@ class SnapshotPublisher:
     @callback
     def _scheduled_refresh(self, _now: Any) -> None:
         if self._cancel_scheduled is not None:
-            return
+            self._cancel_scheduled()
+            self._cancel_scheduled = None
         self._scheduled_push(None)
 
     @callback
