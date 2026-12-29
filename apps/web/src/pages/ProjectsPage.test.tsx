@@ -1121,6 +1121,38 @@ describe("ProjectsPage – workflow sections", () => {
     expect(mockedApi.completeTask).toHaveBeenCalledOnce();
   }, 8000);
 
+  it("does not restore a stale row when a pre-completion read returns after the write", async () => {
+    const task = { ...makeTask({ id: 518, title: "Held pre-write read", status: "someday" }), inventoryParentId: null };
+    let releaseOld!: (value: typeof task[]) => void;
+    let releaseFresh!: (value: typeof task[]) => void;
+    let holding = false;
+    let heldReads = 0;
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockImplementation(() => {
+      if (!holding) return Promise.resolve([task]);
+      heldReads += 1;
+      return new Promise(resolve => {
+        if (heldReads === 1) releaseOld = resolve;
+        else releaseFresh = resolve;
+      });
+    });
+    mockedApi.completeTask.mockResolvedValue({ ...task, status: "done", revision: task.revision + 1 });
+    const { container } = renderWithProviders(<><ProjectsPage /><RefreshTrigger onRefresh={() => { holding = true; }} /></>);
+    await userEvent.click(await screen.findByRole("heading", { name: "Später (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh reads" }));
+    await waitFor(() => expect(releaseOld).toBeDefined());
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-workitem-id="518"] .task-row-checkbox')!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    await act(async () => { releaseOld([task]); });
+    await waitFor(() => expect(releaseFresh).toBeDefined());
+    const checkbox = container.querySelector<HTMLButtonElement>('[data-workitem-id="518"] .task-row-checkbox');
+    expect(checkbox === null || checkbox.disabled).toBe(true);
+    if (checkbox) fireEvent.click(checkbox);
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+    await act(async () => { releaseFresh([{ ...task, status: "done", revision: task.revision + 1 }]); });
+    await waitFor(() => expect(container.querySelector('[data-workitem-id="518"]')).not.toBeInTheDocument());
+  });
+
   it("does not restore completion feedback after access is lost before the response", async () => {
     const task = makeTask({ id: 531, title: "Access lost completion", status: "someday" });
     let commit!: (value: typeof task) => void;

@@ -121,7 +121,9 @@ export function ViewCompletionNotice({
           },
         });
         const sourceQuery: Query | null = candidates.length === 1 ? candidates[0] ?? null : null;
-        return sourceQuery ? { deferQuery: sourceQuery, delayMs: 3_000 } : undefined;
+        return sourceQuery?.state.fetchStatus === "idle"
+          ? { deferQuery: sourceQuery, delayMs: 3_000 }
+          : undefined;
       },
       onCommitted: completion => {
         if (!availableRef.current || deniedTaskIds.current.has(completion.taskId)) return;
