@@ -217,7 +217,7 @@ export function SepaTransferMaterial({
       {editing ? (
         <div className="stack">
           <SepaTransferFields draft={draft} disabled={saving || disabled} onChange={setDraft} />
-          {readUncertain ? <p role="status">{strings.sepaReadUncertain}</p> : null}
+          {readUncertain ? <p>{strings.sepaReadUncertain}</p> : null}
           {stale ? <p role="alert" className="capture-error">{strings.sepaStaleDraft}</p> : null}
           {error ? <p role="alert" className="capture-error">{error}</p> : null}
           <div className="row">
@@ -236,7 +236,7 @@ export function SepaTransferMaterial({
           </div>
         </div>
       ) : readUncertain ? (
-        <p role="status">{saved ? strings.sepaSavedAwaitingRead : strings.sepaReadUncertain}</p>
+        <p role={saved ? "status" : undefined}>{saved ? strings.sepaSavedAwaitingRead : strings.sepaReadUncertain}</p>
       ) : transfer ? (
         <>
           <div className="sepa-transfer-summary">
