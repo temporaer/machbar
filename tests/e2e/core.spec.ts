@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 const pageErrors = new WeakMap<Page, string[]>();
 const memberIds = new WeakMap<Page, number>();
 const memberNames = new WeakMap<Page, string>();
+const prerequisiteFixtures = new WeakMap<Page, { projectId: number; sourceId?: number }>();
 test.beforeEach(async ({ page, request }) => {
   const errors: string[] = []; pageErrors.set(page, errors);
   page.on("pageerror", error => errors.push(error.message));
@@ -19,7 +20,17 @@ test.beforeEach(async ({ page, request }) => {
     localStorage.setItem("machbar:locale", "de");
   }, member.id);
 });
-test.afterEach(async ({ page }) => { expect(pageErrors.get(page) ?? []).toEqual([]); });
+test.afterEach(async ({ page, request }) => {
+  const fixture = prerequisiteFixtures.get(page);
+  if (fixture?.sourceId !== undefined) {
+    expect((await request.delete(`/api/tasks/${fixture.sourceId}`)).ok()).toBe(true);
+  }
+  if (fixture) {
+    expect((await request.delete(`/api/projects/${fixture.projectId}?deleteTasks=true`)).ok()).toBe(true);
+    prerequisiteFixtures.delete(page);
+  }
+  expect(pageErrors.get(page) ?? []).toEqual([]);
+});
 async function task(page: Page, extra: object = {}) {
   const result = await page.request.post("/api/tasks", { data: { title: `Browser task ${randomUUID()}`, status: "actionable", ...extra } });
   expect(result.status()).toBe(201);
@@ -888,11 +899,14 @@ async function prerequisiteDestination(page: Page) {
   });
   expect(projectResponse.status()).toBe(201);
   const project = await projectResponse.json();
+  const fixture: { projectId: number; sourceId?: number } = { projectId: project.id };
+  prerequisiteFixtures.set(page, fixture);
   const prerequisite = await task(page, {
     title: `Destination task ${randomUUID()}`,
     projectId: project.id,
   });
   const source = await task(page, { title: `Planning source ${randomUUID()}` });
+  fixture.sourceId = source.id;
   const dependency = await page.request.post(`/api/tasks/${source.id}/dependencies`, {
     data: { dependsOnTaskId: prerequisite.id, expectedRevision: source.revision },
   });

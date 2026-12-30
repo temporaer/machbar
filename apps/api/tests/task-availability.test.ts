@@ -43,7 +43,7 @@ describe("availability persistence and Today compilation", () => {
     now: instant, today, householdTimezone: "Europe/Berlin",
   });
   const rowIds = (agenda: ReturnType<typeof compile>) =>
-    [agenda.planned, agenda.overdue, agenda.dueToday, agenda.dueSoon, agenda.revisit, agenda.shared, agenda.unscheduled].flat().map(t => t.id);
+    [agenda.missedPlans, agenda.planned, agenda.overdue, agenda.dueToday, agenda.dueSoon, agenda.revisit, agenda.shared, agenda.unscheduled].flat().map(t => t.id);
   async function create(payload: Record<string, unknown>): Promise<Task> {
     const response = await ctx.app.inject({ method: "POST", url: "/api/tasks", payload });
     expect(response.statusCode).toBe(201);
@@ -104,6 +104,18 @@ describe("availability persistence and Today compilation", () => {
     expect(agenda.revisit.map(t => t.id)).toContain(wait.id);
     expect(new Set(rowIds(agenda)).size).toBe(rowIds(agenda).length);
     expect(rowIds(compile("2026-07-13T07:00:00Z"))).toEqual(expect.arrayContaining([planned.id, ordinary.id, revisit.id]));
+  });
+
+  it("uses the execution window but not context availability for missed planning attention", () => {
+    const task = insertTestTask(ctx.handle.db, { title: "Missed call", scheduledDate: "2026-07-12", availabilityRule: inside });
+    expect(compile().missedPlans.map(t => t.id)).not.toContain(task.id);
+    const instant = "2026-07-13T07:00:00Z";
+    const agenda = buildAgenda(Graph.load(ctx.handle.db, instant), {
+      now: instant, today, householdTimezone: "Europe/Berlin",
+      contextAvailability: () => ({ status: "unavailable", availableNow: false, missingContexts: [] }),
+    });
+    expect(agenda.missedPlans.map(t => t.id)).toContain(task.id);
+    expect(agenda.shared.map(t => t.id)).not.toContain(task.id);
   });
 
   it("selects available project alternatives, removes nested bypasses, and never marks projects stuck", () => {

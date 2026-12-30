@@ -47,6 +47,7 @@ const mockedApi = vi.mocked(api, true);
 function makeEmptyAgenda(): Agenda {
   return {
     projects: [],
+    missedPlans: [],
     planned: [],
     overdue: [],
     dueToday: [],
@@ -100,6 +101,7 @@ describe("TodayPage", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("labels parked and privacy-uncertain deadline tasks without hiding their detail path", async () => {
@@ -289,6 +291,7 @@ describe("TodayPage", () => {
       ...makeEmptyAgenda(),
       overdue: [makeTask({ id: 501, title: "Overdue task" })],
       dueToday: [makeTask({ id: 502, title: "Due today task" })],
+      missedPlans: [makeTask({ id: 508, title: "Missed task", projectTitle: "House project", scheduledDate: "2020-01-02", priority: null })],
       planned: [makeTask({ id: 503, title: "Planned task" })],
       revisit: [makeTask({ id: 504, title: "Revisit task" })],
       dueSoon: [makeTask({ id: 505, title: "Due soon task" })],
@@ -303,12 +306,17 @@ describe("TodayPage", () => {
     const orderedLabels = [
       screen.getByText("Überfällig"),
       screen.getByText("Heute fällig"),
+      screen.getByText("Verpasste Planung"),
       screen.getByText("Für heute geplant"),
       screen.getByText("Wiedervorlage"),
       screen.getByText("Bald fällig"),
       screen.getByText(/Weitere machbare Aufgaben/),
       screen.getByText(/Heute erledigt/),
     ];
+    const missedRow = screen.getByRole("button", { name: "Missed task — House project — Verpasste Planung — Geplant für: 02.01.2020" }).closest("[data-workitem-id]")!;
+    expect(missedRow).toHaveTextContent("House project");
+    expect(missedRow).toHaveTextContent(/Geplant für:.*02\.01\.2020/);
+    expect(missedRow).not.toHaveTextContent("Dringend");
     expect(
       orderedLabels.every(
         (label, index) =>
@@ -1119,6 +1127,50 @@ describe("TodayPage", () => {
       screen.getByText("Finanzen"),
     );
     expect(screen.queryByText("Machbar")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { state: "reached", revisitAt: "2020-01-03T06:00:00.000Z", offered: true },
+    { state: "future", revisitAt: "2999-01-03T06:00:00.000Z", offered: false },
+  ])("offers revisit decisions on a missed plan only for a $state revisit", async ({ revisitAt, offered }) => {
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      missedPlans: [makeTask({ id: 509, title: "Missed revisit", scheduledDate: "2020-01-02", revisitAt })],
+    });
+    renderWithProviders(<TodayPage />);
+
+    const row = (await screen.findByText("Missed revisit")).closest<HTMLElement>("[data-workitem-id]")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Weitere Aktionen" }));
+
+    expect(screen.queryAllByRole("button", { name: "Jetzt angehen" })).toHaveLength(offered ? 1 : 0);
+    expect(screen.queryAllByRole("button", { name: "Wiedervorlage planen" })).toHaveLength(offered ? 1 : 0);
+  });
+
+  it.each([
+    { date: "2026-08-24", revisitAt: "2026-08-25T00:00:00.000Z", offered: false },
+    { date: "2026-08-26", revisitAt: "2026-08-25T02:00:00.000Z", offered: true },
+    { date: "2026-08-25", revisitAt: "2026-08-25T00:00:00.000Z", offered: true },
+    { date: "2026-08-25", revisitAt: "2026-08-25T02:00:00.000Z", offered: false },
+  ])("uses agenda date $date and household revisit date for actions at $revisitAt", async ({ date, revisitAt, offered }) => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-08-25T00:30:00.000Z"));
+    vi.mocked(browserCalendarDate).mockReturnValue(date);
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      missedPlans: [makeTask({ id: 510, title: "Calendar revisit", scheduledDate: "2026-08-01", revisitAt })],
+    });
+    try {
+      renderWithProviders(<TodayPage />);
+      const row = (await screen.findByText("Calendar revisit")).closest<HTMLElement>("[data-workitem-id]")!;
+      await userEvent.click(within(row).getByRole("button", { name: "Weitere Aktionen" }));
+      expect(screen.queryAllByRole("button", { name: "Jetzt angehen" })).toHaveLength(offered ? 1 : 0);
+      expect(screen.queryAllByRole("button", { name: "Wiedervorlage planen" })).toHaveLength(offered ? 1 : 0);
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(browserCalendarDate).mockImplementation(() => {
+        const now = new Date();
+        return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+      });
+    }
   });
 
   it("bündelt alle sichtbaren Abschnittshinweise im einzigen Seitenhinweis", async () => {

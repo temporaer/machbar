@@ -1,7 +1,7 @@
 import { NotesTail } from "./NotesTail";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { calendarDateForInstant, type Task } from "@machbar/shared";
+import { calendarDateForInstant, isRevisitReached, type Task } from "@machbar/shared";
 import { useStrings } from "../lib/strings";
 import type { Strings } from "../lib/strings";
 import { formatDate, isOverdue } from "../lib/format";
@@ -105,7 +105,7 @@ export function TaskRow({
 }: TaskRowProps) {
   const strings = useStrings();
   const { locale } = useLocale();
-  const { timezone: householdTimezone } = useHouseholdTimezone();
+  const { timezone: householdTimezone, loaded: timezoneLoaded } = useHouseholdTimezone();
   // Fold state is scope-owned (see `interactionScope.tsx`), not private to
   // this row -- `h`/`l` keyboard shortcuts and future non-row callers need
   // to read/set it from outside whichever row happens to render this item.
@@ -167,10 +167,14 @@ export function TaskRow({
       : task.effectivelyDeferred === true && task.status !== "someday"
         ? strings.deferredByHierarchy
         : null;
+  const scheduled = formatDate(task.scheduledDate, locale);
+  const isMissedPlanRoot = attentionTone === "missed-plan" && depth === 0;
   const accessibleTaskLabel = [
     task.title,
     task.delegatedDeadline ? strings.delegatedDeadline : null,
-    task.delegatedDeadline ? task.projectTitle : null,
+    task.delegatedDeadline || attentionTone === "missed-plan" ? task.projectTitle : null,
+    isMissedPlanRoot && !isTerminalPresentation ? strings.missedPlans : null,
+    isMissedPlanRoot && !isTerminalPresentation && scheduled ? `${strings.scheduled}: ${scheduled}` : null,
     todayEmphasisLabel,
     task.status === "someday" && !isTerminalPresentation ? strings.taskStatusLabels.someday : null,
     deferredLabel,
@@ -190,8 +194,11 @@ export function TaskRow({
   );
   const checklistProgressDescriptionId = useId();
   const rowError = errors[taskProp.id];
+  // A missed plan outranks the Revisit section but still owes a reached revisit its decision.
   const showTodayRevisitActions =
-    attentionTone === "revisit" &&
+    (attentionTone === "revisit" ||
+      (attentionTone === "missed-plan" && !!attentionDate && timezoneLoaded &&
+        isRevisitReached(task.revisitAt, attentionDate, householdTimezone, Date.now()))) &&
     depth === 0 &&
     task.kind === "action" &&
     task.status !== "done" &&
@@ -253,7 +260,6 @@ export function TaskRow({
         ? strings.me
         : ownerMember?.name ?? strings.unknownMember;
   const due = task.dueDate ? formatExactLocalDate(task.dueDate, locale) : null;
-  const scheduled = formatDate(task.scheduledDate, locale);
   const revisitAt =
     task.revisitAt && !showRevisitDate
       ? formatRevisitAt(task.revisitAt, locale, householdTimezone)
@@ -523,7 +529,7 @@ export function TaskRow({
                       {strings.delegatedDeadline}
                     </span>
                   ) : null}
-                  {task.delegatedDeadline && task.projectTitle ? (
+                  {(task.delegatedDeadline || attentionTone === "missed-plan") && task.projectTitle ? (
                     <span className="task-row-meta-item">{task.projectTitle}</span>
                   ) : null}
                   {deferredLabel ? (

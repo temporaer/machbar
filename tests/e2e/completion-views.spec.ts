@@ -1,8 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
-import type { Task } from "@machbar/shared";
+import { calendarDateForInstant, type Task } from "@machbar/shared";
 import { randomUUID } from "node:crypto";
 
 const memberIds = new WeakMap<Page, number>();
+const missedPlanFixtures = new WeakMap<Page, number[]>();
 
 test.beforeEach(async ({ page, request }) => {
   const response = await request.post("/api/members", {
@@ -16,6 +17,13 @@ test.beforeEach(async ({ page, request }) => {
     localStorage.setItem("machbar:locale", "de");
     sessionStorage.setItem("machbar:today-scope", "mine");
   }, member.id);
+});
+
+test.afterEach(async ({ page, request }) => {
+  for (const id of missedPlanFixtures.get(page) ?? []) {
+    expect((await request.delete(`/api/tasks/${id}`)).ok()).toBe(true);
+  }
+  missedPlanFixtures.delete(page);
 });
 
 async function createTask(page: Page, title: string, extra: Record<string, unknown> = {}): Promise<Task> {
@@ -58,6 +66,95 @@ async function completeRow(page: Page, taskId: number, mobile: boolean) {
   await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await touch.detach();
 }
+
+test("missed plans remain distinct from hard deadlines and can be completed", async ({ page, isMobile }) => {
+  const fixtureIds: number[] = [];
+  missedPlanFixtures.set(page, fixtureIds);
+  const task = await createTask(page, `Missed ${randomUUID()}`, { scheduledDate: "2000-01-02" });
+  fixtureIds.push(task.id);
+  const deadline = await createTask(page, `Deadline ${randomUUID()}`, { scheduledDate: "2000-01-02", dueDate: "2000-01-03" });
+  fixtureIds.push(deadline.id);
+  await page.goto("/#/today");
+  const missedSection = page.locator(".section").filter({ has: page.getByText("Verpasste Planung", { exact: true }) });
+  const row = missedSection.locator(`[data-workitem-id="${task.id}"]`);
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("Geplant für:");
+  await expect(row).toContainText("02.01.2000");
+  await expect(page.locator(`[data-workitem-id="${deadline.id}"]`)).toHaveCount(1);
+  const deadlineRow = page.locator(`[data-workitem-id="${deadline.id}"]`);
+  await expect(deadlineRow).toContainText("Geplant für:");
+  await expect(deadlineRow).toContainText("Fällig:");
+  await completeRow(page, task.id, isMobile);
+  await expect.poll(async () => (await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("done");
+  expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).scheduledDate).toBe("2000-01-02");
+});
+
+test("missed attention keeps ordinary work accessible through its disclosure", async ({ page }) => {
+  const fixtureIds: number[] = [];
+  missedPlanFixtures.set(page, fixtureIds);
+  const missed = await createTask(page, `Missed attention ${randomUUID()}`, { scheduledDate: "2000-01-02" });
+  fixtureIds.push(missed.id);
+  const ordinary = await createTask(page, `Ordinary work ${randomUUID()}`, { priority: 3 });
+  fixtureIds.push(ordinary.id);
+  await page.goto("/#/today");
+  await expect(page.locator(`[data-workitem-id="${missed.id}"]`)).toBeVisible();
+  const disclosure = page.locator(".today-page details.section").filter({ hasText: "Weitere machbare Aufgaben" });
+  const row = disclosure.locator(`[data-workitem-id="${ordinary.id}"]`);
+  await expect(disclosure).not.toHaveAttribute("open", "");
+  await expect(row).toHaveCount(1);
+  await expect(row).not.toBeVisible();
+  await disclosure.locator("summary").click();
+  await expect(row).toBeVisible();
+});
+
+test("missed-plan revisit actions preserve dates until explicitly started", async ({ page }) => {
+  const fixtureIds: number[] = [];
+  missedPlanFixtures.set(page, fixtureIds);
+  const createFormerRecurring = async (title: string, revisitAt: string): Promise<Task> => {
+    const task = await createTask(page, title, {
+      scheduledDate: "2000-01-02", revisitAt, repeatAfterDays: 7, allowedDeviationDays: 0,
+    });
+    fixtureIds.push(task.id);
+    const response = await page.request.patch(`/api/tasks/${task.id}`, {
+      data: { expectedRevision: task.revision, repeatAfterDays: null, allowedDeviationDays: null, dueDate: null },
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const reached = await createFormerRecurring(`Reached revisit ${randomUUID()}`, "2001-01-02T10:00:00.000Z");
+  const future = await createFormerRecurring(`Future revisit ${randomUUID()}`, "2999-01-02T10:00:00.000Z");
+  expect(reached.scheduledDate).toBe("2000-01-02");
+  expect(reached.revisitAt).not.toBeNull();
+  expect(future.scheduledDate).toBe("2000-01-02");
+  expect(future.revisitAt).not.toBeNull();
+  await page.goto("/#/today");
+  const reachedRow = page.locator(`[data-workitem-id="${reached.id}"]`);
+  const futureRow = page.locator(`[data-workitem-id="${future.id}"]`);
+  await expect(reachedRow).toHaveCount(1);
+  await expect(futureRow).toHaveCount(1);
+  await futureRow.getByRole("button", { name: "Weitere Aktionen" }).click();
+  await expect(futureRow.getByRole("button", { name: "Jetzt angehen" })).toHaveCount(0);
+  await expect(futureRow.getByRole("button", { name: "Wiedervorlage planen" })).toHaveCount(0);
+  await reachedRow.getByRole("button", { name: "Weitere Aktionen" }).click();
+  await expect(reachedRow.getByRole("button", { name: "Jetzt angehen" })).toBeVisible();
+  await reachedRow.getByRole("button", { name: "Wiedervorlage planen" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect((await (await page.request.get(`/api/tasks/${reached.id}`)).json()).scheduledDate).toBe("2000-01-02");
+  expect((await (await page.request.get(`/api/tasks/${future.id}`)).json()).scheduledDate).toBe("2000-01-02");
+  await reachedRow.getByRole("button", { name: "Weitere Aktionen" }).click();
+  const timezone = (await (await page.request.get("/api/settings/household")).json()).timezone;
+  const today = calendarDateForInstant(new Date().toISOString(), timezone);
+  const update = page.waitForRequest(request => request.method() === "PATCH" && request.url().endsWith(`/api/tasks/${reached.id}`));
+  await reachedRow.getByRole("button", { name: "Jetzt angehen" }).click();
+  expect((await update).postDataJSON()).toMatchObject({ scheduledDate: today, revisitAt: null, expectedRevision: reached.revision });
+  await expect.poll(async () => (await (await page.request.get(`/api/tasks/${reached.id}`)).json()).revisitAt).toBeNull();
+  expect((await (await page.request.get(`/api/tasks/${reached.id}`)).json()).scheduledDate).toBe(today);
+  const untouched = await (await page.request.get(`/api/tasks/${future.id}`)).json();
+  expect(untouched.scheduledDate).toBe("2000-01-02");
+  expect(untouched.revisitAt).toBe(future.revisitAt);
+});
 
 const views = [
   {

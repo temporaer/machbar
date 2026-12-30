@@ -91,6 +91,16 @@ describe("project-driver deadline attention", () => {
     return response.json() as WeekAgenda;
   }
 
+  it("does not grant a project driver another member's missed plan without a deadline", async () => {
+    const missed = task("Other member's missed plan", { scheduledDate: "2030-05-09" });
+    const shared = task("Shared missed plan", { scheduledDate: "2030-05-09", ownerMemberId: null, ownerInheritanceMode: "none" });
+    const driverAgenda = await todayAgenda(driverId);
+    expect(driverAgenda.missedPlans.map((item: Task) => item.id)).toContain(shared.id);
+    expect(driverAgenda.missedPlans.map((item: Task) => item.id)).not.toContain(missed.id);
+    expect((await todayAgenda(assigneeId)).missedPlans.map((item: Task) => item.id)).toContain(missed.id);
+    expect((await todayAgenda(driverId, "all")).missedPlans.map((item: Task) => item.id)).toContain(missed.id);
+  });
+
   function taskIds(task: Task | null | undefined): number[] {
     return task ? [task.id, ...task.children.flatMap(taskIds)] : [];
   }

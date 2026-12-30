@@ -305,3 +305,15 @@ export function calendarDateForInstant(
     return null;
   }
 }
+
+export function isRevisitReached(
+  value: string | null | undefined,
+  date: string,
+  timezone: string | undefined,
+  now: number,
+): boolean {
+  const revisitDate = calendarDateForInstant(value, timezone);
+  return revisitDate !== null &&
+    (revisitDate < date ||
+      (revisitDate === date && value != null && Date.parse(value) <= now));
+}

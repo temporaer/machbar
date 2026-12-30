@@ -1124,6 +1124,7 @@ export {
 
 export interface Agenda {
   projects: ProjectAgendaEntry[];
+  missedPlans: Task[];
   planned: Task[];
   overdue: Task[];
   dueToday: Task[];

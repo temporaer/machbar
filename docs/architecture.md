@@ -576,9 +576,20 @@ Projects additionally carry:
 
 These views are **read-only projections** — they are not stored in SQLite; they are assembled per-request.
 
-The **Heute** agenda is also query-derived. Its primary sections contain work
-explicitly scheduled for today or earlier, overdue work, work due today,
-soon-due work, and directly externally waiting tasks whose Wiedervorlage is due.
+The **Heute** agenda is also query-derived. Its primary sections contain overdue
+and due-today deadlines, missed one-off plans, work explicitly scheduled for
+today or recurring work scheduled earlier, soon-due work, and reached revisits.
+The `missedPlans` bucket is shared by the HTTP and compact MCP Today projections;
+it retains the original date without changing persisted state or executability.
+Both transports supply the configured household timezone for execution windows
+and for the default agenda date when no explicit date is requested.
+Compact MCP agenda rows keep their pruned descendants as nested `children`, and a
+missed-plan row with a reached revisit keeps the revisit decision actions.
+Deadline attention wins first, followed by missed plans, planned work, reached
+revisits, and upcoming deadlines. Missed plans use the existing planning
+eligibility, including owner/scope and execution windows, excluding effective
+deferral and direct external waits; dependency-blocked and context-unavailable
+plans remain attention. Week retains its independent historical placement rules.
 It is member-scoped by default (including shared/unassigned work), while the
 explicit `scope=all` query returns the same compiled buckets for the complete
 household. The frontend exposes that distinction as a session-scoped
@@ -602,7 +613,9 @@ real task deadline or planning date remains an execution signal even when that
 task is not the structural next action. The first matching bucket wins, so a
 task never appears twice. Future-scheduled work, captured work,
 completed/cancelled work, unavailable-context work, and blocked work without a
-reached revisit stay out.
+reached revisit stay out of ordinary execution recommendations; explicit
+planning and deadline attention can still surface eligible blocked or
+context-unavailable work.
 
 Task execution availability is an independent nullable `availabilityRule` weekly
 JSON field. The planning sheet offers Anytime, Business hours, or Outside business
