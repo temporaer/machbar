@@ -366,6 +366,79 @@ describe("TaskDetailSheet", () => {
     },
   );
 
+  it.each(
+    [401, 403, 404].flatMap(status => (["classification", "close", "navigation", "inline save"] as const)
+      .map(exit => [status, exit] as const)),
+  )(
+    "retires the pending payment exit when the write is denied but the task stays readable (%s, %s)",
+    async (status, exit) => {
+      const task = makeTask({ id: 513, title: "Denied write", status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      mockedApi.getTask.mockResolvedValue(task);
+      let denyWrite: () => void = () => {};
+      mockedApi.updateTask.mockImplementation(() => new Promise((_resolve, reject) => {
+        denyWrite = () => reject(Object.assign(new Error("Access denied"), { name: "ApiError", status }));
+      }));
+      function Controls() {
+        const navigate = useNavigate();
+        const location = useLocation();
+        return <>
+          <span data-testid="denied-write-location">{location.pathname}</span>
+          <button type="button" onClick={() => navigate("/elsewhere")}>Navigate away</button>
+        </>;
+      }
+      renderWithProviders(
+        <OpenerHarness taskId={task.id}><Controls /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>,
+      );
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Rejected change" } });
+      const detail = screen.getByRole("dialog", { name: strings.taskDetails });
+      const requestExit = () => {
+        if (exit === "classification") {
+          fireEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+        } else if (exit === "close") {
+          fireEvent.click(within(detail).getByRole("button", { name: strings.close }));
+        } else {
+          fireEvent.click(screen.getByText("Navigate away"));
+        }
+      };
+      if (exit === "inline save") {
+        fireEvent.click(screen.getByRole("button", { name: strings.sepaSave }));
+        requestExit();
+        await screen.findByRole("dialog", { name: strings.discard });
+      } else {
+        requestExit();
+        const prompt = await screen.findByRole("dialog", { name: strings.discard });
+        await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+      }
+      await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+      await act(async () => { denyWrite(); });
+
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+      await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
+      expect(screen.getByRole("heading", { name: task.title })).toBeVisible();
+      expect(screen.queryByLabelText(strings.sepaRecipient)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: strings.sepaEdit })).toBeInTheDocument();
+      expect(screen.getByTestId("denied-write-location")).toHaveTextContent(/^\/$/);
+      expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+      expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+
+      // A fresh explicit action is still honored.
+      mockedApi.clarifyTask.mockResolvedValue({ ...task, status: "actionable" });
+      requestExit();
+      if (exit === "classification") {
+        await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision));
+      } else if (exit === "close") {
+        await waitFor(() => expect(screen.queryByRole("heading", { name: task.title })).not.toBeInTheDocument());
+      } else {
+        await waitFor(() => expect(screen.getByTestId("denied-write-location")).toHaveTextContent("/elsewhere"));
+      }
+    },
+  );
+
   it("does not start conversion when the payment decision is cancelled", async () => {
     const task = makeTask({ id: 507, title: "Convert payment", status: "captured" });
     mockedApi.getTask.mockResolvedValue(task);

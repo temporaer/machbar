@@ -110,13 +110,20 @@ function PaymentExitGuard({
   useEffect(() => {
     if (blocker.state === "blocked" && !pending) setPending({ kind: "navigation" });
   }, [blocker.state, pending, setPending]);
-  const stay = () => {
-    if (savingExit || editor?.saving) return;
+  const cancelExit = () => {
     setSaveFailed(false);
     if (pending?.kind === "action") pending.cancel?.();
     setPending(null);
     if (blocker.state === "blocked") blocker.reset();
   };
+  const stay = () => {
+    if (savingExit || editor?.saving) return;
+    cancelExit();
+  };
+  // A denied write retires the decision even though the task stays readable.
+  useLayoutEffect(() => {
+    if (editor?.retired && pending) cancelExit();
+  }, [editor, pending]);
   const proceed = (savedRevision?: number) => {
     if (!pending) return;
     if (pending.kind === "navigation" && blocker.state === "blocked") {
@@ -143,12 +150,12 @@ function PaymentExitGuard({
           setSaveFailed(false);
           const save: Promise<{ saved: boolean; revision?: number }> = editor?.dirty
             ? editor.save()
-            : editor
+            : editor && !editor.retired
               ? Promise.resolve({
                 saved: true,
                 ...(editor.lastSavedRevision !== undefined ? { revision: editor.lastSavedRevision } : {}),
               })
-            : Promise.resolve({ saved: true });
+            : Promise.resolve({ saved: false });
           void save.catch((): { saved: boolean; revision?: number } => ({ saved: false })).then((result) => {
             if (!mounted.current) return;
             if (result.saved && pending?.kind === "action" &&

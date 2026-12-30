@@ -89,6 +89,8 @@ async function exportPng(transfer: SepaTransfer): Promise<Blob> {
 export interface SepaTransferEditorHandle {
   dirty: boolean;
   saving: boolean;
+  /** A save was denied; the draft is gone and no exit may count it as saved. */
+  retired: boolean;
   lastSavedRevision: number | undefined;
   save: () => Promise<{ saved: boolean; revision?: number }>;
   discard: () => void;
@@ -119,6 +121,7 @@ export function SepaTransferMaterial({
   const [baselineDraft, setBaselineDraft] = useState(draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retired, setRetired] = useState(false);
   const lastSavedRevision = useRef<number | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -180,6 +183,7 @@ export function SepaTransferMaterial({
   const beginEdit = () => {
     exportGeneration.current += 1;
     lastSavedRevision.current = null;
+    setRetired(false);
     setCopied(null);
     setDraft(draftFromSepaTransfer(transfer));
     setBaselineDraft(draftFromSepaTransfer(transfer));
@@ -203,6 +207,7 @@ export function SepaTransferMaterial({
     ...(lastSavedRevision.current !== null ? { revision: lastSavedRevision.current } : {}),
   });
   const save = async (): Promise<{ saved: boolean; revision?: number }> => {
+    if (retired) return { saved: false };
     if (!editing) return priorSaveOutcome();
     if (saving || stale || disabled || readUncertain) return { saved: false };
     let value: SepaTransfer | null;
@@ -238,6 +243,7 @@ export function SepaTransferMaterial({
         setDraft(draftFromSepaTransfer(transfer));
         setConflicted(false);
         setEditing(false);
+        setRetired(true);
       }
       if (cause instanceof Error && (cause as Error & { code?: string }).code === "stale_write_conflict") setConflicted(true);
       setError(sepaValidationMessage(cause, strings));
@@ -252,10 +258,11 @@ export function SepaTransferMaterial({
   const editorHandle = useMemo<SepaTransferEditorHandle>(() => ({
     dirty,
     saving,
+    retired,
     get lastSavedRevision() { return lastSavedRevision.current ?? undefined; },
     save: () => editorOperations.current.save(),
     discard: () => editorOperations.current.discard(),
-  }), [dirty, saving]);
+  }), [dirty, saving, retired]);
   useLayoutEffect(() => {
     onEditorChange?.(editorHandle);
   }, [editorHandle, onEditorChange]);

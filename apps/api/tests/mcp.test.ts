@@ -372,7 +372,7 @@ describe("MCP integration", () => {
     const member = await createMember();
     const payment = {
       recipient: "Synthetic MCP recipient",
-      iban: "DE89370400440532013000",
+      iban: "DE36000000000000000000",
       amountCents: 7400,
       remittance: "",
     };
