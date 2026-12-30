@@ -26,6 +26,56 @@ const transfer: SepaTransfer = {
 };
 
 describe("SEPA transfer validation and EPC payload", () => {
+  it("accepts each registered BBAN layout and rejects checksum-valid wrong character classes", () => {
+    const layouts: Record<string, string> = {
+      AD: "8n12c", AL: "8n16c", AT: "16n", BE: "12n", BG: "4a6n8c",
+      CH: "5n12c", CY: "8n16c", CZ: "20n", DE: "18n", DK: "14n",
+      EE: "16n", ES: "20n", FI: "14n", FR: "10n11c2n", GB: "4a14n",
+      GI: "4a15c", GR: "7n16c", HR: "17n", HU: "24n", IE: "4a14n",
+      IS: "22n", IT: "1a10n12c", LI: "5n12c", LT: "16n", LU: "3n13c",
+      LV: "4a13c", MC: "10n11c2n", MD: "20c", ME: "18n", MK: "3n10c2n",
+      MT: "4a5n18c", NL: "4a10n", NO: "11n", PL: "24n", PT: "21n",
+      RO: "4a16c", RS: "18n", SE: "20n", SI: "15n", SK: "20n",
+      SM: "1a10n12c", VA: "18n",
+    };
+    expect(Object.keys(layouts)).toHaveLength(42);
+    for (const [country, layout] of Object.entries(layouts)) {
+      const classes = [...layout.matchAll(/(\d+)([nac])/g)]
+        .flatMap(([, count, kind]) => Array(Number(count)).fill(kind) as string[]);
+      const bban = classes.map((kind, index) => kind === "n" ? "0" : kind === "a" ? "A" : index % 2 ? "A" : "0").join("");
+      const iban = ibanFor(country, bban);
+      expect(validateSepaTransfer({ ...transfer, iban, bic: "TESTUSXX" }).iban, country).toBe(iban);
+      classes.forEach((kind, index) => {
+        if (kind === "c") return;
+        const wrong = `${bban.slice(0, index)}${kind === "n" ? "A" : "0"}${bban.slice(index + 1)}`;
+        expect(() => validateSepaTransfer({ ...transfer, iban: ibanFor(country, wrong), bic: "TESTUSXX" }), `${country} position ${index}`).toThrow();
+      });
+    }
+  });
+
+  it("distinguishes validation reasons without relying on error prose", () => {
+    for (const [patch, reason] of [
+      [{ iban: ibanFor("AE", "0".repeat(19)) }, "iban_country"],
+      [{ iban: "DE58A00000000000000000" }, "iban_structure"],
+      [{ iban: "DE00000000000000000066" }, "iban_checksum"],
+      [{ bic: "TESTZZXX" }, "bic_format"],
+      [{ iban: ibanFor("CH", "0".repeat(17)) }, "bic_required"],
+      [{ remittance: "💶".repeat(100) }, "payload_bytes"],
+      [{ remittance: "a\nb" }, "text_controls"],
+    ] as const) {
+      try {
+        validateSepaTransfer({ ...transfer, ...patch });
+        throw new Error("expected invalid transfer");
+      } catch (error) {
+        expect(error).toMatchObject({ reason });
+      }
+    }
+  });
+
+  it.each(["PY", "VE", "US"])("accepts assigned BIC country %s independently of IBAN country", (country) => {
+    expect(validateSepaTransfer({ ...transfer, bic: `TEST${country}XX` }).bic).toBe(`TEST${country}XX`);
+  });
+
   it("normalizes IBAN and emits the canonical UTF-8 EPC fields with optional BIC", () => {
     const result = validateSepaTransfer({
       ...transfer,

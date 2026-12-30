@@ -112,7 +112,14 @@ export function SepaTransferMaterial({
   const [codeUrl, setCodeUrl] = useState<{ payload: string; url: string } | null>(null);
   const [copied, setCopied] = useState<"recipient" | "iban" | "bic" | "amount" | "remittance" | null>(null);
   const payload = useMemo(
-    () => transfer ? buildEpcTransferPayload(validateSepaTransfer(transfer)) : null,
+    () => {
+      if (transfer == null) return null;
+      try {
+        return buildEpcTransferPayload(validateSepaTransfer(transfer));
+      } catch {
+        return null;
+      }
+    },
     [transfer],
   );
   const payloadToken = useMemo(() => ({}), [payload, readUncertain]);
@@ -208,7 +215,7 @@ export function SepaTransferMaterial({
       if (active.current && currentPayloadToken.current === token && exportGeneration.current === generation) setError(strings.sepaCopyError);
     }
   };
-  const amount = transfer ? euroAmount(transfer.amountCents, locale) : "";
+  const amount = transfer != null && payload ? euroAmount(transfer.amountCents, locale) : "";
 
   return (
     <section className="section sepa-transfer" aria-label={strings.sepaTransferTitle}>
@@ -216,7 +223,7 @@ export function SepaTransferMaterial({
         <h2 className="section-title">{strings.sepaTransferTitle}</h2>
         {!editing && !readUncertain ? (
           <button type="button" className="btn btn-sm" disabled={disabled} onClick={beginEdit}>
-            {transfer ? strings.sepaEdit : strings.sepaTransferAdd}
+            {transfer != null ? strings.sepaEdit : strings.sepaTransferAdd}
           </button>
         ) : null}
       </div>
@@ -243,7 +250,9 @@ export function SepaTransferMaterial({
         </div>
       ) : readUncertain ? (
         <p role={saved ? "status" : undefined}>{saved ? strings.sepaSavedAwaitingRead : strings.sepaReadUncertain}</p>
-      ) : transfer ? (
+      ) : transfer != null && !payload ? (
+        <p role="alert" className="capture-error">{strings.sepaInvalidStored}</p>
+      ) : transfer != null ? (
         <>
           <div className="sepa-transfer-summary">
             <span>{transfer.recipient}</span>
@@ -314,7 +323,7 @@ export function SepaTransferMaterial({
       ) : (
         <p className="text-muted">{strings.sepaTransferEmpty}</p>
       )}
-      {codeOpen && !readUncertain ? (
+      {codeOpen && payload && !readUncertain ? (
         <BottomSheet
           title={strings.sepaShowCode}
           labelledBy="sepa-code-title"

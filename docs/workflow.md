@@ -146,6 +146,11 @@ confirm the populated values without submitting a payment. This device/banking
 app check has not been performed as part of this implementation.
 SEPA scheme IBAN prefixes follow EPC409-09 v8.0; some territories share
 another country's prefix, so an IBAN alone cannot identify every territory.
+IBAN country layouts follow the SWIFT ISO 13616 registry Release 103, with
+canonical check digits and checksum validation. BIC country codes use the
+assigned ISO 3166-1 alpha-2 set; this does not verify a bank or account.
+Invalid saved payment details cannot be copied or exported and can be edited
+or cleared.
 When a task becomes a project, its payment moves to one retained action.
 If the task changes during payment editing, the draft remains visible and must
 be explicitly discarded and reloaded before another save.

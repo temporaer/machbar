@@ -12,6 +12,19 @@ type Strings = ReturnType<typeof useStrings>;
 
 export function sepaValidationMessage(error: unknown, strings: Strings): string {
   if (error instanceof SepaTransferValidationError) {
+    switch (error.reason) {
+      case "text_controls": return strings.sepaInvalidTextControls;
+      case "text_type":
+      case "invalid_details": return strings.sepaInvalidDetails;
+      case "iban_country": return strings.sepaUnsupportedCountry;
+      case "iban_format":
+      case "iban_structure":
+      case "iban_checksum": return strings.sepaInvalidIban;
+      case "bic_format": return strings.sepaInvalidBic;
+      case "bic_required": return strings.sepaBicRequired;
+      case "payload_bytes": return strings.sepaPayloadTooLarge;
+      case "amount": return strings.sepaInvalidAmount;
+    }
     switch (error.field) {
       case "recipient": return strings.sepaInvalidRecipient;
       case "iban": return strings.sepaInvalidIban;
@@ -38,15 +51,17 @@ export function emptySepaTransferDraft(): SepaTransferDraft {
 export function draftFromSepaTransfer(
   transfer: SepaTransfer | null,
 ): SepaTransferDraft {
-  if (!transfer) return emptySepaTransferDraft();
-  const whole = Math.floor(transfer.amountCents / 100);
-  const fraction = String(transfer.amountCents % 100).padStart(2, "0");
+  if (transfer == null) return emptySepaTransferDraft();
+  const text = (value: unknown) => typeof value === "string" ? value : "";
+  const amount = Number.isSafeInteger(transfer.amountCents)
+    ? `${Math.floor(transfer.amountCents / 100)}.${String(transfer.amountCents % 100).padStart(2, "0")}`
+    : "";
   return {
-    recipient: transfer.recipient,
-    iban: transfer.iban,
-    bic: transfer.bic ?? "",
-    amount: `${whole}.${fraction}`,
-    remittance: transfer.remittance ?? "",
+    recipient: text(transfer.recipient),
+    iban: text(transfer.iban),
+    bic: text(transfer.bic),
+    amount,
+    remittance: text(transfer.remittance),
   };
 }
 

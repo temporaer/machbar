@@ -109,6 +109,22 @@ describe("task kind (reference/material nodes)", () => {
     const reread = await ctx.app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
     expect(reread.json().sepaTransfer).toEqual(task.sepaTransfer);
 
+    for (const invalidPayment of [
+      { ...task.sepaTransfer, iban: "DE58A00000000000000000" },
+      { ...task.sepaTransfer, iban: "DE00000000000000000066" },
+      { ...task.sepaTransfer, bic: "TESTZZXX" },
+    ]) {
+      const invalidCreate = await createTask({ title: "Invalid payment", sepaTransfer: invalidPayment });
+      expect(invalidCreate.statusCode).toBe(400);
+      const invalidUpdate = await ctx.app.inject({
+        method: "PATCH", url: `/api/tasks/${task.id}`,
+        payload: { sepaTransfer: invalidPayment, expectedRevision: task.revision },
+      });
+      expect(invalidUpdate.statusCode).toBe(400);
+      const unchanged = await ctx.app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
+      expect(unchanged.json()).toMatchObject({ revision: task.revision, sepaTransfer: task.sepaTransfer });
+    }
+
     const updatedPayment = { ...task.sepaTransfer, amountCents: 9900, remittance: "Invoice SYN-2" };
     for (const sepaTransfer of [updatedPayment, null]) {
       const missingRevision = await ctx.app.inject({

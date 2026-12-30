@@ -265,6 +265,27 @@ describe("MCP integration", () => {
         result: { revision: number };
       }).result.revision;
 
+      for (const invalidPayment of [
+        { ...payment, iban: "DE58A00000000000000000" },
+        { ...payment, iban: "DE00000000000000000066" },
+        { ...payment, bic: "TESTZZXX" },
+      ]) {
+        const invalidCreate = await household.client.callTool({
+          name: "machbar_create_task",
+          arguments: { title: "Invalid synthetic payment", sepaTransfer: invalidPayment },
+        });
+        expect(invalidCreate.isError).toBe(true);
+        const invalidUpdate = await household.client.callTool({
+          name: "machbar_update_task",
+          arguments: { taskId, expectedRevision: revision, sepaTransfer: invalidPayment },
+        });
+        expect(invalidUpdate.isError).toBe(true);
+        const unchanged = await household.client.callTool({ name: "machbar_get_task", arguments: { taskId } });
+        expect(unchanged.structuredContent).toEqual({
+          result: expect.objectContaining({ revision, sepaTransfer: payment }),
+        });
+      }
+
       const update = await household.client.callTool({
         name: "machbar_update_task",
         arguments: {

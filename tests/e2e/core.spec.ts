@@ -2503,6 +2503,19 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
           }
         };
         page.on("request", recordPatch);
+        for (const [label, invalid, original, message] of [
+          ["IBAN", "DE58A00000000000000000", iban, /länderspezifischen Aufbau/],
+          ["IBAN", "DE00000000000000000066", iban, /Prüfsumme/],
+          ["IBAN", "AE070000000000000000000", iban, /nicht unterstützt/],
+          ["BIC (optional)", "TESTZZXX", "TESTDEXX", /zugewiesenem Ländercode/],
+          ["Verwendungszweck", "💶".repeat(100), "Rechnung Ä-18", /331 UTF-8-Bytes/],
+        ] as const) {
+          await payment.getByRole("textbox", { name: label, exact: true }).fill(invalid);
+          await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+          await expect(payment.getByRole("alert")).toHaveText(message);
+          await expect(payment.getByRole("button", { name: /GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
+          await payment.getByRole("textbox", { name: label, exact: true }).fill(original);
+        }
         await payment.getByLabel("Betrag in EUR", { exact: true }).fill("0");
         await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
         await expect(payment.getByRole("alert")).toBeVisible();

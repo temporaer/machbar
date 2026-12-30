@@ -12,6 +12,61 @@ const transfer = {
 };
 
 describe("SEPA material editing", () => {
+  it("keeps malformed stored details recoverable without exposing payment actions", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={{ ...transfer, iban: "DE58A00000000000000000" }} revision={1} onSave={onSave} />
+    </LocaleProvider>);
+    expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
+    expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /copy|GiroCode|PNG/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
+    expect(screen.getByLabelText("IBAN")).toHaveValue("DE58A00000000000000000");
+    fireEvent.change(screen.getByLabelText("IBAN"), { target: { value: transfer.iban } });
+    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(transfer, 1));
+  });
+
+  it("allows malformed transported values to be cleared without rendering or exporting them", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const malformed = { ...transfer, recipient: { toString: null, valueOf: null }, amountCents: { toString: null, valueOf: null } } as unknown as typeof transfer;
+    render(<LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={malformed} revision={1} onSave={onSave} />
+    </LocaleProvider>);
+    expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
+    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
+    for (const label of ["IBAN", "Remittance information"]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: "" } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(null, 1));
+  });
+
+  it("does not mistake a malformed falsy transported value for an absent transfer", () => {
+    render(<LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={false as unknown as typeof transfer} revision={1} onSave={vi.fn()} />
+    </LocaleProvider>);
+    expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
+    expect(screen.getByRole("button", { name: "Edit payment details" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["IBAN", "AE070000000000000000000", /country is not supported/i],
+    ["BIC (optional)", "TESTZZXX", /assigned country code/i],
+    ["Remittance information", "💶".repeat(100), /331 UTF-8 bytes/i],
+    ["Remittance information", "first\nsecond", /line breaks and control/i],
+  ])("explains invalid %s without sending a write", (label, value, message) => {
+    const onSave = vi.fn();
+    render(<LocaleProvider initialLocale="en"><SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} /></LocaleProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument();
+  });
+
   it("copies a literal dash and announces which field was copied, but not an absent optional field", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
