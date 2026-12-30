@@ -115,8 +115,8 @@ function PaymentExitGuard({
     if (editor?.dirty || editor?.saving) event.preventDefault();
   });
   useEffect(() => {
-    if (blocker.state === "blocked" && !pending) setPending({ kind: "navigation" });
-  }, [blocker.state, pending, setPending]);
+    if (blocker.state === "blocked" && !pending && !editor?.retired) setPending({ kind: "navigation" });
+  }, [blocker.state, editor?.retired, pending, setPending]);
   const cancelExit = () => {
     setSaveFailed(false);
     if (pending?.kind === "action") pending.cancel?.();
