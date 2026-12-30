@@ -222,6 +222,91 @@ describe("TaskDetailSheet", () => {
     await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision));
   });
 
+  it.each(["actionable", "someday"] as const)(
+    "keeps the original request revision when discarding a stale payment draft before %s classification",
+    async status => {
+      const task = makeTask({ id: 510, title: `Discarded payment ${status}`, status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      const refetched = { ...task, revision: task.revision + 1 };
+      mockedApi.getTask.mockResolvedValueOnce(task).mockResolvedValue(refetched);
+      mockedApi.clarifyTask.mockResolvedValue({ ...refetched, status: "actionable" });
+      mockedApi.updateTask.mockResolvedValue({ ...refetched, status: "someday" });
+      function RefreshControl() {
+        const { bump } = useRefresh();
+        return <button type="button" onClick={bump}>Refresh while payment decision is open</button>;
+      }
+      renderWithProviders(
+        <OpenerHarness taskId={task.id}>
+          <RefreshControl /><TaskDetailSheet /><TaskWorkflowHost />
+        </OpenerHarness>,
+      );
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+      await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Discard this change");
+      await userEvent.click(screen.getByRole("button", {
+        name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+      }));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      await userEvent.click(screen.getByText("Refresh while payment decision is open"));
+      await waitFor(() => expect(mockedApi.getTask).toHaveBeenCalledTimes(2));
+      await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+
+      if (status === "actionable") {
+        await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision));
+      } else {
+        await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+          status: "someday", expectedRevision: task.revision,
+        }));
+      }
+    },
+  );
+
+  it.each([401, 403, 404])(
+    "runs the classification transition before a denied canonical task read (%s) and retires stale controls",
+    async status => {
+      const task = makeTask({ id: 511, title: `Denied payment read ${status}`, status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      const denied = Object.assign(new Error("Access denied"), { name: "ApiError", status });
+      const events: string[] = [];
+      mockedApi.getTask.mockImplementation(async () => {
+        if (events.length === 0) {
+          events.push("initial-read");
+          return task;
+        }
+        events.push("canonical-read-denied");
+        throw denied;
+      });
+      mockedApi.clarifyTask.mockImplementation(async () => {
+        events.push("classification-denied");
+        throw denied;
+      });
+      renderSheet(task.id);
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+      await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Discard before access loss");
+      await userEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+
+      await waitFor(() => expect(events).toEqual([
+        "initial-read", "classification-denied", "canonical-read-denied",
+      ]));
+      expect(mockedApi.getTask).toHaveBeenCalledTimes(2);
+      expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision);
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: strings.sepaTransferAdd })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: strings.sepaEdit })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: strings.classifyAsAction })).not.toBeInTheDocument();
+      });
+    },
+  );
+
   it("does not start conversion when the payment decision is cancelled", async () => {
     const task = makeTask({ id: 507, title: "Convert payment", status: "captured" });
     mockedApi.getTask.mockResolvedValue(task);
@@ -268,12 +353,12 @@ describe("TaskDetailSheet", () => {
       recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
     } });
     const saved = { ...task, revision: task.revision + 1, sepaTransfer: { ...task.sepaTransfer!, recipient: "New recipient" } };
-    let serverTask = task;
-    mockedApi.getTask.mockImplementation(async () => serverTask);
+    const refetched = { ...saved, revision: saved.revision + 1 };
+    mockedApi.getTask.mockResolvedValueOnce(task).mockResolvedValue(refetched);
     mockedApi.updateTask.mockImplementationOnce(async () => {
-      serverTask = saved;
       return saved;
     });
+    mockedApi.clarifyTask.mockResolvedValue({ ...saved, status: "actionable" });
     renderSheet(task.id);
     await userEvent.click(screen.getByText("open"));
     await waitForTaskTitle(task.title);

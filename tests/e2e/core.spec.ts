@@ -2579,6 +2579,48 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
   }
 });
 
+test("classifying after discarding a payment draft preserves the requested revision", async ({ page }) => {
+  const item = await task(page, {
+    status: "captured",
+    sepaTransfer: { recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123 },
+  });
+  try {
+    await page.goto(`/#/tasks/${item.id}`);
+    const detail = page.getByRole("dialog").last();
+    const payment = detail.locator(".sepa-transfer");
+    await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
+    await payment.getByLabel("Empfänger", { exact: true }).fill("Unsaved recipient");
+    await detail.getByRole("button", { name: "Machbar", exact: true }).click();
+    const decision = page.getByRole("dialog", { name: "Verwerfen", exact: true });
+    await expect(decision).toBeVisible();
+    let rereadLatest = false;
+    await page.route(`**/api/tasks/${item.id}`, async route => {
+      if (route.request().method() === "GET" && !rereadLatest) {
+        await route.fulfill({ json: item });
+      } else {
+        await route.continue();
+      }
+    });
+    const concurrent = await page.request.patch(`/api/tasks/${item.id}`, {
+      data: { expectedRevision: item.revision, notes: "Concurrent update" },
+    });
+    expect(concurrent.ok()).toBe(true);
+    rereadLatest = true;
+    const classification = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}/clarify` &&
+      response.request().method() === "POST",
+    );
+    await decision.getByRole("button", { name: "Verwerfen", exact: true }).click();
+    const response = await classification;
+    expect(response.request().postDataJSON().expectedRevision).toBe(item.revision);
+    expect(response.status()).toBe(409);
+    const latest = await (await page.request.get(`/api/tasks/${item.id}`)).json();
+    expect(latest).toMatchObject({ status: "captured", notes: "Concurrent update" });
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
+  }
+});
+
 test("standalone manual capture separates Inbox from active work and resets its choice", async ({ page }) => {
   const inboxTitle = `Inbox choice ${randomUUID()}`;
   const activeTitle = `Active choice ${randomUUID()}`;

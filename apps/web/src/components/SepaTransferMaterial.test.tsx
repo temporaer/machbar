@@ -41,6 +41,22 @@ describe("SEPA material editing", () => {
     expect(screen.getByLabelText("Remittance information")).toHaveValue("Keep draft");
   });
 
+  it("keeps the draft when a successful save response has no usable revision", async () => {
+    const onSave = vi.fn().mockResolvedValue({});
+    render(<LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
+    </LocaleProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
+    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Keep until revision is known" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(
+      "The payment details could not be saved safely. Stay here to check the draft.",
+    ));
+    expect(screen.getByLabelText("Remittance information")).toHaveValue("Keep until revision is known");
+    expect(screen.getByRole("button", { name: "Save payment details" })).toBeVisible();
+  });
+
   it("restores expanded details and GiroCode intent after an unchanged refetch", async () => {
     const qr = vi.spyOn(QRCode, "toDataURL").mockImplementation(() => Promise.resolve("data:image/png;base64,synthetic"));
     try {
@@ -298,13 +314,15 @@ describe("SEPA material editing", () => {
   });
 
   it("does not describe a later failed remote read as a local save", async () => {
+    const onSave = vi.fn().mockResolvedValue({ revision: 2 });
     const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn().mockResolvedValue(undefined)} />
+      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
     </LocaleProvider>;
     const { rerender } = render(renderMaterial(false));
     fireEvent.click(screen.getByRole("button", { name: /edit/i }));
     fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Show GiroCode" })).toBeVisible());
+    expect(onSave).toHaveBeenCalledWith(transfer, 1);
     rerender(renderMaterial(true));
     expect(screen.getByText("Payment details are unavailable until the task refresh succeeds.")).toBeVisible();
   });

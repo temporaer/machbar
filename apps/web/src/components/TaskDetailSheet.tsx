@@ -71,7 +71,18 @@ interface TextFieldsSnapshot {
   notes: string;
 }
 
-type PaymentExit = { kind: "action"; run: () => void } | { kind: "navigation" };
+type PaymentExit = {
+  kind: "action";
+  run: (savedRevision?: number) => void;
+  requiresRevision?: boolean;
+  cancel?: () => void;
+} | { kind: "navigation" };
+
+type ClassificationIntent = {
+  task: Task;
+  status: "actionable" | "someday";
+  revision: number;
+};
 
 function PaymentExitGuard({
   editor,
@@ -102,17 +113,18 @@ function PaymentExitGuard({
   const stay = () => {
     if (savingExit || editor?.saving) return;
     setSaveFailed(false);
+    if (pending?.kind === "action") pending.cancel?.();
     setPending(null);
     if (blocker.state === "blocked") blocker.reset();
   };
-  const proceed = () => {
+  const proceed = (savedRevision?: number) => {
     if (!pending) return;
     if (pending.kind === "navigation" && blocker.state === "blocked") {
       blocker.proceed();
       finish(pending);
     } else {
       if (blocker.state === "blocked") blocker.reset();
-      finish(pending);
+      if (pending.kind === "action") finish({ ...pending, run: () => pending.run(savedRevision) });
     }
   };
   if (!pending) return null;
@@ -129,9 +141,22 @@ function PaymentExitGuard({
         <button type="button" className="btn btn-primary" disabled={savingExit || !!editor?.saving} onClick={() => {
           setSavingExit(true);
           setSaveFailed(false);
-          void (editor?.dirty ? editor.save() : Promise.resolve(true)).catch(() => false).then((saved) => {
+          const save: Promise<{ saved: boolean; revision?: number }> = editor?.dirty
+            ? editor.save()
+            : editor
+              ? Promise.resolve({
+                saved: true,
+                ...(editor.lastSavedRevision !== undefined ? { revision: editor.lastSavedRevision } : {}),
+              })
+            : Promise.resolve({ saved: true });
+          void save.catch((): { saved: boolean; revision?: number } => ({ saved: false })).then((result) => {
             if (!mounted.current) return;
-            if (saved) proceed();
+            if (result.saved && pending?.kind === "action" &&
+              pending.requiresRevision && result.revision === undefined) {
+              setSaveFailed(true);
+              return;
+            }
+            if (result.saved) proceed(result.revision);
             else setSaveFailed(true);
           }).finally(() => { if (mounted.current) setSavingExit(false); });
         }}>{strings.save}</button>
@@ -188,6 +213,7 @@ function TaskDetailSheetContent() {
   const taskWorkflow = useTaskWorkflow();
   const [paymentEditor, setPaymentEditor] = useState<SepaTransferEditorHandle | null>(null);
   const paymentEditorRef = useRef<SepaTransferEditorHandle | null>(null);
+  const classificationIntentRef = useRef<ClassificationIntent | null>(null);
   const [paymentExit, setPaymentExit] = useState<PaymentExit | null>(null);
   const paymentExitRef = useRef<PaymentExit | null>(null);
   const setPendingPaymentExit = useCallback((pending: PaymentExit | null) => {
@@ -201,7 +227,20 @@ function TaskDetailSheetContent() {
   useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation) => {
     if (paymentExitRef.current) return;
     if (paymentEditorRef.current?.dirty || paymentEditorRef.current?.saving) {
-      setPendingPaymentExit({ kind: "action", run: continuation });
+      const intent = classificationIntentRef.current;
+      setPendingPaymentExit({
+        kind: "action",
+        requiresRevision: intent !== null,
+        run: (savedRevision) => {
+          if (intent && classificationIntentRef.current === intent && savedRevision !== undefined) {
+            intent.revision = savedRevision;
+          }
+          continuation();
+        },
+        cancel: () => {
+          if (intent && classificationIntentRef.current === intent) classificationIntentRef.current = null;
+        },
+      });
     } else {
       continuation();
     }
@@ -212,6 +251,7 @@ function TaskDetailSheetContent() {
     if (pending.kind === "action") pending.run();
   };
   useLayoutEffect(() => {
+    classificationIntentRef.current = null;
     setPendingPaymentExit(null);
   }, [openTaskId, taskWorkflow.detailOpeningId, setPendingPaymentExit]);
   const workflowKind = taskWorkflow.current?.kind ?? null;
@@ -532,19 +572,21 @@ function TaskDetailSheetContent() {
     }
   };
 
-  const classifyCapture = async (status: "actionable" | "someday", refreshAfterPaymentDecision: boolean) => {
-    if (readOnlyInspection || !task || classificationBusy || contentDirty) return;
+  const classifyCapture = async (intent: ClassificationIntent) => {
+    if (classificationIntentRef.current === intent) classificationIntentRef.current = null;
     const opening = contentOpeningRef.current;
     const detailOpening = taskWorkflow.detailOpeningId;
     const isCurrent = () => opening === contentOpeningRef.current &&
       detailOpening === currentDetailOpeningRef.current;
+    if (readOnlyInspection || classificationBusy || contentDirty || !isCurrent()) return;
     setClassificationBusy(true);
     setSaveError(null);
     try {
-      const classificationTask = refreshAfterPaymentDecision ? await api.getTask(task.id) : task;
-      if (!isCurrent()) return;
+      const classificationTask = intent.revision === intent.task.revision
+        ? intent.task
+        : { ...intent.task, revision: intent.revision };
       const updated =
-        status === "actionable"
+        intent.status === "actionable"
           ? await taskActions.clarify(classificationTask)
           : await taskActions.setStatus(classificationTask, "someday");
       if (!updated || !isCurrent()) return;
@@ -562,8 +604,10 @@ function TaskDetailSheetContent() {
   };
 
   const requestClassification = (status: "actionable" | "someday") => {
-    const refreshAfterPaymentDecision = !!(paymentEditorRef.current?.dirty || paymentEditorRef.current?.saving);
-    taskWorkflow.requestDetailExit(() => void classifyCapture(status, refreshAfterPaymentDecision));
+    if (!task) return;
+    const intent: ClassificationIntent = { task, status, revision: task.revision };
+    classificationIntentRef.current = intent;
+    taskWorkflow.requestDetailExit(() => void classifyCapture(intent));
   };
 
   const convertTaskToProject = async () => {

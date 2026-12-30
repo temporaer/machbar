@@ -89,7 +89,8 @@ async function exportPng(transfer: SepaTransfer): Promise<Blob> {
 export interface SepaTransferEditorHandle {
   dirty: boolean;
   saving: boolean;
-  save: () => Promise<boolean>;
+  lastSavedRevision: number | undefined;
+  save: () => Promise<{ saved: boolean; revision?: number }>;
   discard: () => void;
 }
 
@@ -118,6 +119,7 @@ export function SepaTransferMaterial({
   const [baselineDraft, setBaselineDraft] = useState(draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastSavedRevision = useRef<number | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -177,6 +179,7 @@ export function SepaTransferMaterial({
 
   const beginEdit = () => {
     exportGeneration.current += 1;
+    lastSavedRevision.current = null;
     setCopied(null);
     setDraft(draftFromSepaTransfer(transfer));
     setBaselineDraft(draftFromSepaTransfer(transfer));
@@ -187,35 +190,50 @@ export function SepaTransferMaterial({
     setEditing(true);
   };
   const cancelEdit = () => {
+    lastSavedRevision.current = null;
     setDraft(draftFromSepaTransfer(transfer));
     setError(null);
     setConflicted(false);
     setEditing(false);
   };
-  const save = async (): Promise<boolean> => {
-    if (saving || stale || disabled || readUncertain) return false;
-    if (!editing) return true;
+  const isDirty = () => editing && (Object.keys(draft) as (keyof typeof draft)[])
+    .some((key) => draft[key] !== baselineDraft[key]);
+  const priorSaveOutcome = () => ({
+    saved: true,
+    ...(lastSavedRevision.current !== null ? { revision: lastSavedRevision.current } : {}),
+  });
+  const save = async (): Promise<{ saved: boolean; revision?: number }> => {
+    if (!editing) return priorSaveOutcome();
+    if (saving || stale || disabled || readUncertain) return { saved: false };
     let value: SepaTransfer | null;
     try {
       value = sepaTransferFromDraft(draft);
     } catch (cause) {
       setError(sepaValidationMessage(cause, strings));
-      return false;
+      return { saved: false };
     }
     setSaving(true);
     setError(null);
     try {
-      await onSave(value, baselineRevision);
-      if (!active.current) return false;
+      const result = await onSave(value, baselineRevision);
+      if (!active.current) return { saved: false };
+      const revision = result && typeof result === "object" && "revision" in result &&
+        typeof result.revision === "number" && Number.isSafeInteger(result.revision) && result.revision >= 0
+        ? result.revision : undefined;
+      if (revision === undefined) {
+        setError(strings.sepaExitSaveFailed);
+        return { saved: false };
+      }
+      lastSavedRevision.current = revision;
       exportGeneration.current += 1;
       setSaved(currentReadUncertain.current);
       setDraft(draftFromSepaTransfer(value));
       setCodeUrl(null);
       setCodeOpen(false);
       setEditing(false);
-      return true;
+      return { saved: true, revision };
     } catch (cause) {
-      if (!active.current) return false;
+      if (!active.current) return { saved: false };
       if (isReadAccessError(cause)) {
         setDraft(draftFromSepaTransfer(transfer));
         setConflicted(false);
@@ -223,18 +241,18 @@ export function SepaTransferMaterial({
       }
       if (cause instanceof Error && (cause as Error & { code?: string }).code === "stale_write_conflict") setConflicted(true);
       setError(sepaValidationMessage(cause, strings));
-      return false;
+      return { saved: false };
     } finally {
       if (active.current) setSaving(false);
     }
   };
-  const dirty = editing && (Object.keys(draft) as (keyof typeof draft)[])
-    .some((key) => draft[key] !== baselineDraft[key]);
+  const dirty = isDirty();
   const editorOperations = useRef({ save, discard: cancelEdit });
   editorOperations.current = { save, discard: cancelEdit };
   const editorHandle = useMemo<SepaTransferEditorHandle>(() => ({
     dirty,
     saving,
+    get lastSavedRevision() { return lastSavedRevision.current ?? undefined; },
     save: () => editorOperations.current.save(),
     discard: () => editorOperations.current.discard(),
   }), [dirty, saving]);
