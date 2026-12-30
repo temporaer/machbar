@@ -266,7 +266,7 @@ function TaskDetailSheetContent() {
   useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation) => {
     if (paymentExitRef.current) return;
     if (paymentEditorRef.current?.dirty || paymentEditorRef.current?.saving ||
-      textDirtyRef.current) {
+      textDirtyRef.current || textSavingRef.current) {
       const intent = classificationIntentRef.current;
       setPendingPaymentExit({
         kind: "action",
@@ -565,7 +565,11 @@ function TaskDetailSheetContent() {
     previousWorkflowKindRef.current = workflowKind;
   }, [workflowKind]);
 
-  if (openTaskId === null) return null;
+  if (openTaskId === null) {
+    textDirtyRef.current = false;
+    textSavingRef.current = false;
+    return null;
+  }
 
   const titleIsValid = titleDraft.trim().length > 0;
   const titleDirty =
@@ -592,15 +596,17 @@ function TaskDetailSheetContent() {
   ): Promise<TaskDetailEditReceipt | null> => {
     if (!task || savingTextFields) return null;
     if (detailEditSession.retired) return null;
-    if (detailEditSession.isDraftConflicted(field)) return null;
     if (checklistValue !== undefined && (readOnlyInspection || notesDraft !== task.notes)) return null;
+    const owner = checklistValue !== undefined ? "checklist" : field;
+    if (detailEditSession.isDraftConflicted(owner)) return null;
     const value = field === "title" ? titleDraft.trim() : checklistValue ?? notesDraft;
     if (field === "title" && !value) return null;
     const dirty = checklistValue !== undefined || (field === "title" ? titleDirty : notesDirty);
     if (!dirty) return detailEditSession.lastReceipt(field) ?? null;
+    if (checklistValue !== undefined && !detailEditSession.begin(owner, { notes: task.notes })) return null;
     const sessionId = detailEditSession.sessionId;
     if (!sessionId) return null;
-    const capturedValue = field === "title"
+    const capturedValue = checklistValue !== undefined ? task.notes : field === "title"
       ? titleDraftCapturedValueRef.current
       : notesDraftCapturedValueRef.current;
     const remoteFieldUnchanged = capturedValue !== null &&
@@ -609,7 +615,7 @@ function TaskDetailSheetContent() {
     setSavingTextFields(true);
     setSaveError(null);
     try {
-      const result = await detailEditSession.commit(field, (expectedRevision) =>
+      const result = await detailEditSession.commit(owner, (expectedRevision) =>
         taskActions.update({ ...task, revision: expectedRevision }, { [field]: value }, true),
         (updated) => updated[field] === value,
         explicitRevision,
@@ -631,12 +637,14 @@ function TaskDetailSheetContent() {
       const savedValue = newerQueryText(updated)?.[field] ?? value;
       if (field === "title") setTitleDraft(savedValue);
       else setNotesDraft(savedValue);
-      detailEditSession.endDraft(field);
+      detailEditSession.endDraft(owner);
       setTextFieldsBaseline((current) =>
         current ? { ...current, [field]: savedValue } : current,
       );
-      if (field === "title") titleDraftCapturedValueRef.current = null;
-      else notesDraftCapturedValueRef.current = null;
+      if (checklistValue === undefined) {
+        if (field === "title") titleDraftCapturedValueRef.current = null;
+        else notesDraftCapturedValueRef.current = null;
+      }
       return result.receipt;
     } catch (err) {
       if (detailEditSessionRef.current?.sessionId !== sessionId) return null;
@@ -650,7 +658,10 @@ function TaskDetailSheetContent() {
       setSaveError(localizedErrorMessage(err, strings));
       return null;
     } finally {
-      if (detailEditSessionRef.current?.sessionId === sessionId) setSavingTextFields(false);
+      if (detailEditSessionRef.current?.sessionId === sessionId) {
+        if (checklistValue !== undefined) detailEditSession.endDraft(owner);
+        setSavingTextFields(false);
+      }
     }
   };
 
@@ -1548,7 +1559,10 @@ function TaskDetailSheetContent() {
     {attachmentOpen && task ? (
       <MarkdownAttachmentSheet
         key={task.id}
-        onClose={() => setAttachmentOpen(false)}
+        onClose={() => {
+          detailEditSession.endDraft("attachment");
+          setAttachmentOpen(false);
+        }}
         onInsert={async (markdown) => {
           const opening = contentOpeningRef.current;
           if (notesEditing) {
@@ -1557,15 +1571,14 @@ function TaskDetailSheetContent() {
           }
           if (detailEditSession.retired) return false;
           if (containsPaperlessReference(task.notes, markdown)) return false;
-          if (!detailEditSession.begin("notes", { notes: task.notes })) return;
-          notesDraftCapturedValueRef.current = task.notes;
+          if (!detailEditSession.begin("attachment", { notes: task.notes })) return false;
           const nextNotes = appendTextBlock(task.notes, markdown);
           setSaveError(null);
           try {
-            const result = await detailEditSession.commit("notes", (expectedRevision) =>
+            const result = await detailEditSession.commit("attachment", (expectedRevision) =>
               taskActions.update({ ...task, revision: expectedRevision }, { notes: nextNotes }, true),
               (updated) => updated.notes === nextNotes,
-              task.revision,
+              undefined,
               (owner, baseline, updated) => {
                 if (!baseline || typeof baseline !== "object") return false;
                 const snapshot = baseline as { title?: string; sepaTransfer?: Task["sepaTransfer"] };
@@ -1575,10 +1588,11 @@ function TaskDetailSheetContent() {
               },
             );
             if ((result.kind === "committed" || result.kind === "unchanged") && opening === contentOpeningRef.current) {
+              detailEditSession.endDraft("attachment");
               const updated = result.value;
               const text = newerQueryText(updated) ?? textFieldsSnapshot(updated);
               setNotesDraft(text.notes);
-              setTextFieldsBaseline(text);
+              setTextFieldsBaseline((current) => current ? { ...current, notes: text.notes } : text);
               return true;
             }
             return false;

@@ -180,6 +180,37 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("guards replacement during a pending text save and retains both drafts after failure", async () => {
+    const first = makeTask({ id: 518, title: "First task", notes: "Original notes" });
+    const second = makeTask({ id: 519, title: "Second task" });
+    mockedApi.getTask.mockImplementation(async (id) => id === first.id ? first : second);
+    let reject!: (error: Error) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    function Replacement() {
+      const { open } = useTaskDetail();
+      return <button onClick={() => open(second.id)}>Replace detail</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={first.id}><Replacement /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(first.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Unsaved title");
+    setMarkdownValue(await openNotesEditor(), "Unsaved notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("Replace detail"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    expect(within(prompt).getByRole("button", { name: strings.cancel })).toBeDisabled();
+    expect(screen.queryByText(second.title)).not.toBeInTheDocument();
+    await act(async () => reject(new Error("Save failed")));
+    await waitFor(() => expect(within(prompt).getByRole("button", { name: strings.cancel })).toBeEnabled());
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByLabelText("Titel")).toHaveValue("Unsaved title");
+    expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Unsaved notes");
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+  });
+
   it("retains a payment draft on stay or failed save before replacing the detail", async () => {
     const first = makeTask({ id: 501, title: "First payment" });
     const second = makeTask({ id: 502, title: "Second task" });
@@ -1013,6 +1044,91 @@ describe("TaskDetailSheet", () => {
 
     await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("dialog", { name: "Anhang" })).toBeInTheDocument();
+  });
+
+  it("uses the confirmed attachment revision for a subsequent checklist toggle", async () => {
+    const task = makeTask({ id: 44, title: "Checklist attachment", notes: "- [ ] Item", revision: 1 });
+    const attached = { ...task, revision: 2, notes: `${task.notes}\n\n[receipt.pdf](paperless:91)` };
+    const checked = { ...attached, revision: 3, notes: attached.notes.replace("[ ]", "[x]") };
+    mockedApi.getTask.mockResolvedValueOnce(task).mockResolvedValue(attached);
+    mockedApi.updateTask.mockResolvedValueOnce(attached).mockResolvedValueOnce(checked);
+
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Anhang" })).not.toBeInTheDocument());
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThanOrEqual(2));
+    const checkbox = await screen.findByRole("checkbox");
+    await waitFor(() => expect(checkbox).toBeEnabled());
+    await userEvent.click(checkbox);
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      notes: checked.notes, expectedRevision: attached.revision,
+    }));
+  });
+
+  it("preserves a dirty title while a direct attachment commits", async () => {
+    const task = makeTask({ id: 46, title: "Original title", notes: "Notes", revision: 1 });
+    const attached = { ...task, revision: 2, notes: "Notes\n\n[receipt.pdf](paperless:91)" };
+    mockedApi.getTask.mockResolvedValueOnce(task).mockResolvedValue(attached);
+    mockedApi.updateTask.mockResolvedValueOnce(attached).mockResolvedValueOnce({
+      ...attached, title: "Draft title", revision: 3,
+    });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Draft title");
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Anhang" })).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Titel")).toHaveValue("Draft title");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      title: "Draft title", expectedRevision: attached.revision,
+    }));
+  });
+
+  it("releases a conflicted direct attachment when its dialog is canceled", async () => {
+    const task = makeTask({ id: 45, title: "Conflicted attachment", notes: "- [ ] Item", revision: 1 });
+    const remote = { ...task, revision: 2, notes: "- [ ] Remote item" };
+    const attached = { ...remote, revision: 3, notes: `${remote.notes}\n\n[receipt.pdf](paperless:91)` };
+    const checked = { ...attached, revision: 4, notes: attached.notes.replace("[ ]", "[x]") };
+    mockedApi.getTask.mockResolvedValueOnce(task).mockResolvedValue(remote);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("stale"), {
+      name: "ApiError", code: "stale_write_conflict",
+    })).mockImplementationOnce(async () => {
+      mockedApi.getTask.mockResolvedValue(attached);
+      return attached;
+    }).mockResolvedValueOnce(checked);
+
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThanOrEqual(2));
+    const dialog = screen.getByRole("dialog", { name: "Anhang" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Schließen" }));
+    await screen.findByText("Remote item");
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      notes: attached.notes, expectedRevision: remote.revision,
+    }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Anhang" })).not.toBeInTheDocument());
+    const checkbox = await screen.findByRole("checkbox");
+    await waitFor(() => expect(checkbox).toBeEnabled());
+    await userEvent.click(checkbox);
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(3, task.id, {
+      notes: checked.notes, expectedRevision: attached.revision,
+    }));
   });
 
   it("appends a direct attachment through the revision-safe task action", async () => {
@@ -2646,7 +2762,9 @@ describe("TaskDetailSheet", () => {
       .mockResolvedValueOnce({ ...second, title: "Second updated", revision: 8 });
     function SwitchingOpener() {
       const { open } = useTaskDetail();
-      return <button type="button" onClick={() => open(second.id)}>Open second</button>;
+      const { historyChanged } = useTaskWorkflow();
+      return <><button type="button" onClick={historyChanged}>Retire opening</button>
+        <button type="button" onClick={() => open(second.id)}>Open second</button></>;
     }
 
     renderWithProviders(
@@ -2667,6 +2785,8 @@ describe("TaskDetailSheet", () => {
       expectedRevision: first.revision,
     }));
 
+    fireEvent.click(screen.getByText("Retire opening"));
+    await waitFor(() => expect(screen.queryByLabelText("Titel")).not.toBeInTheDocument());
     await userEvent.click(screen.getByText("Open second"));
     await waitForTaskTitle(second.title);
     await act(async () => resolveFirst({ ...first, title: "Late first write", revision: 2 }));
@@ -3196,8 +3316,9 @@ describe("TaskDetailSheet", () => {
     let deny!: (cause: unknown) => void;
     mockedApi.updateTask.mockReturnValue(new Promise((_resolve, reject) => { deny = reject; }));
     function OpeningControls() {
-      const { open, close } = useTaskDetail();
-      return <><button onClick={close}>Close opening</button><button onClick={() => open(nextTask.id)}>Replace opening</button></>;
+      const { open } = useTaskDetail();
+      const { historyChanged } = useTaskWorkflow();
+      return <><button onClick={historyChanged}>Retire opening</button><button onClick={() => open(nextTask.id)}>Replace opening</button></>;
     }
     renderWithProviders(<OpenerHarness taskId={task.id}><TaskDetailSheet /><OpeningControls /></OpenerHarness>);
     await userEvent.click(screen.getByText("open"));
@@ -3205,7 +3326,8 @@ describe("TaskDetailSheet", () => {
     await userEvent.type(await openTitleEditor(), " old draft");
     await userEvent.click(screen.getByRole("button", { name: strings.save }));
     mockedApi.getTask.mockResolvedValue(nextTask);
-    await userEvent.click(screen.getByRole("button", { name: "Close opening", hidden: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Retire opening", hidden: true }));
+    await waitFor(() => expect(screen.queryByLabelText("Titel")).not.toBeInTheDocument());
     await userEvent.click(screen.getByRole("button", { name: "Replace opening", hidden: true }));
     await waitForTaskTitle(nextTask.title);
     const settle = async () => {
