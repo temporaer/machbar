@@ -2367,6 +2367,8 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
       await copyButton.click();
       await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
         .toBe(expectedText);
+      await expect(payment.getByRole("button", { name: `${label} kopieren: Kopiert` })).toBeVisible();
+      await expect(payment.getByRole("status")).toHaveText(`${label}: Kopiert`);
     }
 
     await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();

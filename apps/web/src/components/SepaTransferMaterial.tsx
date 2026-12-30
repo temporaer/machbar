@@ -110,7 +110,7 @@ export function SepaTransferMaterial({
   const [error, setError] = useState<string | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
   const [codeUrl, setCodeUrl] = useState<{ payload: string; url: string } | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
+  const [copied, setCopied] = useState<"recipient" | "iban" | "bic" | "amount" | "remittance" | null>(null);
   const payload = useMemo(
     () => transfer ? buildEpcTransferPayload(validateSepaTransfer(transfer)) : null,
     [transfer],
@@ -130,10 +130,12 @@ export function SepaTransferMaterial({
   useEffect(() => {
     if (!readUncertain) setSaved(false);
     else setCodeOpen(false);
+    setCopied(null);
   }, [readUncertain]);
   useEffect(() => {
     setCodeUrl(null);
     setCodeOpen(false);
+    setCopied(null);
     if (!editing) setDraft(draftFromSepaTransfer(transfer));
   }, [transfer]);
   useEffect(() => {
@@ -153,6 +155,7 @@ export function SepaTransferMaterial({
 
   const beginEdit = () => {
     exportGeneration.current += 1;
+    setCopied(null);
     setDraft(draftFromSepaTransfer(transfer));
     setError(null);
     setBaselineRevision(revision);
@@ -194,12 +197,15 @@ export function SepaTransferMaterial({
       if (active.current) setSaving(false);
     }
   };
-  const copy = async (field: string, value: string) => {
+  const copy = async (field: NonNullable<typeof copied>, value: string) => {
+    const token = payloadToken;
+    const generation = exportGeneration.current;
+    setCopied(null);
     try {
       await navigator.clipboard.writeText(value);
-      if (active.current) setCopied(field);
+      if (active.current && currentPayloadToken.current === token && exportGeneration.current === generation) setCopied(field);
     } catch {
-      if (active.current) setError(strings.sepaCopyError);
+      if (active.current && currentPayloadToken.current === token && exportGeneration.current === generation) setError(strings.sepaCopyError);
     }
   };
   const amount = transfer ? euroAmount(transfer.amountCents, locale) : "";
@@ -249,19 +255,19 @@ export function SepaTransferMaterial({
               {([
                 [strings.sepaRecipient, transfer.recipient, "recipient"],
                 [strings.sepaIban, transfer.iban, "iban"],
-                [strings.sepaBic, transfer.bic ?? "—", "bic"],
+                [strings.sepaBic, transfer.bic || null, "bic"],
                 [strings.sepaAmount, amount, "amount"],
-                [strings.sepaRemittance, transfer.remittance || "—", "remittance"],
+                [strings.sepaRemittance, transfer.remittance || null, "remittance"],
               ] as const).map(([label, value, key]) => (
                 <div className="sepa-transfer-detail" key={key}>
                   <dt>{label}</dt>
-                  <dd>{value}</dd>
+                  <dd>{value ?? "—"}</dd>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={value === "—"}
-                    aria-label={strings.sepaCopyField(label)}
-                    onClick={() => void copy(key, value)}
+                    disabled={value === null}
+                    aria-label={`${strings.sepaCopyField(label)}${copied === key ? `: ${strings.sepaCopied}` : ""}`}
+                    onClick={() => { if (value !== null) void copy(key, value); }}
                   >
                     {copied === key ? strings.sepaCopied : strings.sepaCopy}
                   </button>
@@ -269,6 +275,13 @@ export function SepaTransferMaterial({
               ))}
             </dl>
           </details>
+          {copied ? <span role="status" className="text-muted">{{
+            recipient: strings.sepaRecipient,
+            iban: strings.sepaIban,
+            bic: strings.sepaBic,
+            amount: strings.sepaAmount,
+            remittance: strings.sepaRemittance,
+          }[copied]}: {strings.sepaCopied}</span> : null}
           <div className="row">
             <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => { setError(null); setCodeOpen(true); }}>
               {strings.sepaShowCode}

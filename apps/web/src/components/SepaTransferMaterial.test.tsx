@@ -12,6 +12,52 @@ const transfer = {
 };
 
 describe("SEPA material editing", () => {
+  it("copies a literal dash and announces which field was copied, but not an absent optional field", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      render(<LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={{ ...transfer, recipient: "—", remittance: "—" }} revision={1} onSave={vi.fn()} />
+      </LocaleProvider>);
+      fireEvent.click(screen.getByText("Show payment details"));
+      expect(screen.getByRole("button", { name: "Copy BIC (optional)" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Copy Remittance information" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "Copy Remittance information" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("—"));
+      expect(screen.getByRole("button", { name: /Remittance information.*Copied/i })).toBeVisible();
+      expect(screen.getByRole("status")).toHaveTextContent(/Remittance information.*Copied|Copied.*Remittance information/i);
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("does not announce a copy that finishes after the read becomes uncertain", async () => {
+    let finish!: () => void;
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: () => new Promise<void>((resolve) => { finish = resolve; }),
+    } });
+    try {
+      const material = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+      </LocaleProvider>;
+      const { rerender } = render(material(false));
+      fireEvent.click(screen.getByText("Show payment details"));
+      fireEvent.click(screen.getByRole("button", { name: "Copy IBAN" }));
+      rerender(material(true));
+      rerender(material(false));
+      await act(async () => { finish(); });
+      fireEvent.click(screen.getByText("Show payment details"));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy IBAN" })).toBeVisible();
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("suppresses payment output while the canonical task read is uncertain", () => {
     const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
       <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
