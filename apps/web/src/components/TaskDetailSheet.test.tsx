@@ -307,6 +307,65 @@ describe("TaskDetailSheet", () => {
     },
   );
 
+  it.each([
+    [401, "classification"], [403, "classification"], [404, "classification"],
+    [403, "late save"], [403, "navigation"],
+  ] as const)(
+    "retires a pending payment exit when the task read is denied (%s, %s)",
+    async (status, exit) => {
+      const task = makeTask({ id: 512, title: "Denied while deciding", status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      let denied = false;
+      mockedApi.getTask.mockImplementation(async () => {
+        if (denied) throw Object.assign(new Error("Access denied"), { name: "ApiError", status });
+        return task;
+      });
+      let finishSave: (saved: typeof task) => void = () => {};
+      mockedApi.updateTask.mockImplementation(() => new Promise((resolve) => { finishSave = resolve; }));
+      function Controls() {
+        const { bump } = useRefresh();
+        const navigate = useNavigate();
+        const location = useLocation();
+        return <>
+          <span data-testid="denied-exit-location">{location.pathname}</span>
+          <button type="button" onClick={bump}>Revoke access</button>
+          <button type="button" onClick={() => navigate("/elsewhere")}>Navigate away</button>
+        </>;
+      }
+      renderWithProviders(
+        <OpenerHarness taskId={task.id}><Controls /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>,
+      );
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Pending change" } });
+      fireEvent.click(exit === "navigation"
+        ? screen.getByText("Navigate away")
+        : screen.getByRole("button", { name: strings.classifyAsAction }));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      if (exit === "late save") {
+        await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+        await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+      }
+
+      denied = true;
+      fireEvent.click(screen.getByText("Revoke access"));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+      if (exit === "late save") {
+        await act(async () => { finishSave({ ...task, revision: task.revision + 1 }); });
+      }
+
+      expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+      expect(mockedApi.updateTask).toHaveBeenCalledTimes(exit === "late save" ? 1 : 0);
+      expect(screen.getByTestId("denied-exit-location")).toHaveTextContent(/^\/$/);
+      if (exit === "navigation") {
+        fireEvent.click(screen.getByText("Navigate away"));
+        await waitFor(() => expect(screen.getByTestId("denied-exit-location")).toHaveTextContent("/elsewhere"));
+      }
+    },
+  );
+
   it("does not start conversion when the payment decision is cancelled", async () => {
     const task = makeTask({ id: 507, title: "Convert payment", status: "captured" });
     mockedApi.getTask.mockResolvedValue(task);

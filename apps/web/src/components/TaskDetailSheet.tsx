@@ -306,6 +306,13 @@ function TaskDetailSheetContent() {
   const task = loadedTask;
   const currentTaskRef = useRef(task);
   currentTaskRef.current = task;
+  // A denied read clears the canonical task. Retiring the pending exit also
+  // unmounts its guard, which drops a blocked navigation and ignores late saves.
+  useLayoutEffect(() => {
+    if (task) return;
+    classificationIntentRef.current = null;
+    setPendingPaymentExit(null);
+  }, [task, setPendingPaymentExit]);
   const currentDetailOpeningRef = useRef(taskWorkflow.detailOpeningId);
   currentDetailOpeningRef.current = taskWorkflow.detailOpeningId;
   const contentOpeningRef = useRef(0);
