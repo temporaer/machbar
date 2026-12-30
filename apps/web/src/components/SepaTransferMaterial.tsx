@@ -89,19 +89,21 @@ async function exportPng(transfer: SepaTransfer): Promise<Blob> {
 export function SepaTransferMaterial({
   transfer,
   revision,
+  readUncertain = false,
   disabled = false,
   onSave,
 }: {
   transfer: SepaTransfer | null;
   revision: number;
+  readUncertain?: boolean;
   disabled?: boolean;
-  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<{ revision: number }>;
+  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<unknown>;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
   const [editing, setEditing] = useState(false);
   const [baselineRevision, setBaselineRevision] = useState(revision);
-  const [committedRevision, setCommittedRevision] = useState(0);
+  const [saved, setSaved] = useState(false);
   const [conflicted, setConflicted] = useState(false);
   const [draft, setDraft] = useState(() => draftFromSepaTransfer(transfer));
   const [saving, setSaving] = useState(false);
@@ -113,9 +115,11 @@ export function SepaTransferMaterial({
     () => transfer ? buildEpcTransferPayload(validateSepaTransfer(transfer)) : null,
     [transfer],
   );
-  const payloadToken = useMemo(() => ({}), [payload]);
+  const payloadToken = useMemo(() => ({}), [payload, readUncertain]);
   const currentPayloadToken = useRef(payloadToken);
   currentPayloadToken.current = payloadToken;
+  const currentReadUncertain = useRef(readUncertain);
+  currentReadUncertain.current = readUncertain;
   const exportGeneration = useRef(0);
   const active = useRef(false);
   useLayoutEffect(() => {
@@ -123,7 +127,10 @@ export function SepaTransferMaterial({
     return () => { active.current = false; };
   }, []);
   const stale = editing && (baselineRevision !== revision || conflicted);
-  const awaitingRead = revision < committedRevision;
+  useEffect(() => {
+    if (!readUncertain) setSaved(false);
+    else setCodeOpen(false);
+  }, [readUncertain]);
   useEffect(() => {
     setCodeUrl(null);
     setCodeOpen(false);
@@ -132,7 +139,7 @@ export function SepaTransferMaterial({
   useEffect(() => {
     let active = true;
     setCodeUrl(null);
-    if (codeOpen && payload) {
+    if (codeOpen && payload && !readUncertain) {
       void QRCode.toDataURL(payload, qrOptions()).then((url) => {
         const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
         if (qr.version > 13) throw new Error("The EPC payload exceeds QR version 13.");
@@ -142,7 +149,7 @@ export function SepaTransferMaterial({
       });
     }
     return () => { active = false; };
-  }, [codeOpen, payload, strings]);
+  }, [codeOpen, payload, readUncertain, strings]);
 
   const beginEdit = () => {
     exportGeneration.current += 1;
@@ -160,7 +167,7 @@ export function SepaTransferMaterial({
     setEditing(false);
   };
   const save = async () => {
-    if (stale || disabled) return;
+    if (stale || disabled || readUncertain) return;
     let value: SepaTransfer | null;
     try {
       value = sepaTransferFromDraft(draft);
@@ -171,10 +178,10 @@ export function SepaTransferMaterial({
     setSaving(true);
     setError(null);
     try {
-      const committed = await onSave(value, baselineRevision);
+      await onSave(value, baselineRevision);
       if (!active.current) return;
       exportGeneration.current += 1;
-      setCommittedRevision((current) => Math.max(current, committed.revision));
+      setSaved(currentReadUncertain.current);
       setDraft(draftFromSepaTransfer(value));
       setCodeUrl(null);
       setCodeOpen(false);
@@ -201,24 +208,23 @@ export function SepaTransferMaterial({
     <section className="section sepa-transfer" aria-label={strings.sepaTransferTitle}>
       <div className="row-between">
         <h2 className="section-title">{strings.sepaTransferTitle}</h2>
-        {!editing && !awaitingRead ? (
+        {!editing && !readUncertain ? (
           <button type="button" className="btn btn-sm" disabled={disabled} onClick={beginEdit}>
             {transfer ? strings.sepaEdit : strings.sepaTransferAdd}
           </button>
         ) : null}
       </div>
-      {awaitingRead ? (
-        <p role="status">{strings.sepaSavedAwaitingRead}</p>
-      ) : editing ? (
+      {editing ? (
         <div className="stack">
           <SepaTransferFields draft={draft} disabled={saving || disabled} onChange={setDraft} />
+          {readUncertain ? <p role="status">{strings.sepaReadUncertain}</p> : null}
           {stale ? <p role="alert" className="capture-error">{strings.sepaStaleDraft}</p> : null}
           {error ? <p role="alert" className="capture-error">{error}</p> : null}
           <div className="row">
-            <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled || stale} onClick={() => void save()}>
+            <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled || stale || readUncertain} onClick={() => void save()}>
               {strings.sepaSave}
             </button>
-            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || (conflicted && revision === baselineRevision)} onClick={() => {
+            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain || (conflicted && revision === baselineRevision)} onClick={() => {
               setDraft(draftFromSepaTransfer(transfer));
               setBaselineRevision(revision);
               setConflicted(false);
@@ -229,6 +235,8 @@ export function SepaTransferMaterial({
             </button>
           </div>
         </div>
+      ) : readUncertain ? (
+        <p role="status">{saved ? strings.sepaSavedAwaitingRead : strings.sepaReadUncertain}</p>
       ) : transfer ? (
         <>
           <div className="sepa-transfer-summary">
@@ -293,7 +301,7 @@ export function SepaTransferMaterial({
       ) : (
         <p className="text-muted">{strings.sepaTransferEmpty}</p>
       )}
-      {codeOpen && !awaitingRead ? (
+      {codeOpen && !readUncertain ? (
         <BottomSheet
           title={strings.sepaShowCode}
           labelledBy="sepa-code-title"

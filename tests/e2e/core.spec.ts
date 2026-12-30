@@ -2434,6 +2434,57 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
         await route.continue();
       }
     });
+    await page.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.toBlob;
+      const state = window as typeof window & { releasePaymentExport?: () => void };
+      HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+        original.call(this, blob => {
+          state.releasePaymentExport = () => callback(blob);
+        }, ...args);
+      };
+    });
+    const unexpectedDownloads: string[] = [];
+    page.on("download", download => unexpectedDownloads.push(download.suggestedFilename()));
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    await expect.poll(() => page.evaluate(() =>
+      typeof (window as typeof window & { releasePaymentExport?: () => void }).releasePaymentExport,
+    )).toBe("function");
+    for (const clear of [false, true]) {
+      const before = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+      failReads = true;
+      const failedRead = page.waitForResponse(response =>
+        new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
+        response.request().method() === "GET" && response.status() === 503,
+      );
+      const remote = await page.request.patch(`/api/tasks/${created.id}`, {
+        data: {
+          expectedRevision: before.revision,
+          sepaTransfer: clear ? null : { ...before.sepaTransfer, amountCents: 12500 },
+        },
+      });
+      expect(remote.status()).toBe(200);
+      await failedRead;
+      await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
+      await expect(payment.getByText("Synthetic Example")).toHaveCount(0);
+      await expect(payment.getByRole("button", { name: /kopieren|GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
+      if (!clear) {
+        await page.evaluate(() => (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport());
+        await expect.poll(() => unexpectedDownloads.length).toBe(0);
+      }
+      failReads = false;
+      await detail.getByRole("button", { name: "Erneut versuchen" }).click();
+      if (clear) {
+        await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
+      } else {
+        await expect(payment).toContainText("125,00");
+      }
+    }
+    const afterClear = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    expect((await page.request.patch(`/api/tasks/${created.id}`, {
+      data: { expectedRevision: afterClear.revision, sepaTransfer: current.sepaTransfer },
+    })).status()).toBe(200);
+    await expect(payment).toContainText("123,46");
+    expect(unexpectedDownloads).toEqual([]);
     for (const clear of [false, true]) {
       await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
       if (clear) {
@@ -2444,7 +2495,7 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
         await payment.getByLabel("Betrag in EUR", { exact: true }).fill("0");
         await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
         await expect(payment.getByRole("alert")).toBeVisible();
-        expect((await (await page.request.get(`/api/tasks/${created.id}`)).json()).revision).toBe(current.revision);
+        expect((await (await page.request.get(`/api/tasks/${created.id}`)).json()).sepaTransfer).toEqual(current.sepaTransfer);
         await payment.getByLabel("Betrag in EUR", { exact: true }).fill("124.00");
       }
       failReads = true;

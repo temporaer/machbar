@@ -152,6 +152,7 @@ function TaskDetailSheetContent() {
   const {
     data: loadedTask,
     loading,
+    refreshing,
     error,
     refreshError,
     reload,
@@ -848,6 +849,7 @@ function TaskDetailSheetContent() {
               key={`${taskWorkflow.detailOpeningId}:${task.id}:${currentMemberId}:${readOnlyInspection}`}
               transfer={task.sepaTransfer}
               revision={task.revision}
+              readUncertain={refreshing || !!refreshError || taskMutationPending}
               disabled={readOnlyInspection || taskMutationPending || savingTextFields}
               onSave={async (sepaTransfer, revision) => {
                 const updated = await taskActions.update({ id: task.id, revision }, { sepaTransfer }, true);

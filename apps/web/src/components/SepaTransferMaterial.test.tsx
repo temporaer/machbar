@@ -12,7 +12,21 @@ const transfer = {
 };
 
 describe("SEPA material editing", () => {
-  it.each(["edit", "retire"] as const)("does not download an export that finishes after %s", async action => {
+  it("suppresses payment output while the canonical task read is uncertain", () => {
+    const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+    </LocaleProvider>;
+    const { rerender } = render(renderMaterial(false));
+    expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
+    rerender(renderMaterial(true));
+    expect(screen.queryAllByText("Synthetic Example")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save PNG" })).not.toBeInTheDocument();
+    rerender(renderMaterial(false));
+    expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
+  });
+
+  it.each(["edit", "retire", "failed read", "failed read and recovery"] as const)("does not download an export that finishes after %s", async action => {
     let finish!: BlobCallback;
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
       measureText: () => ({ width: 10 }), fillRect: () => {}, drawImage: () => {}, fillText: () => {},
@@ -21,16 +35,20 @@ describe("SEPA material editing", () => {
     const blob = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(callback => { finish = callback; });
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     try {
-      const { unmount } = render(<LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn()} />
-      </LocaleProvider>);
+      const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+      </LocaleProvider>;
+      const { unmount, rerender } = render(renderMaterial(false));
       fireEvent.click(screen.getByRole("button", { name: "Save PNG" }));
       await waitFor(() => expect(blob).toHaveBeenCalledOnce());
       if (action === "edit") {
         fireEvent.click(screen.getByRole("button", { name: /edit/i }));
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      } else {
+      } else if (action === "retire") {
         unmount();
+      } else {
+        rerender(renderMaterial(true));
+        if (action === "failed read and recovery") rerender(renderMaterial(false));
       }
       await act(async () => { finish(new Blob(["synthetic"])); });
       expect(click).not.toHaveBeenCalled();
@@ -42,12 +60,12 @@ describe("SEPA material editing", () => {
     }
   });
 
-  it.each([false, true])("hides old payment until the committed revision is read (clear=%s)", async clear => {
+  it.each([false, true])("hides old payment until the committed update is read (clear=%s)", async clear => {
     const saved = clear ? null : { ...transfer, amountCents: 500 };
     const onSave = vi.fn().mockResolvedValue({ id: 1, revision: 2, sepaTransfer: saved });
-    const renderMaterial = (revision: number, value: typeof transfer | null) => (
+    const renderMaterial = (revision: number, value: typeof transfer | null, readUncertain = false) => (
       <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={value} revision={revision} onSave={onSave} />
+        <SepaTransferMaterial transfer={value} revision={revision} readUncertain={readUncertain} onSave={onSave} />
       </LocaleProvider>
     );
     const { rerender } = render(renderMaterial(1, transfer));
@@ -60,6 +78,7 @@ describe("SEPA material editing", () => {
       fireEvent.change(screen.getByLabelText("Amount in EUR"), { target: { value: "5.00" } });
     }
     fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+    rerender(renderMaterial(1, transfer, true));
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Save PNG" })).not.toBeInTheDocument();
@@ -87,5 +106,35 @@ describe("SEPA material editing", () => {
     fireEvent.click(screen.getByRole("button", { name: /reload payment/i }));
     expect(screen.getByLabelText("Remittance information")).toHaveValue("Initial");
     expect(screen.getByLabelText("Amount in EUR")).toHaveValue("5.00");
+  });
+
+  it("retains a draft during an uncertain read and permits cancellation", () => {
+    const onSave = vi.fn();
+    const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
+    </LocaleProvider>;
+    const { rerender } = render(renderMaterial(false));
+    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
+    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Unsaved draft" } });
+    rerender(renderMaterial(true));
+    expect(screen.getByLabelText("Remittance information")).toHaveValue("Unsaved draft");
+    expect(screen.getByRole("button", { name: "Save payment details" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryAllByText("Synthetic Example")).toHaveLength(0);
+    expect(onSave).not.toHaveBeenCalled();
+    rerender(renderMaterial(false));
+    expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
+  });
+
+  it("does not describe a later failed remote read as a local save", async () => {
+    const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn().mockResolvedValue(undefined)} />
+    </LocaleProvider>;
+    const { rerender } = render(renderMaterial(false));
+    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show GiroCode" })).toBeVisible());
+    rerender(renderMaterial(true));
+    expect(screen.getByText("Payment details are unavailable until the task refresh succeeds.")).toBeVisible();
   });
 });

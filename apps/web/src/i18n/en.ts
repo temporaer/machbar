@@ -755,6 +755,7 @@ const en = {
   sepaSave: "Save payment details",
   sepaStaleDraft: "This task changed while you were editing. Your draft has not been saved.",
   sepaSavedAwaitingRead: "Payment details saved. Waiting for the updated task; retry the read if it failed.",
+  sepaReadUncertain: "Payment details are unavailable until the task refresh succeeds.",
   sepaReloadDraft: "Discard draft and reload payment",
   sepaCancel: "Cancel",
   sepaShowDetails: "Show payment details",
