@@ -312,7 +312,7 @@ describe("TodayPage", () => {
       screen.getByText(/Weitere machbare Aufgaben/),
       screen.getByText(/Heute erledigt/),
     ];
-    const missedRow = screen.getByRole("button", { name: "Missed task — House project" }).closest("[data-workitem-id]")!;
+    const missedRow = screen.getByRole("button", { name: "Missed task — House project — Verpasste Planung — Geplant für: 02.01.2020" }).closest("[data-workitem-id]")!;
     expect(missedRow).toHaveTextContent("House project");
     expect(missedRow).toHaveTextContent(/Geplant für:.*02\.01\.2020/);
     expect(missedRow).not.toHaveTextContent("Dringend");
@@ -1126,6 +1126,23 @@ describe("TodayPage", () => {
       screen.getByText("Finanzen"),
     );
     expect(screen.queryByText("Machbar")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { state: "reached", revisitAt: "2020-01-03T06:00:00.000Z", offered: true },
+    { state: "future", revisitAt: "2999-01-03T06:00:00.000Z", offered: false },
+  ])("offers revisit decisions on a missed plan only for a $state revisit", async ({ revisitAt, offered }) => {
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      missedPlans: [makeTask({ id: 509, title: "Missed revisit", scheduledDate: "2020-01-02", revisitAt })],
+    });
+    renderWithProviders(<TodayPage />);
+
+    const row = (await screen.findByText("Missed revisit")).closest<HTMLElement>("[data-workitem-id]")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Weitere Aktionen" }));
+
+    expect(screen.queryAllByRole("button", { name: "Jetzt angehen" })).toHaveLength(offered ? 1 : 0);
+    expect(screen.queryAllByRole("button", { name: "Wiedervorlage planen" })).toHaveLength(offered ? 1 : 0);
   });
 
   it("bündelt alle sichtbaren Abschnittshinweise im einzigen Seitenhinweis", async () => {

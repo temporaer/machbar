@@ -167,10 +167,14 @@ export function TaskRow({
       : task.effectivelyDeferred === true && task.status !== "someday"
         ? strings.deferredByHierarchy
         : null;
+  const scheduled = formatDate(task.scheduledDate, locale);
+  const isMissedPlanRoot = attentionTone === "missed-plan" && depth === 0;
   const accessibleTaskLabel = [
     task.title,
     task.delegatedDeadline ? strings.delegatedDeadline : null,
     task.delegatedDeadline || attentionTone === "missed-plan" ? task.projectTitle : null,
+    isMissedPlanRoot && !isTerminalPresentation ? strings.missedPlans : null,
+    isMissedPlanRoot && !isTerminalPresentation && scheduled ? `${strings.scheduled}: ${scheduled}` : null,
     todayEmphasisLabel,
     task.status === "someday" && !isTerminalPresentation ? strings.taskStatusLabels.someday : null,
     deferredLabel,
@@ -190,8 +194,10 @@ export function TaskRow({
   );
   const checklistProgressDescriptionId = useId();
   const rowError = errors[taskProp.id];
+  // A missed plan outranks the Revisit section but still owes a reached revisit its decision.
   const showTodayRevisitActions =
-    attentionTone === "revisit" &&
+    (attentionTone === "revisit" ||
+      (attentionTone === "missed-plan" && !!task.revisitAt && Date.parse(task.revisitAt) <= Date.now())) &&
     depth === 0 &&
     task.kind === "action" &&
     task.status !== "done" &&
@@ -253,7 +259,6 @@ export function TaskRow({
         ? strings.me
         : ownerMember?.name ?? strings.unknownMember;
   const due = task.dueDate ? formatExactLocalDate(task.dueDate, locale) : null;
-  const scheduled = formatDate(task.scheduledDate, locale);
   const revisitAt =
     task.revisitAt && !showRevisitDate
       ? formatRevisitAt(task.revisitAt, locale, householdTimezone)

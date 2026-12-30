@@ -2671,6 +2671,34 @@ describe("MCP integration", () => {
     }
   });
 
+  // The intermediate child is a container, so pruning promotes its executable leaf.
+  it("keeps eligible descendants of a missed plan in the compact Today projection", async () => {
+    const member = await createMember();
+    const parent = insertTestTask(ctx.handle.db, {
+      title: "Missed parent", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      scheduledDate: "2026-09-20",
+    });
+    const child = insertTestTask(ctx.handle.db, { title: "Undated child", parentTaskId: parent.id });
+    const grandchild = insertTestTask(ctx.handle.db, { title: "Undated grandchild", parentTaskId: child.id });
+    const { client, server } = await connectMcp(member.id);
+    try {
+      const today = await client.callTool({
+        name: "machbar_today", arguments: { date: "2026-09-21", memberId: member.id },
+      });
+      expect(today.isError).not.toBe(true);
+      expect(today.structuredContent).toMatchObject({
+        result: {
+          missedPlans: [{ id: parent.id, children: [{ id: grandchild.id }] }],
+          shared: [],
+          unscheduled: [],
+        },
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("keeps missed plans inside the actual MCP work and private visibility boundaries", async () => {
     const member = await createMember();
     const other = await createMember("Other");

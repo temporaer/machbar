@@ -581,6 +581,8 @@ and due-today deadlines, missed one-off plans, work explicitly scheduled for
 today or recurring work scheduled earlier, soon-due work, and reached revisits.
 The `missedPlans` bucket is shared by the HTTP and compact MCP Today projections;
 it retains the original date without changing persisted state or executability.
+Compact MCP agenda rows keep their pruned descendants as nested `children`, and a
+missed-plan row with a reached revisit keeps the revisit decision actions.
 Deadline attention wins first, followed by missed plans, planned work, reached
 revisits, and upcoming deadlines. Missed plans use the existing planning
 eligibility, including owner/scope and execution windows, excluding effective

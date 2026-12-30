@@ -506,17 +506,22 @@ function compactAgenda(agenda: Agenda) {
     nextAction: entry.nextAction ? compactTask(entry.nextAction) : null,
     stuck: entry.stuck,
   });
+  // The agenda removes embedded work from the flat buckets, so keep its pruned subtree.
+  const compactAgendaTask = (task: Agenda["planned"][number]): ReturnType<typeof compactTask> & { children?: unknown[] } => ({
+    ...compactTask(task),
+    ...(task.children.length > 0 ? { children: task.children.map(compactAgendaTask) } : {}),
+  });
   return {
     projects: agenda.projects.map(compactProjectEntry),
-    missedPlans: agenda.missedPlans.map(compactTask),
-    planned: agenda.planned.map(compactTask),
-    overdue: agenda.overdue.map(compactTask),
-    dueToday: agenda.dueToday.map(compactTask),
-    dueSoon: agenda.dueSoon.map(compactTask),
-    shared: agenda.shared.map(compactTask),
-    unscheduled: agenda.unscheduled.map(compactTask),
-    revisit: agenda.revisit.map(compactTask),
-    completedToday: agenda.completedToday.map(compactTask),
+    missedPlans: agenda.missedPlans.map(compactAgendaTask),
+    planned: agenda.planned.map(compactAgendaTask),
+    overdue: agenda.overdue.map(compactAgendaTask),
+    dueToday: agenda.dueToday.map(compactAgendaTask),
+    dueSoon: agenda.dueSoon.map(compactAgendaTask),
+    shared: agenda.shared.map(compactAgendaTask),
+    unscheduled: agenda.unscheduled.map(compactAgendaTask),
+    revisit: agenda.revisit.map(compactAgendaTask),
+    completedToday: agenda.completedToday.map(compactAgendaTask),
   };
 }
 
