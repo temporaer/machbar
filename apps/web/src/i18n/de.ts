@@ -688,6 +688,8 @@ const extra = {
   sepaRemittance: "Verwendungszweck",
   sepaEdit: "Zahlungsdaten bearbeiten",
   sepaSave: "Zahlungsdaten speichern",
+  sepaStaleDraft: "Diese Aufgabe wurde während der Bearbeitung geändert. Dein Entwurf wurde nicht gespeichert.",
+  sepaReloadDraft: "Entwurf verwerfen und Zahlungsdaten neu laden",
   sepaCancel: "Abbrechen",
   sepaShowDetails: "Zahlungsdetails anzeigen",
   sepaShowCode: "GiroCode anzeigen",

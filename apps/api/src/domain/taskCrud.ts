@@ -968,6 +968,9 @@ export function updateTask(
         : input.externalWait === null
           ? null
           : { waitingFor: input.externalWait.waitingFor?.trim() ?? "" };
+    if (input.sepaTransfer !== undefined && input.expectedRevision === undefined) {
+      throw AppError.badRequest("request_body_invalid", "An expected revision is required when changing SEPA transfer details.", { taskId: id });
+    }
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
     const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined

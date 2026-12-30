@@ -112,7 +112,7 @@ function TaskDetailSheetContent() {
   const { locale } = useLocale();
   const { openTaskId, queueActive, focusField, clearFocusField, advanceQueue, close, openRelated } = useTaskDetail();
   const { bump } = useRefresh();
-  const { members } = useIdentity();
+  const { members, currentMemberId } = useIdentity();
   const dispatch = useWorkItemCommands();
   const taskWorkflow = useTaskWorkflow();
   const workflowKind = taskWorkflow.current?.kind ?? null;
@@ -845,10 +845,12 @@ function TaskDetailSheetContent() {
 
           {!isReference ? (
             <SepaTransferMaterial
+              key={`${taskWorkflow.detailOpeningId}:${task.id}:${currentMemberId}:${readOnlyInspection}`}
               transfer={task.sepaTransfer}
+              revision={task.revision}
               disabled={readOnlyInspection || taskMutationPending || savingTextFields}
-              onSave={async (sepaTransfer) => {
-                const updated = await taskActions.update(task, { sepaTransfer }, true);
+              onSave={async (sepaTransfer, revision) => {
+                const updated = await taskActions.update({ id: task.id, revision }, { sepaTransfer }, true);
                 if (!updated) throw new Error(strings.sepaSave);
                 return updated;
               }}

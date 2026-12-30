@@ -110,6 +110,17 @@ describe("task kind (reference/material nodes)", () => {
     expect(reread.json().sepaTransfer).toEqual(task.sepaTransfer);
 
     const updatedPayment = { ...task.sepaTransfer, amountCents: 9900, remittance: "Invoice SYN-2" };
+    for (const sepaTransfer of [updatedPayment, null]) {
+      const missingRevision = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/tasks/${task.id}`,
+        payload: { sepaTransfer },
+      });
+      expect(missingRevision.statusCode).toBe(400);
+      const unchanged = await ctx.app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
+      expect(unchanged.json().sepaTransfer).toEqual(task.sepaTransfer);
+      expect(unchanged.json().revision).toBe(task.revision);
+    }
     const updated = await ctx.app.inject({
       method: "PATCH",
       url: `/api/tasks/${task.id}`,

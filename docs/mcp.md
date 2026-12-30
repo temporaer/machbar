@@ -379,6 +379,12 @@ visibility and scope. No payment initiation tool or additional access grant is
 provided. After deploying a changed tool schema, MCP client owners should
 refresh tool discovery or restart clients that cache tool definitions; hosted
 Site adapters may also need their integration contract refreshed.
+The SEPA schema changes the exported profile contracts (candidate SHA-256
+`9e7e1f8828200c8495c0500fad60dc71bedaf23da91adc57ff298ba45e76d176`).
+After deployment, the owner should compare each authorized profile's discovery
+with its installed client schema, then follow the existing Site refresh procedure
+above only for clients that need it. Keep read-only and write-capable profiles
+separate; do not broaden grants.
 
 `machbar_manage_dependency` takes `taskId`, `dependsOnTaskId`,
 `expectedRevision` for the source task, and `operation: "add" | "remove"`.

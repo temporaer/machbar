@@ -23,6 +23,36 @@ describe("task <-> story role conversion", () => {
     return ctx.app.inject({ method: "POST", url, payload });
   }
 
+  it.each([
+    ["captured", false],
+    ["actionable", false],
+    ["captured", true],
+    ["actionable", true],
+  ] as const)("preserves one payment action when converting %s with child=%s", async (status, withChild) => {
+    const payment = { recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 12345, remittance: "Test Ä" };
+    const created = await post("/api/tasks", { title: "Payment", status, sepaTransfer: payment });
+    expect(created.statusCode).toBe(201);
+    const task = created.json();
+    if (withChild) {
+      expect((await post(`/api/tasks/${task.id}/children`, { title: "Other", status: "actionable" })).statusCode).toBe(201);
+    }
+    const current = (await ctx.app.inject({ method: "GET", url: `/api/tasks/${task.id}` })).json();
+    const converted = await post(`/api/tasks/${task.id}/convert-to-story`, { status: "backlog", expectedRevision: current.revision });
+    expect(converted.statusCode, converted.body).toBe(201);
+    const rows = ctx.handle.db.select().from(schema.workItems).all();
+    expect(rows.find(row => row.id === task.id)?.sepaTransfer).toBeNull();
+    expect(rows.filter(row => row.sepaTransfer !== null)).toHaveLength(1);
+    const retained = rows.find(row => row.sepaTransfer !== null)!;
+    expect(retained.parentId).toBe(task.id);
+    const loaded = await ctx.app.inject({ method: "GET", url: `/api/tasks/${retained.id}` });
+    expect(loaded.json().sepaTransfer).toEqual(payment);
+    const project = (await ctx.app.inject({ method: "GET", url: `/api/projects/${task.id}` })).json();
+    const reverted = await post(`/api/projects/${task.id}/convert-to-task`, { expectedRevision: project.revision });
+    expect(reverted.statusCode, reverted.body).toBe(201);
+    const after = await ctx.app.inject({ method: "GET", url: `/api/tasks/${retained.id}` });
+    expect(after.json().sepaTransfer).toEqual(payment);
+  });
+
   it("keeps the preserved action durably private", async () => {
     const owner = (await post("/api/members", { name: "Owner" })).json();
     const other = (await post("/api/members", { name: "Other" })).json();

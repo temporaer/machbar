@@ -306,9 +306,41 @@ describe("MCP integration", () => {
       });
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied)).not.toContain(payment.iban);
+      const beforeDenied = ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, otherScopeTask.id)).get()!;
+      const deniedWrite = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: { taskId: otherScopeTask.id, expectedRevision: beforeDenied.revision, sepaTransfer: null },
+      });
+      expect(deniedWrite.isError).toBe(true);
+      expect(JSON.stringify(deniedWrite)).not.toContain(payment.iban);
+      const deniedHttp = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/tasks/${otherScopeTask.id}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+        payload: { expectedRevision: beforeDenied.revision, sepaTransfer: null },
+      });
+      expect(deniedHttp.statusCode).toBe(404);
       expect(ctx.handle.db.select().from(schema.workItems)
         .where(eq(schema.workItems.id, otherScopeTask.id)).get())
-        .toMatchObject({ sepaTransfer: JSON.stringify(payment) });
+        .toMatchObject({ sepaTransfer: JSON.stringify(payment), revision: beforeDenied.revision });
+      const readOnly = await connectMcp(member.id, "household", { canRead: true, canWrite: false });
+      try {
+        const deniedReadOnly = await readOnly.client.callTool({
+          name: "machbar_update_task",
+          arguments: {
+            taskId,
+            expectedRevision: (updatedRead.structuredContent as { result: { revision: number } }).result.revision,
+            sepaTransfer: null,
+          },
+        });
+        expect(deniedReadOnly.isError).toBe(true);
+        const stillPresent = await household.client.callTool({ name: "machbar_get_task", arguments: { taskId } });
+        expect(stillPresent.structuredContent).toEqual({ result: expect.objectContaining({ sepaTransfer: { ...payment, amountCents: 7401 } }) });
+      } finally {
+        await readOnly.client.close();
+        await readOnly.server.close();
+      }
     } finally {
       await household.client.close();
       await household.server.close();

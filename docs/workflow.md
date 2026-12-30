@@ -144,6 +144,11 @@ initiates a transfer or changes task status. On Android, a manual smoke test can
 save the PNG, import it through a banking app's photo-transfer feature, and
 confirm the populated values without submitting a payment. This device/banking
 app check has not been performed as part of this implementation.
+SEPA scheme IBAN prefixes follow EPC409-09 v8.0; some territories share
+another country's prefix, so an IBAN alone cannot identify every territory.
+When a task becomes a project, its payment moves to one retained action.
+If the task changes during payment editing, the draft remains visible and must
+be explicitly discarded and reloaded before another save.
 
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an
 existing visible project. Review shows its title and active/backlog status.

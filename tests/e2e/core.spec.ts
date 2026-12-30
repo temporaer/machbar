@@ -1,7 +1,6 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
   ACTIVITY_ACTOR_HEADER,
-  buildEpcTransferPayload,
   calendarDateForInstant,
   type ReviewItem,
 } from "@machbar/shared";
@@ -2323,15 +2322,7 @@ test("Quick Add files literal material under the exact nested target without rep
 });
 
 test("creates, edits, copies, displays, and downloads a locally generated SEPA GiroCode", async ({ page, context }) => {
-  const bankAndAccount = "370400440532013000";
-  const numeric = `${bankAndAccount}DE00`.replace(/[A-Z]/g, letter =>
-    String(letter.charCodeAt(0) - 55),
-  );
-  const remainder = [...numeric].reduce(
-    (value, digit) => (value * 10 + Number(digit)) % 97,
-    0,
-  );
-  const iban = `DE${String(98 - remainder).padStart(2, "0")}${bankAndAccount}`;
+  const iban = "DE36000000000000000000";
   const title = `SEPA task ${randomUUID()}`;
   const createdIds: number[] = [];
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -2383,7 +2374,24 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
     const oldImage = await firstCodeDialog.getByRole("img").getAttribute("src");
     await firstCodeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
 
+    const firstDownloadPromise = page.waitForEvent("download");
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    const firstImage = PNG.sync.read(await readFile((await (await firstDownloadPromise).path())!));
+    const firstDecoded = jsQR(new Uint8ClampedArray(firstImage.data), firstImage.width, firstImage.height);
+    expect(firstDecoded?.data).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
+
     await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
+    await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Unsent draft");
+    const remoteBefore = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    const remoteUpdate = await page.request.patch(`/api/tasks/${created.id}`, {
+      data: { expectedRevision: remoteBefore.revision, sepaTransfer: { ...expected, amountCents: 12347 } },
+    });
+    expect(remoteUpdate.status()).toBe(200);
+    await expect(payment.getByRole("button", { name: "Zahlungsdaten speichern" })).toBeDisabled();
+    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
+    await payment.getByRole("button", { name: "Entwurf verwerfen und Zahlungsdaten neu laden" }).click();
+    await expect(payment.getByLabel("Betrag in EUR", { exact: true })).toHaveValue("123.47");
+    await payment.getByLabel("BIC (optional)", { exact: true }).fill("TESTDEXX");
     await payment.getByLabel("Betrag in EUR", { exact: true }).fill("123.46");
     await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Rechnung Ä-18");
     const updateResponse = page.waitForResponse(response =>
@@ -2396,6 +2404,7 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
     expect(current.sepaTransfer).toEqual({
       ...expected,
       amountCents: 12346,
+      bic: "TESTDEXX",
       remittance: "Rechnung Ä-18",
     });
 
@@ -2415,9 +2424,7 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
       image.width,
       image.height,
     );
-    expect(decoded?.data).toBe(buildEpcTransferPayload(current.sepaTransfer));
-    expect(decoded?.data).toContain("EUR123.46");
-    expect(decoded?.data).toContain("Rechnung Ä-18");
+    expect(decoded?.data).toBe("BCD\n002\n1\nSCT\nTESTDEXX\nSynthetic Example\nDE36000000000000000000\nEUR123.46\n\n\nRechnung Ä-18");
   } finally {
     for (const id of createdIds) await page.request.delete(`/api/tasks/${id}`);
   }

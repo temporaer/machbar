@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
   buildEpcTransferPayload,
@@ -88,26 +88,39 @@ async function exportPng(transfer: SepaTransfer): Promise<Blob> {
 
 export function SepaTransferMaterial({
   transfer,
+  revision,
   disabled = false,
   onSave,
 }: {
   transfer: SepaTransfer | null;
+  revision: number;
   disabled?: boolean;
-  onSave: (transfer: SepaTransfer | null) => Promise<unknown>;
+  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<unknown>;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
   const [editing, setEditing] = useState(false);
+  const [baselineRevision, setBaselineRevision] = useState(revision);
+  const [conflicted, setConflicted] = useState(false);
   const [draft, setDraft] = useState(() => draftFromSepaTransfer(transfer));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
-  const [codeUrl, setCodeUrl] = useState<string | null>(null);
+  const [codeUrl, setCodeUrl] = useState<{ payload: string; url: string } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const payload = useMemo(
     () => transfer ? buildEpcTransferPayload(validateSepaTransfer(transfer)) : null,
     [transfer],
   );
+  const payloadToken = useMemo(() => ({}), [payload]);
+  const currentPayloadToken = useRef(payloadToken);
+  currentPayloadToken.current = payloadToken;
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const stale = editing && (baselineRevision !== revision || conflicted);
   useEffect(() => {
     setCodeUrl(null);
     setCodeOpen(false);
@@ -120,7 +133,7 @@ export function SepaTransferMaterial({
       void QRCode.toDataURL(payload, qrOptions()).then((url) => {
         const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
         if (qr.version > 13) throw new Error("The EPC payload exceeds QR version 13.");
-        if (active) setCodeUrl(url);
+        if (active) setCodeUrl({ payload, url });
       }).catch((cause: unknown) => {
         if (active) setError(localizedErrorMessage(cause, strings));
       });
@@ -131,15 +144,19 @@ export function SepaTransferMaterial({
   const beginEdit = () => {
     setDraft(draftFromSepaTransfer(transfer));
     setError(null);
+    setBaselineRevision(revision);
+    setConflicted(false);
     setCodeOpen(false);
     setEditing(true);
   };
   const cancelEdit = () => {
     setDraft(draftFromSepaTransfer(transfer));
     setError(null);
+    setConflicted(false);
     setEditing(false);
   };
   const save = async () => {
+    if (stale || disabled) return;
     let value: SepaTransfer | null;
     try {
       value = sepaTransferFromDraft(draft);
@@ -150,23 +167,26 @@ export function SepaTransferMaterial({
     setSaving(true);
     setError(null);
     try {
-      await onSave(value);
+      await onSave(value, baselineRevision);
+      if (!active.current) return;
       setDraft(draftFromSepaTransfer(value));
       setCodeUrl(null);
       setCodeOpen(false);
       setEditing(false);
     } catch (cause) {
+      if (!active.current) return;
+      if (cause instanceof Error && (cause as Error & { code?: string }).code === "stale_write_conflict") setConflicted(true);
       setError(sepaValidationMessage(cause, strings));
     } finally {
-      setSaving(false);
+      if (active.current) setSaving(false);
     }
   };
   const copy = async (field: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopied(field);
+      if (active.current) setCopied(field);
     } catch {
-      setError(strings.sepaCopyError);
+      if (active.current) setError(strings.sepaCopyError);
     }
   };
   const amount = transfer ? euroAmount(transfer.amountCents, locale) : "";
@@ -184,11 +204,18 @@ export function SepaTransferMaterial({
       {editing ? (
         <div className="stack">
           <SepaTransferFields draft={draft} disabled={saving || disabled} onChange={setDraft} />
+          {stale ? <p role="alert" className="capture-error">{strings.sepaStaleDraft}</p> : null}
           {error ? <p role="alert" className="capture-error">{error}</p> : null}
           <div className="row">
-            <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled} onClick={() => void save()}>
+            <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled || stale} onClick={() => void save()}>
               {strings.sepaSave}
             </button>
+            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || (conflicted && revision === baselineRevision)} onClick={() => {
+              setDraft(draftFromSepaTransfer(transfer));
+              setBaselineRevision(revision);
+              setConflicted(false);
+              setError(null);
+            }}>{strings.sepaReloadDraft}</button> : null}
             <button type="button" className="btn btn-sm" disabled={saving} onClick={cancelEdit}>
               {strings.sepaCancel}
             </button>
@@ -231,7 +258,9 @@ export function SepaTransferMaterial({
               {strings.sepaShowCode}
             </button>
             <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => {
+              const exportToken = payloadToken;
               void exportPng(transfer).then((blob) => {
+                if (!active.current || currentPayloadToken.current !== exportToken) return;
                 const url = URL.createObjectURL(blob);
                 const anchor = document.createElement("a");
                 const name = transfer.recipient.normalize("NFKD")
@@ -243,7 +272,9 @@ export function SepaTransferMaterial({
                 anchor.download = `girocode-${name}.png`;
                 anchor.click();
                 window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-              }).catch((cause: unknown) => setError(localizedErrorMessage(cause, strings)));
+              }).catch((cause: unknown) => {
+                if (active.current && currentPayloadToken.current === exportToken) setError(localizedErrorMessage(cause, strings));
+              });
             }}>
               {strings.sepaDownloadPng}
             </button>
@@ -261,7 +292,7 @@ export function SepaTransferMaterial({
         >
           <div className="sepa-code-content">
             <p>{strings.sepaCodeInstructions}</p>
-            {codeUrl ? <img src={codeUrl} alt={strings.sepaCodeAlt} /> : <p role="status">{strings.loading}</p>}
+            {codeUrl?.payload === payload ? <img src={codeUrl.url} alt={strings.sepaCodeAlt} /> : <p role="status">{strings.loading}</p>}
             <dl>
               <div><dt>{strings.sepaRecipient}</dt><dd>{transfer?.recipient}</dd></div>
               <div><dt>{strings.sepaIban}</dt><dd>{transfer?.iban}</dd></div>

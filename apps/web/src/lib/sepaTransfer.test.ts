@@ -90,6 +90,35 @@ describe("SEPA transfer validation and EPC payload", () => {
     );
   });
 
+  it("accepts a grouped IBAN based on normalized length", () => {
+    const iban = ibanFor("MT", "A".repeat(27));
+    const grouped = iban.match(/.{1,4}/g)!.join(" ");
+    expect(grouped.length).toBeGreaterThan(34);
+    expect(validateSepaTransfer({ ...transfer, iban: grouped }).iban).toBe(iban);
+  });
+
+  it.each([
+    ["out-of-scope AE", { iban: ibanFor("AE", "0".repeat(19)), bic: "ABCDAEAA" }],
+    ["out-of-scope BR", { iban: ibanFor("BR", "0".repeat(25)), bic: "ABCDBRAA" }],
+    ["checksum-valid wrong length", { iban: ibanFor("DE", "0".repeat(17)) }],
+    ["non-ASCII BIC expansion", { bic: "ABßDEXX" }],
+    ["non-ASCII IBAN expansion", { iban: `de${transfer.iban.slice(2, -1)}ß` }],
+    ["Unicode line separator", { remittance: "a\u2028b" }],
+    ["Unicode paragraph separator", { recipient: "a\u2029b" }],
+    ["lone high surrogate", { remittance: "a\ud800b" }],
+    ["lone low surrogate", { recipient: "a\udc00b" }],
+  ])("rejects %s", (_case, patch) => {
+    expect(() => validateSepaTransfer({ ...transfer, ...patch })).toThrow();
+  });
+
+  it("enforces the actual UTF-8 byte limit without replacing code points", () => {
+    const input = { ...transfer, recipient: "R".repeat(70), remittance: "ü".repeat(70) + "x".repeat(70) };
+    const payload = buildEpcTransferPayload(validateSepaTransfer(input));
+    expect(new TextEncoder().encode(payload).length).toBe(331);
+    expect(payload).toContain(input.remittance);
+    expect(() => validateSepaTransfer({ ...input, remittance: "ü".repeat(71) + "x".repeat(69) })).toThrow();
+  });
+
   it.each([
     ["invalid checksum", { ...transfer, iban: "DE89370400440532013001" }],
     ["wrong country length", { ...transfer, iban: "DE89" + "3".repeat(16) }],

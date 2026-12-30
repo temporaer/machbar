@@ -23,17 +23,14 @@ export class SepaTransferValidationError extends Error {
   }
 }
 
+// EPC409-09 v8.0 scheme-country and territory IBAN prefixes.
 const ibanLengths: Record<string, number> = {
-  AD: 24, AE: 23, AL: 28, AT: 20, AZ: 28, BA: 20, BE: 16, BG: 22,
-  BH: 22, BR: 29, BY: 28, CH: 21, CR: 22, CY: 28, CZ: 24, DE: 22,
-  DK: 18, DO: 28, EE: 20, ES: 24, FI: 18, FO: 18, FR: 27, GB: 22,
-  GE: 22, GI: 23, GL: 18, GR: 27, GT: 28, HR: 21, HU: 28, IE: 22,
-  IL: 23, IQ: 23, IS: 26, IT: 27, JO: 30, KW: 30, KZ: 20, LB: 28,
-  LC: 32, LI: 21, LT: 20, LU: 20, LV: 21, MC: 27, MD: 24, ME: 22,
-  MK: 19, MN: 20, MR: 27, MT: 31, MU: 30, NL: 18, NO: 15, PK: 24,
-  PL: 28, PS: 29, PT: 25, QA: 29, RO: 24, RS: 22, SA: 24, SC: 31,
-  SE: 24, SI: 19, SK: 24, SM: 27, SV: 28, TL: 23, TN: 24, TR: 26,
-  UA: 29, VA: 22, XK: 20,
+  AD: 24, AL: 28, AT: 20, BE: 16, BG: 22, CH: 21, CY: 28, CZ: 24,
+  DE: 22, DK: 18, EE: 20, ES: 24, FI: 18, FR: 27, GB: 22, GI: 23,
+  GR: 27, HR: 21, HU: 28, IE: 22, IS: 26, IT: 27, LI: 21, LT: 20,
+  LU: 20, LV: 21, MC: 27, MD: 24, ME: 22, MK: 19, MT: 31, NL: 18,
+  NO: 15, PL: 28, PT: 25, RO: 24, RS: 22, SE: 24, SI: 19, SK: 24,
+  SM: 27, VA: 22,
 };
 
 const eeaCountries = new Set([
@@ -55,7 +52,7 @@ function assertText(
   if (typeof value !== "string") {
     invalid(field, `${field} must be text.`);
   }
-  if (/[\u0000-\u001f\u007f-\u009f]/u.test(value)) {
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(value)) {
     invalid(field, `${field} cannot contain line breaks or control characters.`);
   }
   if (required && value.trim().length === 0) {
@@ -93,7 +90,10 @@ export function validateSepaTransfer(value: unknown): SepaTransfer {
   }
 
   assertText(input.recipient, "recipient", 70, true);
-  assertText(input.iban, "iban", 34, true);
+  assertText(input.iban, "iban", Number.MAX_SAFE_INTEGER, true);
+  if (!/^[A-Za-z0-9 ]+$/u.test(input.iban)) {
+    invalid("iban", "Enter an IBAN using ASCII letters, digits, and optional spaces.");
+  }
   const iban = input.iban.replace(/ /g, "").toUpperCase();
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]+$/u.test(iban)) {
     invalid("iban", "Enter an IBAN using letters, digits, and optional spaces.");
@@ -113,7 +113,7 @@ export function validateSepaTransfer(value: unknown): SepaTransfer {
 
   let bic: string | undefined;
   if (input.bic !== undefined && input.bic !== null && input.bic !== "") {
-    if (typeof input.bic !== "string" || /[\u0000-\u001f\u007f-\u009f]/u.test(input.bic)) {
+    if (typeof input.bic !== "string" || !/^[A-Za-z0-9]+$/u.test(input.bic)) {
       invalid("bic", "Enter a valid BIC using 8 or 11 letters and digits.");
     }
     bic = input.bic.toUpperCase();

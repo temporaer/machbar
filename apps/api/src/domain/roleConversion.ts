@@ -166,7 +166,7 @@ export function convertTaskToStoryInTransaction(
       .from(schema.taskRecurrenceOccurrences)
       .where(eq(schema.taskRecurrenceOccurrences.taskId, taskId))
       .all();
-    const hasTaskOnlyObligation = externalWait !== undefined || task.revisitAt !== null ||
+    const hasTaskOnlyObligation = task.sepaTransfer != null || externalWait !== undefined || task.revisitAt !== null ||
       dependencies.length > 0 || task.repeatAfterDays !== null ||
       task.allowedDeviationDays !== null || task.reminders.length > 0 ||
       recurrenceOccurrences.length > 0 || task.scheduledDate !== null || task.notBeforeAt != null || task.notBeforeDate != null ||
@@ -269,6 +269,7 @@ export function convertTaskToStoryInTransaction(
         parentId: task.parentTaskId ?? task.projectId,
         title,
         notes: input.notes ?? task.notes,
+        sepaTransfer: null,
         status: targetStatus,
         archivedAt: null,
         needsClarification: false,
@@ -312,6 +313,7 @@ export function convertTaskToStoryInTransaction(
         parentId: project.id,
         title: preservedStepTitle,
         notes: task.notes,
+        sepaTransfer: task.sepaTransfer === null ? null : JSON.stringify(task.sepaTransfer),
         status: task.status,
         scope: task.scope,
         ownerMemberId: task.ownerInheritanceMode === "explicit" ? task.ownerMemberId : null,

@@ -753,6 +753,8 @@ const en = {
   sepaRemittance: "Remittance information",
   sepaEdit: "Edit payment details",
   sepaSave: "Save payment details",
+  sepaStaleDraft: "This task changed while you were editing. Your draft has not been saved.",
+  sepaReloadDraft: "Discard draft and reload payment",
   sepaCancel: "Cancel",
   sepaShowDetails: "Show payment details",
   sepaShowCode: "Show GiroCode",
