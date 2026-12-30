@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import QRCode from "qrcode";
 import { describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../lib/locale";
@@ -12,6 +12,76 @@ const transfer = {
 };
 
 describe("SEPA material editing", () => {
+  it.each([401, 403, 404])("retires a rejected draft after save returns %s even if the transfer stays readable", async status => {
+    const cause = Object.assign(new Error("Access denied"), { name: "ApiError", status });
+    const onSave = vi.fn().mockRejectedValue(cause);
+    render(<LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
+    </LocaleProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
+    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Rejected draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+    await waitFor(() => expect(screen.queryByLabelText("Remittance information")).not.toBeInTheDocument());
+    expect(screen.getByRole("alert")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
+    expect(screen.getByLabelText("Remittance information")).toHaveValue("Initial");
+  });
+
+  it.each([409, 500])("retains a payment draft after ordinary save failure %s", async status => {
+    const cause = Object.assign(new Error("Save failed"), {
+      name: "ApiError", status, code: status === 409 ? "stale_write_conflict" : undefined,
+    });
+    render(<LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn().mockRejectedValue(cause)} />
+    </LocaleProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
+    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Keep draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
+    await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
+    expect(screen.getByLabelText("Remittance information")).toHaveValue("Keep draft");
+  });
+
+  it("restores expanded details and GiroCode intent after an unchanged refetch", async () => {
+    const qr = vi.spyOn(QRCode, "toDataURL").mockImplementation(() => Promise.resolve("data:image/png;base64,synthetic"));
+    try {
+      const material = (readUncertain: boolean, value = transfer) => <LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={value} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+      </LocaleProvider>;
+      const { rerender } = render(material(false));
+      const details = screen.getByText("Show payment details").closest("details")!;
+      details.open = true;
+      fireEvent(details, new Event("toggle"));
+      fireEvent.click(screen.getByRole("button", { name: "Show GiroCode" }));
+      await screen.findByRole("img", { name: /GiroCode/ });
+      rerender(material(true));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
+      rerender(material(false, { ...transfer }));
+      await screen.findByRole("img", { name: /GiroCode/ });
+      expect(screen.getByText("Show payment details").closest("details")).toHaveAttribute("open");
+      rerender(material(false, { ...transfer, amountCents: 500 }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByText("Show payment details").closest("details")).not.toHaveAttribute("open");
+    } finally {
+      qr.mockRestore();
+    }
+  });
+
+  it("announces QR generation failure inside the active GiroCode dialog instead of loading", async () => {
+    const qr = vi.spyOn(QRCode, "toDataURL").mockRejectedValue(new Error("QR generation failed"));
+    try {
+      render(<LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn()} />
+      </LocaleProvider>);
+      fireEvent.click(screen.getByRole("button", { name: "Show GiroCode" }));
+      const dialog = screen.getByRole("dialog");
+      await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("QR generation failed"));
+      expect(within(dialog).queryByRole("status")).not.toBeInTheDocument();
+    } finally {
+      qr.mockRestore();
+    }
+  });
+
   it("keeps malformed stored details recoverable without exposing payment actions", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(<LocaleProvider initialLocale="en">

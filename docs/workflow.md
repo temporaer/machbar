@@ -154,6 +154,9 @@ or cleared.
 When a task becomes a project, its payment moves to one retained action.
 If the task changes during payment editing, the draft remains visible and must
 be explicitly discarded and reloaded before another save.
+Before leaving or replacing the detail, classifying the task, or opening another
+focused workflow, choose Save, Discard, or Stay for changed payment details.
+Failed saves keep the draft available for correction.
 
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an
 existing visible project. Review shows its title and active/backlog status.

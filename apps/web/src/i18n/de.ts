@@ -691,6 +691,8 @@ const extra = {
   sepaStaleDraft: "Diese Aufgabe wurde während der Bearbeitung geändert. Dein Entwurf wurde nicht gespeichert.",
   sepaSavedAwaitingRead: "Zahlungsdaten gespeichert. Die aktualisierte Aufgabe wird abgewartet; bei einem Lesefehler erneut laden.",
   sepaReadUncertain: "Zahlungsdaten sind erst nach erfolgreicher Aktualisierung der Aufgabe verfügbar.",
+  sepaExitWarning: "Die Zahlungsdaten enthalten ungespeicherte Änderungen. Speichern oder verwerfen?",
+  sepaExitSaveFailed: "Die Zahlungsdaten konnten nicht sicher gespeichert werden. Bleibe hier, um den Entwurf zu prüfen.",
   sepaReloadDraft: "Entwurf verwerfen und Zahlungsdaten neu laden",
   sepaCancel: "Abbrechen",
   sepaShowDetails: "Zahlungsdetails anzeigen",

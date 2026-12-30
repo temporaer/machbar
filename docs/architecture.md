@@ -1869,6 +1869,14 @@ cover reload or cross-origin exits. AI proposal review remains a separate batch
 editor with independently editable items and its existing draft-versus-Apply
 boundary.
 
+The task-detail payment editor reports its dirty/saving state and save/discard
+operations to the detail owner. The workflow owner routes detail replacement,
+dismissal, queue advancement, and focused workflow openings through that
+decision; classification also waits for it and uses the confirmed payment
+revision. Dirty payment drafts block route/history navigation with
+Save/Discard/Stay, and unload uses the browser's native warning. Failed saves
+keep the decision and draft available; access loss still retires the editor.
+
 | Transition | Event | Observable result |
 | --- | --- | --- |
 | Planner -> task inspection | `INSPECT` | Keep the single planner mounted and foreground one read-only prerequisite detail; no nested workflow opens |

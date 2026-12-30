@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useReducer } from "react";
+import { createContext, useCallback, useContext, useMemo, useReducer, useRef } from "react";
 import type { ReactNode } from "react";
 import type { TaskDetailHandoff } from "./taskDetailContext";
 import type { TaskPlanningTarget } from "./commands";
@@ -154,6 +154,8 @@ interface TaskWorkflowContextValue {
   detailVisible: boolean;
   navigateProject: () => void;
   historyChanged: () => void;
+  registerDetailExitGuard: (guard: (continuation: () => void) => void) => () => void;
+  requestDetailExit: (continuation: () => void) => void;
 }
 
 type TaskWorkflowActions = Omit<TaskWorkflowContextValue, "open"> & {
@@ -169,6 +171,17 @@ const TaskWorkflowContext = createContext<TaskWorkflowContextValue | null>(null)
 
 export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(workflowReducer, initialState);
+  const detailExitGuard = useRef<((continuation: () => void) => void) | null>(null);
+  const registerDetailExitGuard = useCallback((guard: (continuation: () => void) => void) => {
+    detailExitGuard.current = guard;
+    return () => {
+      if (detailExitGuard.current === guard) detailExitGuard.current = null;
+    };
+  }, []);
+  const requestDetailExit = useCallback((continuation: () => void) => {
+    if (detailExitGuard.current) detailExitGuard.current(continuation);
+    else continuation();
+  }, []);
   const detailVisible = state.detail !== null;
   const value = useMemo<TaskWorkflowContextValue>(
     () => ({
@@ -178,7 +191,7 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
       detailOpeningId: state.detailOpeningId,
       detailMode: state.detailMode,
       detailVisible,
-      open: (kind, taskId, planningTarget, originDetail, origin) => dispatch({
+      open: (kind, taskId, planningTarget, originDetail, origin) => requestDetailExit(() => dispatch({
         type: "OPEN",
         workflow: {
           kind,
@@ -192,19 +205,21 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
             ? { commandEligibility: origin.commandEligibility }
             : {}),
         },
-      }),
+      })),
       close: () => dispatch({ type: "CLOSE" }),
-      closeDetail: () => dispatch({ type: "CLOSE_DETAIL" }),
-      openDetail: (handoff) => dispatch({ type: "DETAIL_OPEN", handoff, mode: "normal" }),
-      inspectDetail: (handoff) => dispatch({ type: "DETAIL_OPEN", handoff, mode: "prerequisite" }),
-      advanceDetailQueue: () => dispatch({ type: "DETAIL_ADVANCE_QUEUE" }),
-      closeDetailDirectly: () => dispatch({ type: "DETAIL_CLOSE" }),
+      closeDetail: () => requestDetailExit(() => dispatch({ type: "CLOSE_DETAIL" })),
+      openDetail: (handoff) => requestDetailExit(() => dispatch({ type: "DETAIL_OPEN", handoff, mode: "normal" })),
+      inspectDetail: (handoff) => requestDetailExit(() => dispatch({ type: "DETAIL_OPEN", handoff, mode: "prerequisite" })),
+      advanceDetailQueue: () => requestDetailExit(() => dispatch({ type: "DETAIL_ADVANCE_QUEUE" })),
+      closeDetailDirectly: () => requestDetailExit(() => dispatch({ type: "DETAIL_CLOSE" })),
       clearDetailFocus: () => dispatch({ type: "DETAIL_CLEAR_FOCUS" }),
       getDetailHandoff: () => state.detail,
-      navigateProject: () => dispatch({ type: "PROJECT_NAVIGATE" }),
+      navigateProject: () => requestDetailExit(() => dispatch({ type: "PROJECT_NAVIGATE" })),
       historyChanged: () => dispatch({ type: "PROJECT_NAVIGATE" }),
+      registerDetailExitGuard,
+      requestDetailExit,
     }),
-    [detailVisible, state],
+    [detailVisible, state, registerDetailExitGuard, requestDetailExit],
   );
   return <TaskWorkflowContext.Provider value={value}>{children}</TaskWorkflowContext.Provider>;
 }

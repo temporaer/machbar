@@ -2373,6 +2373,21 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
 
     await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
     const firstCodeDialog = page.getByRole("dialog").last();
+    await expect(firstCodeDialog.getByRole("img")).toBeVisible();
+    let releaseRead!: () => void;
+    const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
+    const holdPaymentRead = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "GET") await heldRead;
+      await route.continue();
+    };
+    await page.route(`**/api/tasks/${created.id}`, holdPaymentRead);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("dialog", { name: "GiroCode anzeigen" })).toHaveCount(0);
+    await expect(page.locator(".sepa-transfer")).not.toContainText("Synthetic Example");
+    releaseRead();
+    await expect(firstCodeDialog.getByRole("img")).toBeVisible();
+    await expect(page.locator(".sepa-transfer-details")).toHaveAttribute("open", "");
+    await page.unroute(`**/api/tasks/${created.id}`, holdPaymentRead);
     const oldImage = await firstCodeDialog.getByRole("img").getAttribute("src");
     await firstCodeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
 
@@ -2384,6 +2399,25 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
 
     await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
     await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Unsent draft");
+    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+    const exitPrompt = page.getByRole("dialog", { name: "Verwerfen", exact: true });
+    await expect(exitPrompt).toContainText("Die Zahlungsdaten enthalten ungespeicherte Änderungen");
+    await exitPrompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
+    const rejectPaymentSave = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "PATCH") {
+        await route.fulfill({ status: 503, json: { error: { code: "service_unavailable", message: "Synthetic save failure" } } });
+      } else {
+        await route.continue();
+      }
+    };
+    await page.route(`**/api/tasks/${created.id}`, rejectPaymentSave);
+    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+    await exitPrompt.getByRole("button", { name: "Speichern", exact: true }).click();
+    await expect(exitPrompt.getByRole("alert")).toContainText("Die Zahlungsdaten konnten nicht sicher gespeichert werden");
+    await exitPrompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
+    await page.unroute(`**/api/tasks/${created.id}`, rejectPaymentSave);
     const remoteBefore = await (await page.request.get(`/api/tasks/${created.id}`)).json();
     const remoteUpdate = await page.request.patch(`/api/tasks/${created.id}`, {
       data: { expectedRevision: remoteBefore.revision, sepaTransfer: { ...expected, amountCents: 12347 } },

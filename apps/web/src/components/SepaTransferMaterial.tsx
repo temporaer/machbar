@@ -5,7 +5,7 @@ import {
   validateSepaTransfer,
   type SepaTransfer,
 } from "@machbar/shared";
-import { localizedErrorMessage } from "../lib/errorMessage";
+import { isReadAccessError, localizedErrorMessage } from "../lib/errorMessage";
 import { useLocale } from "../lib/locale";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
@@ -86,18 +86,27 @@ async function exportPng(transfer: SepaTransfer): Promise<Blob> {
   });
 }
 
+export interface SepaTransferEditorHandle {
+  dirty: boolean;
+  saving: boolean;
+  save: () => Promise<boolean>;
+  discard: () => void;
+}
+
 export function SepaTransferMaterial({
   transfer,
   revision,
   readUncertain = false,
   disabled = false,
   onSave,
+  onEditorChange,
 }: {
   transfer: SepaTransfer | null;
   revision: number;
   readUncertain?: boolean;
   disabled?: boolean;
   onSave: (transfer: SepaTransfer | null, revision: number) => Promise<unknown>;
+  onEditorChange?: (editor: SepaTransferEditorHandle | null) => void;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
@@ -106,9 +115,12 @@ export function SepaTransferMaterial({
   const [saved, setSaved] = useState(false);
   const [conflicted, setConflicted] = useState(false);
   const [draft, setDraft] = useState(() => draftFromSepaTransfer(transfer));
+  const [baselineDraft, setBaselineDraft] = useState(draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [codeUrl, setCodeUrl] = useState<{ payload: string; url: string } | null>(null);
   const [copied, setCopied] = useState<"recipient" | "iban" | "bic" | "amount" | "remittance" | null>(null);
   const payload = useMemo(
@@ -136,25 +148,28 @@ export function SepaTransferMaterial({
   const stale = editing && (baselineRevision !== revision || conflicted);
   useEffect(() => {
     if (!readUncertain) setSaved(false);
-    else setCodeOpen(false);
     setCopied(null);
   }, [readUncertain]);
   useEffect(() => {
     setCodeUrl(null);
     setCodeOpen(false);
+    setDetailsOpen(false);
     setCopied(null);
+  }, [payload]);
+  useEffect(() => {
     if (!editing) setDraft(draftFromSepaTransfer(transfer));
   }, [transfer]);
   useEffect(() => {
     let active = true;
     setCodeUrl(null);
+    setCodeError(null);
     if (codeOpen && payload && !readUncertain) {
       void QRCode.toDataURL(payload, qrOptions()).then((url) => {
         const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
         if (qr.version > 13) throw new Error("The EPC payload exceeds QR version 13.");
         if (active) setCodeUrl({ payload, url });
       }).catch((cause: unknown) => {
-        if (active) setError(localizedErrorMessage(cause, strings));
+        if (active) setCodeError(localizedErrorMessage(cause, strings));
       });
     }
     return () => { active = false; };
@@ -164,6 +179,7 @@ export function SepaTransferMaterial({
     exportGeneration.current += 1;
     setCopied(null);
     setDraft(draftFromSepaTransfer(transfer));
+    setBaselineDraft(draftFromSepaTransfer(transfer));
     setError(null);
     setBaselineRevision(revision);
     setConflicted(false);
@@ -176,34 +192,56 @@ export function SepaTransferMaterial({
     setConflicted(false);
     setEditing(false);
   };
-  const save = async () => {
-    if (stale || disabled || readUncertain) return;
+  const save = async (): Promise<boolean> => {
+    if (saving || stale || disabled || readUncertain) return false;
+    if (!editing) return true;
     let value: SepaTransfer | null;
     try {
       value = sepaTransferFromDraft(draft);
     } catch (cause) {
       setError(sepaValidationMessage(cause, strings));
-      return;
+      return false;
     }
     setSaving(true);
     setError(null);
     try {
       await onSave(value, baselineRevision);
-      if (!active.current) return;
+      if (!active.current) return false;
       exportGeneration.current += 1;
       setSaved(currentReadUncertain.current);
       setDraft(draftFromSepaTransfer(value));
       setCodeUrl(null);
       setCodeOpen(false);
       setEditing(false);
+      return true;
     } catch (cause) {
-      if (!active.current) return;
+      if (!active.current) return false;
+      if (isReadAccessError(cause)) {
+        setDraft(draftFromSepaTransfer(transfer));
+        setConflicted(false);
+        setEditing(false);
+      }
       if (cause instanceof Error && (cause as Error & { code?: string }).code === "stale_write_conflict") setConflicted(true);
       setError(sepaValidationMessage(cause, strings));
+      return false;
     } finally {
       if (active.current) setSaving(false);
     }
   };
+  const dirty = editing && (Object.keys(draft) as (keyof typeof draft)[])
+    .some((key) => draft[key] !== baselineDraft[key]);
+  const editorOperations = useRef({ save, discard: cancelEdit });
+  editorOperations.current = { save, discard: cancelEdit };
+  const editorHandle = useMemo<SepaTransferEditorHandle>(() => ({
+    dirty,
+    saving,
+    save: () => editorOperations.current.save(),
+    discard: () => editorOperations.current.discard(),
+  }), [dirty, saving]);
+  useLayoutEffect(() => {
+    onEditorChange?.(editorHandle);
+  }, [editorHandle, onEditorChange]);
+  useLayoutEffect(() => () => onEditorChange?.(null), [onEditorChange]);
   const copy = async (field: NonNullable<typeof copied>, value: string) => {
     const token = payloadToken;
     const generation = exportGeneration.current;
@@ -239,6 +277,7 @@ export function SepaTransferMaterial({
             </button>
             {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain || (conflicted && revision === baselineRevision)} onClick={() => {
               setDraft(draftFromSepaTransfer(transfer));
+              setBaselineDraft(draftFromSepaTransfer(transfer));
               setBaselineRevision(revision);
               setConflicted(false);
               setError(null);
@@ -258,7 +297,7 @@ export function SepaTransferMaterial({
             <span>{transfer.recipient}</span>
             <strong>{amount}</strong>
           </div>
-          <details className="sepa-transfer-details">
+          <details className="sepa-transfer-details" open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
             <summary>{strings.sepaShowDetails}</summary>
             <dl>
               {([
@@ -318,11 +357,11 @@ export function SepaTransferMaterial({
               {strings.sepaDownloadPng}
             </button>
           </div>
-          {error ? <p role="alert" className="capture-error">{error}</p> : null}
         </>
       ) : (
         <p className="text-muted">{strings.sepaTransferEmpty}</p>
       )}
+      {!editing && error ? <p role="alert" className="capture-error">{error}</p> : null}
       {codeOpen && payload && !readUncertain ? (
         <BottomSheet
           title={strings.sepaShowCode}
@@ -331,7 +370,7 @@ export function SepaTransferMaterial({
         >
           <div className="sepa-code-content">
             <p>{strings.sepaCodeInstructions}</p>
-            {codeUrl?.payload === payload ? <img src={codeUrl.url} alt={strings.sepaCodeAlt} /> : <p role="status">{strings.loading}</p>}
+            {codeError ? <p role="alert" className="capture-error">{codeError}</p> : codeUrl?.payload === payload ? <img src={codeUrl.url} alt={strings.sepaCodeAlt} /> : <p role="status">{strings.loading}</p>}
             <dl>
               <div><dt>{strings.sepaRecipient}</dt><dd>{transfer?.recipient}</dd></div>
               <div><dt>{strings.sepaIban}</dt><dd>{transfer?.iban}</dd></div>

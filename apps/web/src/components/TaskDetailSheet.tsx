@@ -1,12 +1,14 @@
 import { NotesAppend } from "./NotesAppend";
 import {
   useEffect,
+  useCallback,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { useBeforeUnload, useBlocker } from "react-router-dom";
 import type { Task } from "@machbar/shared";
 import { taskStatuses } from "@machbar/shared";
 import { api } from "../lib/api";
@@ -56,7 +58,7 @@ import {
 import { appendTextBlock } from "../lib/shareTarget";
 import { MarkdownAttachmentSheet } from "./MarkdownAttachmentSheet";
 import { PaperlessAttachmentStrip } from "./PaperlessAttachmentStrip";
-import { SepaTransferMaterial } from "./SepaTransferMaterial";
+import { SepaTransferMaterial, type SepaTransferEditorHandle } from "./SepaTransferMaterial";
 import { WorkItemDetailDisclosure } from "./WorkItemDetailSection";
 import { AcceptanceCriteriaEditor } from "./AcceptanceCriteriaEditor";
 import { DetailActionMenu } from "./DetailActionMenu";
@@ -67,6 +69,75 @@ import { parseReferenceContent } from "../lib/referenceContent";
 interface TextFieldsSnapshot {
   title: string;
   notes: string;
+}
+
+type PaymentExit = { kind: "action"; run: () => void } | { kind: "navigation" };
+
+function PaymentExitGuard({
+  editor,
+  pending,
+  setPending,
+  finish,
+}: {
+  editor: SepaTransferEditorHandle | null;
+  pending: PaymentExit | null;
+  setPending: (pending: PaymentExit | null) => void;
+  finish: (pending: PaymentExit) => void;
+}) {
+  const strings = useStrings();
+  const blocker = useBlocker(true);
+  const [savingExit, setSavingExit] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useBeforeUnload((event) => {
+    if (editor?.dirty || editor?.saving) event.preventDefault();
+  });
+  useEffect(() => {
+    if (blocker.state === "blocked" && !pending) setPending({ kind: "navigation" });
+  }, [blocker.state, pending, setPending]);
+  const stay = () => {
+    if (savingExit || editor?.saving) return;
+    setSaveFailed(false);
+    setPending(null);
+    if (blocker.state === "blocked") blocker.reset();
+  };
+  const proceed = () => {
+    if (!pending) return;
+    if (pending.kind === "navigation" && blocker.state === "blocked") {
+      blocker.proceed();
+      finish(pending);
+    } else {
+      if (blocker.state === "blocked") blocker.reset();
+      finish(pending);
+    }
+  };
+  if (!pending) return null;
+  return (
+    <BottomSheet title={strings.discard} initialFocus="first-control" stackPriority={3} onClose={stay}>
+      <p>{strings.sepaExitWarning}</p>
+      {saveFailed ? <p role="alert">{strings.sepaExitSaveFailed}</p> : null}
+      <div className="row">
+        <button type="button" className="btn" disabled={savingExit || !!editor?.saving} onClick={stay}>{strings.cancel}</button>
+        <button type="button" className="btn" disabled={savingExit || !!editor?.saving} onClick={() => {
+          editor?.discard();
+          proceed();
+        }}>{strings.discard}</button>
+        <button type="button" className="btn btn-primary" disabled={savingExit || !!editor?.saving} onClick={() => {
+          setSavingExit(true);
+          setSaveFailed(false);
+          void (editor?.dirty ? editor.save() : Promise.resolve(true)).catch(() => false).then((saved) => {
+            if (!mounted.current) return;
+            if (saved) proceed();
+            else setSaveFailed(true);
+          }).finally(() => { if (mounted.current) setSavingExit(false); });
+        }}>{strings.save}</button>
+      </div>
+    </BottomSheet>
+  );
 }
 
 function textFieldsSnapshot(task: Task): TextFieldsSnapshot {
@@ -115,6 +186,34 @@ function TaskDetailSheetContent() {
   const { members, currentMemberId } = useIdentity();
   const dispatch = useWorkItemCommands();
   const taskWorkflow = useTaskWorkflow();
+  const [paymentEditor, setPaymentEditor] = useState<SepaTransferEditorHandle | null>(null);
+  const paymentEditorRef = useRef<SepaTransferEditorHandle | null>(null);
+  const [paymentExit, setPaymentExit] = useState<PaymentExit | null>(null);
+  const paymentExitRef = useRef<PaymentExit | null>(null);
+  const setPendingPaymentExit = useCallback((pending: PaymentExit | null) => {
+    paymentExitRef.current = pending;
+    setPaymentExit(pending);
+  }, []);
+  const onPaymentEditorChange = useCallback((editor: SepaTransferEditorHandle | null) => {
+    paymentEditorRef.current = editor;
+    setPaymentEditor(editor);
+  }, []);
+  useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation) => {
+    if (paymentExitRef.current) return;
+    if (paymentEditorRef.current?.dirty || paymentEditorRef.current?.saving) {
+      setPendingPaymentExit({ kind: "action", run: continuation });
+    } else {
+      continuation();
+    }
+  }), [taskWorkflow.registerDetailExitGuard, setPendingPaymentExit]);
+  const finishPaymentExit = (pending: PaymentExit) => {
+    paymentEditorRef.current = null;
+    setPendingPaymentExit(null);
+    if (pending.kind === "action") pending.run();
+  };
+  useLayoutEffect(() => {
+    setPendingPaymentExit(null);
+  }, [openTaskId, taskWorkflow.detailOpeningId, setPendingPaymentExit]);
   const workflowKind = taskWorkflow.current?.kind ?? null;
   const readOnlyInspection = taskWorkflow.detailMode === "prerequisite";
   const dispatchCommand = (...args: Parameters<typeof dispatch>) => {
@@ -167,13 +266,16 @@ function TaskDetailSheetContent() {
   const task = loadedTask;
   const currentTaskRef = useRef(task);
   currentTaskRef.current = task;
+  const currentDetailOpeningRef = useRef(taskWorkflow.detailOpeningId);
+  currentDetailOpeningRef.current = taskWorkflow.detailOpeningId;
   const contentOpeningRef = useRef(0);
   useEffect(() => {
     contentOpeningRef.current += 1;
     setSavingTextFields(false);
+    setClassificationBusy(false);
     setCriteriaError(null);
     return () => { contentOpeningRef.current += 1; };
-  }, [openTaskId]);
+  }, [openTaskId, taskWorkflow.detailOpeningId]);
 
   // Recency is a soft ranking boost for search/pickers, not domain state —
   // record it once per genuine open, not on every re-render/reload.
@@ -430,26 +532,38 @@ function TaskDetailSheetContent() {
     }
   };
 
-  const classifyCapture = async (status: "actionable" | "someday") => {
+  const classifyCapture = async (status: "actionable" | "someday", refreshAfterPaymentDecision: boolean) => {
     if (readOnlyInspection || !task || classificationBusy || contentDirty) return;
+    const opening = contentOpeningRef.current;
+    const detailOpening = taskWorkflow.detailOpeningId;
+    const isCurrent = () => opening === contentOpeningRef.current &&
+      detailOpening === currentDetailOpeningRef.current;
     setClassificationBusy(true);
     setSaveError(null);
     try {
+      const classificationTask = refreshAfterPaymentDecision ? await api.getTask(task.id) : task;
+      if (!isCurrent()) return;
       const updated =
         status === "actionable"
-          ? await taskActions.clarify(task)
-          : await taskActions.setStatus(task, "someday");
-      if (!updated) return;
+          ? await taskActions.clarify(classificationTask)
+          : await taskActions.setStatus(classificationTask, "someday");
+      if (!updated || !isCurrent()) return;
       finishClassification();
     } catch (err) {
+      if (!isCurrent()) return;
       if (isStaleWriteConflict(err)) {
         bump();
         reload();
       }
       setSaveError(localizedErrorMessage(err, strings));
     } finally {
-      setClassificationBusy(false);
+      if (isCurrent()) setClassificationBusy(false);
     }
+  };
+
+  const requestClassification = (status: "actionable" | "someday") => {
+    const refreshAfterPaymentDecision = !!(paymentEditorRef.current?.dirty || paymentEditorRef.current?.saving);
+    taskWorkflow.requestDetailExit(() => void classifyCapture(status, refreshAfterPaymentDecision));
   };
 
   const convertTaskToProject = async () => {
@@ -559,7 +673,7 @@ function TaskDetailSheetContent() {
                 }] : []),
                 { key: "attachment", icon: "attachment", label: strings.attach, onClick: () => setAttachmentOpen(true) },
                 { key: "delete", icon: "discard", label: strings.delete, danger: true,
-                  onClick: () => setConfirmingDelete(true) },
+                  onClick: () => taskWorkflow.requestDetailExit(() => setConfirmingDelete(true)) },
               ]}>
             <NativeShareButton showLabel
               title={task.title}
@@ -851,6 +965,7 @@ function TaskDetailSheetContent() {
               revision={task.revision}
               readUncertain={refreshing || !!refreshError || taskMutationPending}
               disabled={readOnlyInspection || taskMutationPending || savingTextFields}
+              onEditorChange={onPaymentEditorChange}
               onSave={async (sepaTransfer, revision) => {
                 const updated = await taskActions.update({ id: task.id, revision }, { sepaTransfer }, true);
                 if (!updated) throw new Error(strings.sepaSave);
@@ -872,7 +987,7 @@ function TaskDetailSheetContent() {
                 type="button"
                 className="btn btn-primary capture-shape-action"
                 disabled={readOnlyInspection || classificationBusy || contentDirty}
-                onClick={() => void classifyCapture("actionable")}
+                onClick={() => requestClassification("actionable")}
               >
                 {strings.classifyAsAction}
               </button>
@@ -888,7 +1003,7 @@ function TaskDetailSheetContent() {
                 type="button"
                 className="btn capture-shape-action"
                 disabled={readOnlyInspection || classificationBusy || contentDirty}
-                onClick={() => void classifyCapture("someday")}
+                onClick={() => requestClassification("someday")}
               >
                 {strings.classifyAsSomeday}
               </button>
@@ -1271,6 +1386,10 @@ function TaskDetailSheetContent() {
           }
         }}
       />
+    ) : null}
+    {(paymentEditor?.dirty || paymentEditor?.saving || paymentExit) ? (
+      <PaymentExitGuard editor={paymentEditor} pending={paymentExit}
+        setPending={setPendingPaymentExit} finish={finishPaymentExit} />
     ) : null}
 
     </>
