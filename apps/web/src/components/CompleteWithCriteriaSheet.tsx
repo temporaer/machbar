@@ -64,7 +64,7 @@ export function CompleteWithCriteriaSheet({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!allChecked || busy || (taskHasOpenDescendants && childPolicy === null)}
+          disabled={!allChecked || busy}
           onClick={() => void complete()}
         >
           {busy ? strings.saving : workItemType === "project" ? strings.completeProjectAction : strings.completeTaskAction}
