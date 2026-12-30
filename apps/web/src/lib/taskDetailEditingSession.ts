@@ -25,7 +25,7 @@ export type TaskDetailEditReceipt = Readonly<{
 }>;
 
 export type TaskDetailEditCommit<T> =
-  | { kind: "committed"; value: T; receipt: TaskDetailEditReceipt }
+  | { kind: "committed" | "unchanged"; value: T; receipt: TaskDetailEditReceipt }
   | { kind: "unconfirmed" }
   | { kind: "retired" };
 
@@ -100,6 +100,7 @@ export function useTaskDetailEditingSession({
   }, [readRevision]);
   const commit = useCallback(async <T extends { id: number; revision: number }>(
     write: (expectedRevision: number) => Promise<T | undefined>,
+    isUnchanged?: (value: T) => boolean,
   ): Promise<TaskDetailEditCommit<T>> => {
     const current = sessionRef.current;
     if (!current || current.retired) return { kind: "retired" };
@@ -110,12 +111,14 @@ export function useTaskDetailEditingSession({
     try {
       const value = await write(expectedRevision);
       if (sessionRef.current !== current || current.retired) return { kind: "retired" };
-      if (!value || value.id !== current.taskId || value.revision <= expectedRevision ||
+      if (!value || value.id !== current.taskId || !Number.isSafeInteger(value.revision) ||
+        value.revision < expectedRevision ||
+        (value.revision === expectedRevision && !isUnchanged?.(value)) ||
         current.revision !== expectedRevision) return { kind: "unconfirmed" };
       current.revision = value.revision;
       current.conflicted = false;
       return {
-        kind: "committed",
+        kind: value.revision === expectedRevision ? "unchanged" : "committed",
         value,
         receipt: Object.freeze({
           sessionId: current.id,

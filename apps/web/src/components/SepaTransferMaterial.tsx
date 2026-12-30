@@ -235,10 +235,19 @@ export function SepaTransferMaterial({
     setSaving(true);
     setError(null);
     try {
-      const result = await session.commit((expectedRevision) => onSave(value, expectedRevision));
+      const result = await session.commit(
+        (expectedRevision) => onSave(value, expectedRevision),
+        (updated) => {
+          const actual = updated.sepaTransfer;
+          if (value === null || !actual) return value === actual;
+          return actual.recipient === value.recipient && actual.iban === value.iban &&
+            actual.amountCents === value.amountCents && actual.bic === value.bic &&
+            (actual.remittance ?? "") === (value.remittance ?? "");
+        },
+      );
       if (!active.current) return { saved: false };
       if (result.kind === "retired") return { saved: false };
-      if (result.kind !== "committed" || result.receipt.sessionId !== session.sessionId) {
+      if ((result.kind !== "committed" && result.kind !== "unchanged") || result.receipt.sessionId !== session.sessionId) {
         setError(strings.sepaExitSaveFailed);
         return { saved: false };
       }

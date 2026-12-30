@@ -571,8 +571,9 @@ function TaskDetailSheetContent() {
     try {
       const result = await detailEditSession.commit((expectedRevision) =>
         taskActions.update({ ...task, revision: expectedRevision }, { [field]: value }, true),
+        (updated) => updated[field] === value,
       );
-      if (result.kind !== "committed" || result.receipt.sessionId !== sessionId ||
+      if ((result.kind !== "committed" && result.kind !== "unchanged") || result.receipt.sessionId !== sessionId ||
         detailEditSessionRef.current?.sessionId !== sessionId) return false;
       const updated = result.value;
       // A newer detail may have arrived while another invalidated read was
@@ -1489,8 +1490,9 @@ function TaskDetailSheetContent() {
           try {
             const result = await detailEditSession.commit((expectedRevision) =>
               taskActions.update({ ...task, revision: expectedRevision }, { notes: nextNotes }, true),
+              (updated) => updated.notes === nextNotes,
             );
-            if (result.kind === "committed" && opening === contentOpeningRef.current) {
+            if ((result.kind === "committed" || result.kind === "unchanged") && opening === contentOpeningRef.current) {
               const updated = result.value;
               const text = newerQueryText(updated) ?? textFieldsSnapshot(updated);
               setNotesDraft(text.notes);

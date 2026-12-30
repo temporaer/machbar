@@ -503,6 +503,27 @@ describe("TaskDetailSheet", () => {
     await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, saved.revision));
   });
 
+  it("uses the original revision after an unchanged normalized payment save on classification", async () => {
+    const task = makeTask({ id: 516, title: "Unchanged payment", status: "captured", sepaTransfer: {
+      recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+    } });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce(task);
+    mockedApi.clarifyTask.mockResolvedValue({ ...task, revision: task.revision + 1, status: "actionable" });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    fireEvent.change(screen.getByLabelText(strings.sepaIban), { target: { value: "de36 0000 0000 0000 0000 00" } });
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+      sepaTransfer: task.sepaTransfer, expectedRevision: task.revision,
+    }));
+    await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision));
+  });
+
   it.each(["replacement", "navigation"] as const)("saves payment before completing requested %s", async exit => {
     const task = makeTask({ id: 508, title: "Save before exit", sepaTransfer: {
       recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
@@ -2602,6 +2623,52 @@ describe("TaskDetailSheet", () => {
       expectedRevision: task.revision,
     }));
     await waitFor(() => expect(screen.queryByLabelText("Notizen")).not.toBeInTheDocument());
+  });
+
+  it("accepts a confirmed unchanged normalized title without advancing its revision", async () => {
+    const task = makeTask({ id: 467, title: "Existing title", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " ");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+      title: task.title,
+      expectedRevision: task.revision,
+    }));
+    await waitFor(() => expect(screen.queryByLabelText("Titel")).not.toBeInTheDocument());
+  });
+
+  it("does not accept an equal-revision response with a different title", async () => {
+    const task = makeTask({ id: 468, title: "Existing title", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Different title");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText("Titel")).toHaveValue("Different title");
+  });
+
+  it("does not accept a response without a valid revision", async () => {
+    const task = makeTask({ id: 469, title: "Existing title", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce({ ...task, revision: undefined } as unknown as typeof task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " changed");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText("Titel")).toHaveValue("Existing title changed");
   });
 
   it("lädt bei einem Versionskonflikt neu und behält den lokalen Entwurf", async () => {
