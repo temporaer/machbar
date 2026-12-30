@@ -2492,10 +2492,23 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
           await payment.getByRole("textbox", { name: label, exact: true }).fill("");
         }
       } else {
+        const beforeInvalidSave = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+        expect(beforeInvalidSave.sepaTransfer).toEqual(current.sepaTransfer);
+        const invalidPatches: string[] = [];
+        const recordPatch = (request: import("@playwright/test").Request) => {
+          if (new URL(request.url()).pathname === `/api/tasks/${created.id}` && request.method() === "PATCH") {
+            invalidPatches.push(request.url());
+          }
+        };
+        page.on("request", recordPatch);
         await payment.getByLabel("Betrag in EUR", { exact: true }).fill("0");
         await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
         await expect(payment.getByRole("alert")).toBeVisible();
-        expect((await (await page.request.get(`/api/tasks/${created.id}`)).json()).sepaTransfer).toEqual(current.sepaTransfer);
+        const afterInvalidSave = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+        expect(afterInvalidSave.revision).toBe(beforeInvalidSave.revision);
+        expect(afterInvalidSave.sepaTransfer).toEqual(beforeInvalidSave.sepaTransfer);
+        expect(invalidPatches).toEqual([]);
+        page.off("request", recordPatch);
         await payment.getByLabel("Betrag in EUR", { exact: true }).fill("124.00");
       }
       failReads = true;
