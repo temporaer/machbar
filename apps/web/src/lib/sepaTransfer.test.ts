@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildEpcTransferPayload,
+  validateSepaTransfer,
+  type SepaTransfer,
+} from "@machbar/shared";
+
+function ibanFor(countryCode: string, bankAndAccount: string): string {
+  const rearranged = `${bankAndAccount}${countryCode}00`;
+  const numeric = rearranged.replace(/[A-Z]/g, (letter) =>
+    String(letter.charCodeAt(0) - 55),
+  );
+  const remainder = [...numeric].reduce(
+    (value, digit) => (value * 10 + Number(digit)) % 97,
+    0,
+  );
+  return `${countryCode}${String(98 - remainder).padStart(2, "0")}${bankAndAccount}`;
+}
+
+const transfer: SepaTransfer = {
+  recipient: "Muster Empfänger",
+  iban: ibanFor("DE", "370400440532013000"),
+  amountCents: 12345,
+  remittance: "Rechnung Ä-17",
+};
+
+describe("SEPA transfer validation and EPC payload", () => {
+  it("normalizes IBAN and emits the canonical UTF-8 EPC fields with optional BIC", () => {
+    const result = validateSepaTransfer({
+      ...transfer,
+      iban: ` ${transfer.iban.slice(0, 4)} ${transfer.iban.slice(4)} `,
+      bic: "COBADEFF",
+    });
+
+    expect(result).toEqual({ ...transfer, bic: "COBADEFF" });
+    expect(buildEpcTransferPayload(result)).toBe(
+      [
+        "BCD",
+        "002",
+        "1",
+        "SCT",
+        "COBADEFF",
+        "Muster Empfänger",
+        transfer.iban,
+        "EUR123.45",
+        "",
+        "",
+        "Rechnung Ä-17",
+      ].join("\n"),
+    );
+    expect(new TextEncoder().encode(buildEpcTransferPayload(result)).length)
+      .toBeLessThanOrEqual(331);
+  });
+
+  it("omits unused trailing fields and separators when BIC and remittance are absent", () => {
+    const result = validateSepaTransfer({
+      recipient: transfer.recipient,
+      iban: transfer.iban,
+      amountCents: 1,
+    });
+
+    expect(buildEpcTransferPayload(result)).toBe(
+      ["BCD", "002", "1", "SCT", "", transfer.recipient, transfer.iban, "EUR0.01"].join("\n"),
+    );
+  });
+
+  it.each([
+    ["invalid checksum", { ...transfer, iban: "DE89370400440532013001" }],
+    ["wrong country length", { ...transfer, iban: "DE89" + "3".repeat(16) }],
+    ["invalid amount", { ...transfer, amountCents: 0 }],
+    ["fractional cents", { ...transfer, amountCents: 1.5 }],
+    ["amount over EPC maximum", { ...transfer, amountCents: 100_000_000_000 }],
+    ["recipient over 70 characters", { ...transfer, recipient: "R".repeat(71) }],
+    ["remittance over 140 characters", { ...transfer, remittance: "R".repeat(141) }],
+    ["line separator", { ...transfer, remittance: "first\nsecond" }],
+    ["control character", { ...transfer, recipient: "Test\u0000Person" }],
+    ["payload over 331 UTF-8 bytes", { ...transfer, remittance: "ü".repeat(140) }],
+    ["invalid BIC length", { ...transfer, bic: "COBADEFFX" }],
+  ])("rejects %s without changing payment data", (_case, input) => {
+    expect(() => validateSepaTransfer(input)).toThrow();
+  });
+
+  it("rejects a BIC when it is malformed instead of silently omitting it", () => {
+    expect(() => validateSepaTransfer({ ...transfer, bic: "BAD!" })).toThrow();
+  });
+});
