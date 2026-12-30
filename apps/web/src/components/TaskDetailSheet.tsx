@@ -464,12 +464,12 @@ function TaskDetailSheetContent() {
   useEffect(() => {
     if (!task || !focusField) return;
     if (focusField === "title" && !titleEditing) {
-      detailEditSession.begin();
+      detailEditSession.begin("title");
       setTitleEditing(true);
       return;
     }
     if (focusField === "notes" && !notesEditing) {
-      detailEditSession.begin();
+      detailEditSession.begin("notes");
       setNotesEditing(true);
       return;
     }
@@ -581,6 +581,7 @@ function TaskDetailSheetContent() {
       const savedValue = newerQueryText(updated)?.[field] ?? value;
       if (field === "title") setTitleDraft(savedValue);
       else setNotesDraft(savedValue);
+      detailEditSession.endDraft(field);
       setTextFieldsBaseline((current) =>
         current ? { ...current, [field]: savedValue } : current,
       );
@@ -603,11 +604,13 @@ function TaskDetailSheetContent() {
 
   const cancelTitleEdit = () => {
     setTitleDraft(textFieldsBaseline?.title ?? task?.title ?? "");
+    detailEditSession.endDraft("title");
     setTitleEditing(false);
   };
 
   const cancelNotesEdit = () => {
     setNotesDraft(textFieldsBaseline?.notes ?? task?.notes ?? "");
+    detailEditSession.endDraft("notes");
     setNotesEditing(false);
   };
 
@@ -878,7 +881,7 @@ function TaskDetailSheetContent() {
                     label={strings.edit}
                     disabled={readOnlyInspection}
                     onClick={() => {
-                      detailEditSession.begin();
+                      detailEditSession.begin("title");
                       setTitleEditing(true);
                     }}
                   />
@@ -1148,7 +1151,7 @@ function TaskDetailSheetContent() {
                   disabled={readOnlyInspection || taskActions.isPending(task.id)}
                   onClick={() => {
                     if (!readOnlyInspection) {
-                      detailEditSession.begin();
+                    detailEditSession.begin("notes");
                       setNotesEditing(true);
                     }
                   }}

@@ -13,6 +13,7 @@ type Session = SessionIdentity & {
   retired: boolean;
   conflicted: boolean;
   saving: boolean;
+  draftOwners: Set<string>;
 };
 
 export type TaskDetailEditReceipt = Readonly<{
@@ -57,25 +58,37 @@ export function useTaskDetailEditingSession({
   }
   if (identity && session === null && readRevision !== null) {
     session = { ...identity, id: Symbol("task-detail-edit-session"), revision: readRevision,
-      retired: false, conflicted: false, saving: false };
+      retired: false, conflicted: false, saving: false, draftOwners: new Set() };
     sessionRef.current = session;
   }
   if (identity && session && readRevision === null) {
     session.retired = true;
   }
 
-  const begin = useCallback((): { sessionId: symbol; revision: number } | null => {
+  const begin = useCallback((draftOwner?: string): { sessionId: symbol; revision: number } | null => {
     if (taskId === null || readRevision === null) return null;
     const current = sessionRef.current;
     if (current && !current.retired) {
+      if (current.draftOwners.size === 0 && !current.saving && !current.conflicted &&
+        readRevision > current.revision) {
+        current.revision = readRevision;
+      }
+      if (draftOwner) current.draftOwners.add(draftOwner);
+      update();
       return { sessionId: current.id, revision: current.revision };
     }
     const next: Session = { taskId, openingId, memberId, id: Symbol("task-detail-edit-session"),
-      revision: readRevision, retired: false, conflicted: false, saving: false };
+      revision: readRevision, retired: false, conflicted: false, saving: false,
+      draftOwners: new Set(draftOwner ? [draftOwner] : []) };
     sessionRef.current = next;
     update();
     return { sessionId: next.id, revision: next.revision };
   }, [taskId, openingId, memberId, readRevision, update]);
+  const endDraft = useCallback((draftOwner: string): void => {
+    const current = sessionRef.current;
+    if (!current || current.retired || !current.draftOwners.delete(draftOwner)) return;
+    update();
+  }, [update]);
   const rebaseToRead = useCallback((): boolean => {
     const current = sessionRef.current;
     if (!current || current.retired || readRevision === null || current.saving ||
@@ -143,6 +156,7 @@ export function useTaskDetailEditingSession({
     begin,
     commit,
     rebaseToRead,
+    endDraft,
   };
 }
 

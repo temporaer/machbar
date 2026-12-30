@@ -197,7 +197,7 @@ export function SepaTransferMaterial({
   }, [codeOpen, payload, readUncertain, strings]);
 
   const beginEdit = () => {
-    if (!session.begin()) return;
+    if (!session.begin("sepa")) return;
     exportGeneration.current += 1;
     lastSavedReceipt.current = null;
     setRetired(false);
@@ -212,7 +212,7 @@ export function SepaTransferMaterial({
     lastSavedReceipt.current = null;
     setDraft(draftFromSepaTransfer(transfer));
     setError(null);
-    session.rebaseToRead();
+    session.endDraft("sepa");
     setEditing(false);
   };
   const isDirty = () => editing && (Object.keys(draft) as (keyof typeof draft)[])
@@ -244,6 +244,7 @@ export function SepaTransferMaterial({
       }
       const receipt = result.receipt;
       lastSavedReceipt.current = receipt;
+      session.endDraft("sepa");
       exportGeneration.current += 1;
       setSaved(currentReadUncertain.current);
       setDraft(draftFromSepaTransfer(value));
