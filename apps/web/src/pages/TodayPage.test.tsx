@@ -101,6 +101,7 @@ describe("TodayPage", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("labels parked and privacy-uncertain deadline tasks without hiding their detail path", async () => {
@@ -1143,6 +1144,33 @@ describe("TodayPage", () => {
 
     expect(screen.queryAllByRole("button", { name: "Jetzt angehen" })).toHaveLength(offered ? 1 : 0);
     expect(screen.queryAllByRole("button", { name: "Wiedervorlage planen" })).toHaveLength(offered ? 1 : 0);
+  });
+
+  it.each([
+    { date: "2026-08-24", revisitAt: "2026-08-25T00:00:00.000Z", offered: false },
+    { date: "2026-08-26", revisitAt: "2026-08-25T02:00:00.000Z", offered: true },
+    { date: "2026-08-25", revisitAt: "2026-08-25T00:00:00.000Z", offered: true },
+    { date: "2026-08-25", revisitAt: "2026-08-25T02:00:00.000Z", offered: false },
+  ])("uses agenda date $date and household revisit date for actions at $revisitAt", async ({ date, revisitAt, offered }) => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-08-25T00:30:00.000Z"));
+    vi.mocked(browserCalendarDate).mockReturnValue(date);
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      missedPlans: [makeTask({ id: 510, title: "Calendar revisit", scheduledDate: "2026-08-01", revisitAt })],
+    });
+    try {
+      renderWithProviders(<TodayPage />);
+      const row = (await screen.findByText("Calendar revisit")).closest<HTMLElement>("[data-workitem-id]")!;
+      await userEvent.click(within(row).getByRole("button", { name: "Weitere Aktionen" }));
+      expect(screen.queryAllByRole("button", { name: "Jetzt angehen" })).toHaveLength(offered ? 1 : 0);
+      expect(screen.queryAllByRole("button", { name: "Wiedervorlage planen" })).toHaveLength(offered ? 1 : 0);
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(browserCalendarDate).mockImplementation(() => {
+        const now = new Date();
+        return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+      });
+    }
   });
 
   it("bündelt alle sichtbaren Abschnittshinweise im einzigen Seitenhinweis", async () => {

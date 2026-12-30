@@ -1,7 +1,7 @@
 import { NotesTail } from "./NotesTail";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { calendarDateForInstant, type Task } from "@machbar/shared";
+import { calendarDateForInstant, isRevisitReached, type Task } from "@machbar/shared";
 import { useStrings } from "../lib/strings";
 import type { Strings } from "../lib/strings";
 import { formatDate, isOverdue } from "../lib/format";
@@ -105,7 +105,7 @@ export function TaskRow({
 }: TaskRowProps) {
   const strings = useStrings();
   const { locale } = useLocale();
-  const { timezone: householdTimezone } = useHouseholdTimezone();
+  const { timezone: householdTimezone, loaded: timezoneLoaded } = useHouseholdTimezone();
   // Fold state is scope-owned (see `interactionScope.tsx`), not private to
   // this row -- `h`/`l` keyboard shortcuts and future non-row callers need
   // to read/set it from outside whichever row happens to render this item.
@@ -197,7 +197,8 @@ export function TaskRow({
   // A missed plan outranks the Revisit section but still owes a reached revisit its decision.
   const showTodayRevisitActions =
     (attentionTone === "revisit" ||
-      (attentionTone === "missed-plan" && !!task.revisitAt && Date.parse(task.revisitAt) <= Date.now())) &&
+      (attentionTone === "missed-plan" && !!attentionDate && timezoneLoaded &&
+        isRevisitReached(task.revisitAt, attentionDate, householdTimezone, Date.now()))) &&
     depth === 0 &&
     task.kind === "action" &&
     task.status !== "done" &&

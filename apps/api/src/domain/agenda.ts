@@ -5,7 +5,7 @@ import type {
   ProjectAgendaBucket,
   ProjectAgendaEntry,
 } from "@machbar/shared";
-import { calendarDateForInstant } from "@machbar/shared";
+import { calendarDateForInstant, isRevisitReached } from "@machbar/shared";
 import type { Graph } from "./graph.js";
 import type { TaskRecord } from "./graph.js";
 import { createAgendaSelection, taskDescendantIds } from "./agendaSelection.js";
@@ -176,16 +176,7 @@ export function buildAgenda(
   const revisit = graph
     .allTasks()
     .filter((t) => {
-      const attentionDate =
-        calendarDateForInstant(t.revisitAt, householdTimezone) ??
-        null;
-      const reached =
-        attentionDate !== null &&
-        (attentionDate < today ||
-          (attentionDate === today &&
-            t.revisitAt !== null &&
-            t.revisitAt !== undefined &&
-            Date.parse(t.revisitAt) <= now));
+      const reached = isRevisitReached(t.revisitAt, today, householdTimezone, now);
       return selection.isReconsiderationAttentionTask(t) && reached &&
         (graph.isEffectivelyDeferred(t.id) || t.externalWait !== null ||
           (selection.isScheduledDateEligible(t) && selection.isWindowAvailable(t))) &&
