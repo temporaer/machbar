@@ -371,6 +371,23 @@ describe("api request() Content-Type handling", () => {
     ]);
   });
 
+  it("omits an unspecified descendants policy so the server can require a decision", async () => {
+    const fetchMock = mockFetchOnce();
+
+    await api.completeTask(12, undefined, undefined, 7);
+    await api.cancelTask(13, undefined, 8);
+
+    const calls = fetchMock.mock.calls as [string, RequestInit][];
+    expect(calls.map(([url]) => url)).toEqual([
+      "/api/tasks/12/complete",
+      "/api/tasks/13/cancel",
+    ]);
+    expect(calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      { expectedRevision: 7 },
+      { expectedRevision: 8 },
+    ]);
+  });
+
   it("lets an explicitly supplied header override the default (including for bodyless requests)", async () => {
     const fetchMock = mockFetchOnce();
     await request("/tasks/1", { method: "DELETE", headers: { "Content-Type": "text/plain" } });

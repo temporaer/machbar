@@ -143,7 +143,7 @@ describe("TaskRow – primary swipe direction mapping", () => {
     await waitFor(() =>
       expect(mockedApi.completeTask).toHaveBeenCalledWith(
         1,
-        "leave_open",
+        undefined,
         undefined,
         1,
       ),
@@ -174,7 +174,7 @@ describe("TaskRow – primary swipe direction mapping", () => {
       button.focus();
       await userEvent.keyboard("{Enter}");
       await waitFor(() => {
-        if (status === "actionable") expect(mockedApi.completeTask).toHaveBeenCalledWith(55, "leave_open", undefined, 1);
+        if (status === "actionable") expect(mockedApi.completeTask).toHaveBeenCalledWith(55, undefined, undefined, 1);
         else expect(mockedApi.reopenTask).toHaveBeenCalledWith(55, 1);
       });
     },
@@ -300,7 +300,7 @@ describe("TaskRow – primary swipe direction mapping", () => {
     await waitFor(() =>
       expect(mockedApi.completeTask).toHaveBeenCalledWith(
         9,
-        "leave_open",
+        undefined,
         undefined,
         1,
       ),
@@ -321,7 +321,7 @@ describe("TaskRow – primary swipe direction mapping", () => {
       const { container } = renderWithProviders(<TaskOutline tasks={[task]} emptyMessage="Nichts da" />);
       await screen.findByText("Bücher sortieren");
       swipe(container, 100);
-      await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledWith(3, "leave_open", undefined, 1));
+      await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledWith(3, undefined, undefined, 1));
       expect(mockedApi.updateTask).not.toHaveBeenCalled();
       expect(mockedApi.cancelTask).not.toHaveBeenCalled();
       expect(window.localStorage.getItem(STORAGE_KEY)).toBe(stored);

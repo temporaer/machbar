@@ -89,6 +89,72 @@ test("missed plans remain distinct from hard deadlines and can be completed", as
   expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).scheduledDate).toBe("2000-01-02");
 });
 
+test("Today asks for an explicit policy when the server finds filtered open descendants", async ({ page, isMobile }) => {
+  const fixtureIds: number[] = [];
+  missedPlanFixtures.set(page, fixtureIds);
+  const parent = await createTask(page, `Filtered parent ${randomUUID()}`, { dueDate: "2000-01-02" });
+  fixtureIds.push(parent.id);
+  const child = await createTask(page, `Filtered child ${randomUUID()}`, {
+    parentTaskId: parent.id,
+    status: "actionable",
+  });
+  fixtureIds.unshift(child.id);
+  const wait = await page.request.put(`/api/tasks/${child.id}/external-wait`, {
+    data: { waitingFor: "An external response" },
+  });
+  expect(wait.status()).toBe(200);
+
+  const agendaResponse = await page.request.get("/api/agenda/today");
+  expect(agendaResponse.ok()).toBe(true);
+  const agenda = await agendaResponse.json();
+  const visibleParent = agenda.overdue.find((task: Task) => task.id === parent.id) as Task | undefined;
+  expect(visibleParent).toBeDefined();
+  expect(visibleParent!.children).toHaveLength(0);
+
+  await page.goto("/#/today");
+  const row = page.locator(`[data-workitem-id="${parent.id}"]`);
+  await expect(row).toBeVisible();
+  const completionBodies: Array<Record<string, unknown>> = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith(`/api/tasks/${parent.id}/complete`)) {
+      completionBodies.push(JSON.parse(request.postData() ?? "{}"));
+    }
+  });
+
+  await completeRow(page, parent.id, isMobile);
+  const prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+  await expect(prompt).toBeVisible();
+  expect(completionBodies).toEqual([{ expectedRevision: parent.revision }]);
+  const parentAfterDecision = await (await page.request.get(`/api/tasks/${parent.id}`)).json();
+  const childAfterDecision = await (await page.request.get(`/api/tasks/${child.id}`)).json();
+  expect(parentAfterDecision.status).toBe("actionable");
+  expect(parentAfterDecision.revision).toBe(parent.revision);
+  expect(childAfterDecision.status).toBe("actionable");
+  expect(childAfterDecision.revision).toBe(child.revision + 1);
+
+  await prompt.getByRole("button", { name: /^Abbrechen$/ }).click();
+  await expect(prompt).toHaveCount(0);
+  expect(completionBodies).toHaveLength(1);
+  expect((await (await page.request.get(`/api/tasks/${parent.id}`)).json()).revision)
+    .toBe(parent.revision);
+
+  await completeRow(page, parent.id, isMobile);
+  const secondPrompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+  await expect(secondPrompt).toBeVisible();
+  expect(completionBodies).toHaveLength(2);
+  expect(completionBodies[1]).toEqual({ expectedRevision: parent.revision });
+  await secondPrompt.getByRole("button", { name: "Teilaufgaben ebenfalls erledigen" }).click();
+
+  await expect.poll(async () => (await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status)
+    .toBe("done");
+  expect(completionBodies).toHaveLength(3);
+  expect(completionBodies[2]).toEqual({
+    descendantsPolicy: "complete_children",
+    expectedRevision: parent.revision,
+  });
+  expect((await (await page.request.get(`/api/tasks/${child.id}`)).json()).status).toBe("done");
+});
+
 test("missed attention keeps ordinary work accessible through its disclosure", async ({ page }) => {
   const fixtureIds: number[] = [];
   missedPlanFixtures.set(page, fixtureIds);

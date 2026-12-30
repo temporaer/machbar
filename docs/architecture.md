@@ -832,6 +832,15 @@ current membership and `sameDecisionTree` before displaying a row decision.
 multiple groups cannot mount competing dialogs. Interaction state remains
 view-local, and task-detail/workflow decisions retain their separate
 per-opening owner and eligibility handoff.
+Compiled task trees may omit authorized descendants for presentation; they do
+not establish that lifecycle policy is unnecessary. When a completion or
+cancellation has no locally visible descendants, `useTaskActions` omits the
+policy and lets the canonical server command return
+`descendants_policy_required` if needed. That exact conflict opens the same
+prompt with the captured task revision and decision owner; selecting a policy
+is a new explicit command, never an automatic retry or a reread-based revision
+adoption. Capability retirement or decision-owner replacement makes the
+continuation inert.
 
 Identity, route, filter, member/scope, and access retirement normally clears the
 originating notice and retires the corresponding capability. A matching access

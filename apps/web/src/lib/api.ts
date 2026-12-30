@@ -1141,7 +1141,7 @@ export const api = {
 
   completeTask: (
     id: number,
-    descendantsPolicy: TaskDescendantsPolicy = "leave_open",
+    descendantsPolicy?: TaskDescendantsPolicy,
     completedOn?: string,
     expectedRevision?: number,
     criteriaToCheck?: number[],
@@ -1149,7 +1149,7 @@ export const api = {
     request<Task>(`/tasks/${id}/complete`, {
       method: "POST",
       body: JSON.stringify({
-        ...(descendantsPolicy ? { descendantsPolicy } : {}),
+        ...(descendantsPolicy !== undefined ? { descendantsPolicy } : {}),
         ...(completedOn ? { completedOn } : {}),
         ...(expectedRevision !== undefined ? { expectedRevision } : {}),
         ...(criteriaToCheck !== undefined ? { criteriaToCheck } : {}),
@@ -1157,13 +1157,13 @@ export const api = {
     }),
   cancelTask: (
     id: number,
-    descendantsPolicy: TaskDescendantsPolicy = "leave_open",
+    descendantsPolicy?: TaskDescendantsPolicy,
     expectedRevision?: number,
   ) =>
     request<Task>(`/tasks/${id}/cancel`, {
       method: "POST",
       body: JSON.stringify({
-        descendantsPolicy,
+        ...(descendantsPolicy !== undefined ? { descendantsPolicy } : {}),
         ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       }),
     }),

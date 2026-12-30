@@ -78,4 +78,47 @@ describe("server-confirmed compiled task rows", () => {
     })).toBeVisible();
     expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
+
+  it("retires a server-required decision when the authorized task revision changes", async () => {
+    const parent = makeTask({ id: 9211, title: "Pruned decision parent" });
+    const accessResource = { type: "view" as const, key: "revision-bound-pruned-outline" };
+    mockedApi.completeTask.mockRejectedValueOnce(Object.assign(
+      new Error("Policy required"),
+      {
+        status: 409,
+        code: "descendants_policy_required",
+        details: { taskId: parent.id, transition: "complete", openChildrenCount: 1 },
+      },
+    ));
+    const renderView = (task: typeof parent) => (
+      <InteractiveWorkItemView
+        accessResource={accessResource}
+        enabled
+        readUnavailable={false}
+        visibleTasks={[task]}
+        commandTasks={new Map([[task.id, task]])}
+      >
+        <TaskOutline tasks={[task]} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>
+    );
+    const view = renderWithProviders(renderView(parent));
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+
+    expect(await screen.findByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    })).toBeVisible();
+    expect(mockedApi.completeTask).toHaveBeenCalledWith(
+      parent.id,
+      undefined,
+      undefined,
+      parent.revision,
+    );
+
+    view.rerender(renderView({ ...parent, revision: parent.revision + 1 }));
+    await waitFor(() => expect(screen.queryByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    })).not.toBeInTheDocument());
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+  });
 });

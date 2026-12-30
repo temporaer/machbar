@@ -16,6 +16,7 @@ interface ItemMutation<TResult> {
   pendingMessage?: string | undefined;
   refreshOptions?: () => ItemMutationRefreshOptions | undefined;
   onCommitted?: (result: TResult) => void;
+  onError?: (error: unknown) => boolean;
   committedError?: (result: TResult) => string | undefined;
 }
 
@@ -42,7 +43,7 @@ export function useItemMutations() {
   }, []);
 
   const run = useCallback(async <TResult,>({
-    id, mutate, throwOnError = false, pendingMessage, refreshOptions, onCommitted, committedError,
+    id, mutate, throwOnError = false, pendingMessage, refreshOptions, onCommitted, onError, committedError,
   }: ItemMutation<TResult>): Promise<TResult | undefined> => {
     if (!mounted.current) return undefined;
     if (inFlight.current.has(id)) {
@@ -59,11 +60,13 @@ export function useItemMutations() {
       try {
         result = await mutate();
       } catch (error) {
+        let handled = false;
         if (mounted.current) {
-          setErrors(current => ({ ...current, [id]: localizedErrorMessage(error, strings) }));
+          try { handled = onError?.(error) === true; } catch { /* Error handling must not replace the write failure. */ }
+          if (!handled) setErrors(current => ({ ...current, [id]: localizedErrorMessage(error, strings) }));
           if (isReadAccessError(error) || isStaleWriteConflict(error)) bump();
         }
-        if (throwOnError) throw error;
+        if (throwOnError && !handled) throw error;
         return undefined;
       }
       // The captured refresh owner outlives a sheet, but cannot target a replacement identity.

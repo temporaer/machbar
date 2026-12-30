@@ -81,11 +81,30 @@ describe("TaskOutline", () => {
     await waitFor(() =>
       expect(mockedApi.completeTask).toHaveBeenCalledWith(
         3,
-        "leave_open",
+        undefined,
         undefined,
         1,
       ),
     );
+  });
+
+  it("sends an explicit leave-open choice for visible open children", async () => {
+    const child = makeTask({ id: 32, title: "Unteraufgabe", parentTaskId: 31, status: "actionable" });
+    const parent = makeTask({ id: 31, title: "Hauptaufgabe", status: "actionable", children: [child] });
+    renderWithProviders(<TaskOutline tasks={[parent]} emptyMessage="Nichts da" />);
+
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    await userEvent.click(row.querySelector<HTMLButtonElement>(
+      ".task-row-content > .task-row-leading-controls > .task-row-checkbox",
+    )!);
+    await userEvent.click(screen.getByRole("button", { name: /^Nur diese Aufgabe erledigen/ }));
+
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledWith(
+      parent.id,
+      "leave_open",
+      undefined,
+      parent.revision,
+    ));
   });
 
   it("explains swipe gestures in plain language and can hide the inline hint", async () => {
