@@ -11,9 +11,10 @@ type Session = SessionIdentity & {
   id: symbol;
   revision: number;
   retired: boolean;
-  conflicted: boolean;
-  saving: boolean;
-  draftOwners: Set<string>;
+  draftRevisions: Map<string, number>;
+  conflictedDrafts: Set<string>;
+  savingDrafts: Set<string>;
+  lastReceipts: Map<string, TaskDetailEditReceipt>;
 };
 
 export type TaskDetailEditReceipt = Readonly<{
@@ -40,11 +41,13 @@ export function useTaskDetailEditingSession({
   openingId,
   memberId,
   readRevision,
+  readAccessRetired = false,
 }: {
   taskId: number | null;
   openingId: number;
   memberId: number | null;
   readRevision: number | null;
+  readAccessRetired?: boolean;
 }) {
   const sessionRef = useRef<Session | null>(null);
   const [, setVersion] = useState(0);
@@ -58,87 +61,117 @@ export function useTaskDetailEditingSession({
   }
   if (identity && session === null && readRevision !== null) {
     session = { ...identity, id: Symbol("task-detail-edit-session"), revision: readRevision,
-      retired: false, conflicted: false, saving: false, draftOwners: new Set() };
+      retired: false, draftRevisions: new Map(), conflictedDrafts: new Set(), savingDrafts: new Set(),
+      lastReceipts: new Map() };
     sessionRef.current = session;
   }
-  if (identity && session && readRevision === null) {
+  if (identity && session && readAccessRetired) {
     session.retired = true;
+  }
+  if (identity && session && readRevision !== null && session.draftRevisions.size === 0 &&
+    !session.retired && session.conflictedDrafts.size === 0 && session.savingDrafts.size === 0 &&
+    readRevision > session.revision) {
+    session.revision = readRevision;
   }
 
   const begin = useCallback((draftOwner?: string): { sessionId: symbol; revision: number } | null => {
     if (taskId === null || readRevision === null) return null;
     const current = sessionRef.current;
     if (current && !current.retired) {
-      if (current.draftOwners.size === 0 && !current.saving && !current.conflicted &&
-        readRevision > current.revision) {
-        current.revision = readRevision;
+      if (draftOwner) {
+        const existingRevision = current.draftRevisions.get(draftOwner);
+        if (existingRevision !== undefined) {
+          update();
+          return { sessionId: current.id, revision: existingRevision };
+        }
+        if (readRevision > current.revision) current.revision = readRevision;
+        current.draftRevisions.set(draftOwner, current.revision);
       }
-      if (draftOwner) current.draftOwners.add(draftOwner);
       update();
       return { sessionId: current.id, revision: current.revision };
     }
     const next: Session = { taskId, openingId, memberId, id: Symbol("task-detail-edit-session"),
-      revision: readRevision, retired: false, conflicted: false, saving: false,
-      draftOwners: new Set(draftOwner ? [draftOwner] : []) };
+      revision: readRevision, retired: false,
+      draftRevisions: new Map(draftOwner ? [[draftOwner, readRevision]] : []),
+      conflictedDrafts: new Set(), savingDrafts: new Set(), lastReceipts: new Map() };
     sessionRef.current = next;
     update();
     return { sessionId: next.id, revision: next.revision };
   }, [taskId, openingId, memberId, readRevision, update]);
   const endDraft = useCallback((draftOwner: string): void => {
     const current = sessionRef.current;
-    if (!current || current.retired || !current.draftOwners.delete(draftOwner)) return;
+    if (!current || current.retired || !current.draftRevisions.delete(draftOwner)) return;
+    current.conflictedDrafts.delete(draftOwner);
+    current.savingDrafts.delete(draftOwner);
+    if (current.draftRevisions.size === 0 && current.conflictedDrafts.size === 0 &&
+      current.savingDrafts.size === 0 && readRevision !== null &&
+      readRevision > current.revision) {
+      current.revision = readRevision;
+    }
     update();
-  }, [update]);
-  const rebaseToRead = useCallback((): boolean => {
+  }, [readRevision, update]);
+  const rebaseDraftToRead = useCallback((draftOwner: string): boolean => {
     const current = sessionRef.current;
-    if (!current || current.retired || readRevision === null || current.saving ||
-      readRevision <= current.revision) return false;
-    current.revision = readRevision;
-    current.conflicted = false;
+    if (!current || current.retired || readRevision === null || current.savingDrafts.has(draftOwner) ||
+      readRevision <= (current.draftRevisions.get(draftOwner) ?? current.revision)) return false;
+    current.draftRevisions.set(draftOwner, readRevision);
+    current.conflictedDrafts.delete(draftOwner);
+    if (current.draftRevisions.size === 1) current.revision = readRevision;
     update();
     return true;
   }, [readRevision]);
   const commit = useCallback(async <T extends { id: number; revision: number }>(
+    draftOwner: string,
     write: (expectedRevision: number) => Promise<T | undefined>,
     isUnchanged?: (value: T) => boolean,
+    explicitRevision?: number,
   ): Promise<TaskDetailEditCommit<T>> => {
     const current = sessionRef.current;
     if (!current || current.retired) return { kind: "retired" };
-    if (current.saving || current.conflicted) return { kind: "unconfirmed" };
-    const expectedRevision = current.revision;
-    current.saving = true;
+    if (current.savingDrafts.has(draftOwner) || current.conflictedDrafts.has(draftOwner)) return { kind: "unconfirmed" };
+    const capturedRevision = current.draftRevisions.get(draftOwner) ?? current.revision;
+    const expectedRevision = explicitRevision !== undefined &&
+      explicitRevision >= capturedRevision ? explicitRevision : capturedRevision;
+    current.savingDrafts.add(draftOwner);
+    current.draftRevisions.set(draftOwner, expectedRevision);
     update();
     try {
       const value = await write(expectedRevision);
       if (sessionRef.current !== current || current.retired) return { kind: "retired" };
       if (!value || value.id !== current.taskId || !Number.isSafeInteger(value.revision) ||
         value.revision < expectedRevision ||
-        (value.revision === expectedRevision && !isUnchanged?.(value)) ||
-        current.revision !== expectedRevision) return { kind: "unconfirmed" };
-      current.revision = value.revision;
-      current.conflicted = false;
+        (value.revision === expectedRevision && !isUnchanged?.(value))) return { kind: "unconfirmed" };
+      if (value.revision >= current.revision) current.revision = value.revision;
+      current.conflictedDrafts.delete(draftOwner);
+      for (const owner of current.draftRevisions.keys()) {
+        if (!current.conflictedDrafts.has(owner)) {
+          current.draftRevisions.set(owner, value.revision);
+        }
+      }
+      const receipt = Object.freeze({
+        sessionId: current.id,
+        taskId: current.taskId,
+        openingId: current.openingId,
+        expectedRevision,
+        revision: value.revision,
+      });
+      current.lastReceipts.set(draftOwner, receipt);
       return {
         kind: value.revision === expectedRevision ? "unchanged" : "committed",
         value,
-        receipt: Object.freeze({
-          sessionId: current.id,
-          taskId: current.taskId,
-          openingId: current.openingId,
-          expectedRevision,
-          revision: value.revision,
-        }),
+        receipt,
       };
     } catch (cause) {
       if (sessionRef.current !== current || current.retired) return { kind: "retired" };
       if (isReadAccessError(cause)) {
         current.retired = true;
       } else if (isStaleWriteConflict(cause)) {
-        current.conflicted = true;
+        current.conflictedDrafts.add(draftOwner);
       }
       throw cause;
     } finally {
       if (sessionRef.current === current) {
-        current.saving = false;
+        current.savingDrafts.delete(draftOwner);
         update();
       }
     }
@@ -155,10 +188,16 @@ export function useTaskDetailEditingSession({
       return current && !current.retired ? current.revision : null;
     },
     get retired() { return sessionRef.current?.retired ?? false; },
-    get conflicted() { return sessionRef.current?.conflicted ?? false; },
+    get conflicted() { return (sessionRef.current?.conflictedDrafts.size ?? 0) > 0; },
+    isDraftConflicted: (draftOwner: string) =>
+      sessionRef.current?.conflictedDrafts.has(draftOwner) ?? false,
+    isDraftSaving: (draftOwner: string) =>
+      sessionRef.current?.savingDrafts.has(draftOwner) ?? false,
+    lastReceipt: (draftOwner: string) =>
+      sessionRef.current?.lastReceipts.get(draftOwner),
     begin,
     commit,
-    rebaseToRead,
+    rebaseDraftToRead,
     endDraft,
   };
 }

@@ -1682,14 +1682,16 @@ clickable breadcrumbs, not as a second ownership/property control. Scheduled dat
 and deadlines have separate buttons and target the same planning draft.
 
 Within one task-detail opening, `useTaskDetailEditingSession` is the shared
-revision and callback-identity owner for title, notes, and SEPA writes. The
-editors retain their local drafts and presentations; each successful write
-returns an immutable receipt that advances the next sibling editor's expected
-revision. An external newer read is not silently adopted: text retry or the
-payment editor's explicit Reload rebases against that read. Replaced openings
-and access-denied writes retire pending callbacks and discard the other drafts;
-only a confirmed commit closes the corresponding editor or allows a guarded
-task action to continue.
+revision and callback-identity owner for title, notes, and SEPA writes. Each
+dirty draft retains its own captured revision and provenance; an own confirmed
+write returns an immutable receipt that advances compatible sibling continuations.
+An external same-field change remains conflicted until explicit resolution and
+does not authorize a stale retry or reload. An unchanged field in an
+authoritative read may advance a clean continuation, but ordinary uncertainty
+does not. Replaced openings, route/inspection replacement, access loss and
+retired writes invalidate sibling drafts and pending exits; the existing detail
+owner coordinates Save/Discard/Stay. Only a confirmed commit closes the
+corresponding editor or allows a guarded task action to continue.
 
 `DetailPropertyPill` remains the shared current-value control. Detail summary
 CSS makes it quiet and wraps long values while keeping 44px touch targets;

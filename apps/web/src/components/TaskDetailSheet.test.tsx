@@ -191,12 +191,16 @@ describe("TaskDetailSheet", () => {
     renderWithProviders(<OpenerHarness taskId={first.id}><Replacement /><TaskDetailSheet /></OpenerHarness>);
     await userEvent.click(screen.getByText("open"));
     await waitForTaskTitle(first.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Dirty first title");
     await userEvent.click(screen.getByRole("button", { name: strings.sepaTransferAdd }));
     await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Draft recipient");
 
     fireEvent.click(screen.getByText("Replace detail"));
     let prompt = await screen.findByRole("dialog", { name: strings.discard });
     await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByLabelText("Titel")).toHaveValue("Dirty first title");
     expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Draft recipient");
     fireEvent.click(screen.getByText("Replace detail"));
     prompt = await screen.findByRole("dialog", { name: strings.discard });
@@ -796,6 +800,8 @@ describe("TaskDetailSheet", () => {
     const notes = await openNotesEditor();
     setMarkdownValue(notes, "Lokale Notiz bleibt erhalten");
     await userEvent.click(screen.getByRole("button", { name: strings.workRefinement }));
+    const exit = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(exit).getByRole("button", { name: strings.discard }));
     await userEvent.click(screen.getByRole("button", { name: "Vorschlag vorbereiten" }));
 
     const intake = await screen.findByText(/Intake foreground/);
@@ -2671,7 +2677,7 @@ describe("TaskDetailSheet", () => {
     expect(screen.getByLabelText("Titel")).toHaveValue("Existing title changed");
   });
 
-  it("lädt bei einem Versionskonflikt neu und behält den lokalen Entwurf", async () => {
+  it("lädt bei einem Versionskonflikt neu und lehnt einen automatischen Retry ab", async () => {
     const original = makeTask({
       id: 60,
       revision: 1,
@@ -2720,18 +2726,13 @@ describe("TaskDetailSheet", () => {
       screen.getByText("Remote umbenannt", { selector: "h1" }),
     ).toBeInTheDocument();
     expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Mein lokaler Entwurf");
-
     await userEvent.click(
       screen.getByRole("button", {
         name: "Notizen speichern",
       }),
     );
-    await waitFor(() =>
-      expect(mockedApi.updateTask).toHaveBeenLastCalledWith(60, {
-        notes: "Mein lokaler Entwurf",
-        expectedRevision: 2,
-      }),
-    );
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Mein lokaler Entwurf");
   });
 
   it("disables notes Save again when the draft returns to its baseline", async () => {
@@ -2770,7 +2771,9 @@ describe("TaskDetailSheet", () => {
   it("behält bearbeitete Notizen bei einem Reload durch einen anderen Patch auf derselben Aufgabe", async () => {
     const task = makeTask({ id: 49, title: "Garten pflegen", notes: "alt" });
     mockedApi.getTask.mockResolvedValue(task);
-    mockedApi.updateTask.mockResolvedValue({ ...task, priority: 2 });
+    mockedApi.updateTask
+      .mockResolvedValueOnce({ ...task, notes: "alt neu", revision: 1 })
+      .mockResolvedValueOnce({ ...task, priority: 2, revision: 2 });
 
     renderSheet(49);
     await userEvent.click(screen.getByText("open"));
@@ -2784,6 +2787,8 @@ describe("TaskDetailSheet", () => {
       screen.getByRole("button", { name: strings.detailMoreOptions }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Priorität setzen …" }));
+    const exit = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(exit).getByRole("button", { name: strings.save }));
     const choices = await screen.findByRole("group", { name: "Priorität" });
     await userEvent.click(within(choices).getByRole("button", { name: "2" }));
     await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(49, {

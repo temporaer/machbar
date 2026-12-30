@@ -157,7 +157,7 @@ export function SepaTransferMaterial({
   }, []);
   const sessionRetired = session.retired;
   const baselineRevision = session.revision ?? revision;
-  const stale = editing && (session.conflicted || sessionRetired ||
+  const stale = editing && (session.isDraftConflicted("sepa") || sessionRetired ||
     (session.revision !== null && revision > session.revision));
   useEffect(() => {
     if (!readUncertain) setSaved(false);
@@ -236,6 +236,7 @@ export function SepaTransferMaterial({
     setError(null);
     try {
       const result = await session.commit(
+        "sepa",
         (expectedRevision) => onSave(value, expectedRevision),
         (updated) => {
           const actual = updated.sepaTransfer;
@@ -322,8 +323,8 @@ export function SepaTransferMaterial({
             <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled || stale || readUncertain} onClick={() => void save()}>
               {strings.sepaSave}
             </button>
-            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain || (session.conflicted && revision <= baselineRevision)} onClick={() => {
-              if (!session.rebaseToRead()) return;
+            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain} onClick={() => {
+              if (!session.rebaseDraftToRead("sepa")) return;
               setDraft(draftFromSepaTransfer(transfer));
               setBaselineDraft(draftFromSepaTransfer(transfer));
               setError(null);
