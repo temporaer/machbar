@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Task } from "@machbar/shared";
@@ -168,6 +168,71 @@ describe("TaskWorkflowHost opening recovery", () => {
     expect(await screen.findByRole("checkbox", { name: "Protected criterion" })).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Aufgabe abschließen" })).toBeDisabled();
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps checked criteria and resolves a server-required child policy in the current workflow", async () => {
+    const withChild = {
+      ...detail(),
+      children: [makeTask({ id: 732, parentTaskId: 731, title: "New open child" })],
+    };
+    vi.spyOn(api, "getTask").mockResolvedValueOnce(detail()).mockResolvedValue(withChild);
+    const complete = vi.spyOn(api, "completeTask")
+      .mockRejectedValueOnce(new ApiError(409, "Policy required", "descendants_policy_required", {
+        taskId: 731,
+        transition: "complete",
+        openChildrenCount: 1,
+      }))
+      .mockResolvedValueOnce({ ...withChild, status: "done", revision: 2 });
+    renderWithProviders(<Controls />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open completion" }));
+    const checkbox = await screen.findByRole("checkbox", { name: "Protected criterion" });
+    await user.click(checkbox);
+    await user.click(screen.getByRole("button", { name: "Aufgabe abschließen" }));
+
+    const policy = await screen.findByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    });
+    expect(checkbox).toBeChecked();
+    expect(screen.getByRole("dialog", { name: /Protected task title/ })).toBeInTheDocument();
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith(731, undefined, undefined, 1, [71]);
+
+    await user.click(within(policy).getByRole("button", { name: /Teilaufgaben ebenfalls erledigen/ }));
+    await waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
+    expect(complete).toHaveBeenLastCalledWith(731, "complete_children", undefined, 1, [71]);
+    await waitFor(() => expect(screen.queryByRole("dialog", {
+      name: /Protected task title/,
+    })).not.toBeInTheDocument());
+  });
+
+  it("keeps criteria checks after dismissing the required child-policy decision", async () => {
+    const withChild = {
+      ...detail(),
+      children: [makeTask({ id: 733, parentTaskId: 731, title: "New open child" })],
+    };
+    vi.spyOn(api, "getTask").mockResolvedValueOnce(detail()).mockResolvedValue(withChild);
+    const complete = vi.spyOn(api, "completeTask").mockRejectedValueOnce(new ApiError(
+      409,
+      "Policy required",
+      "descendants_policy_required",
+      { taskId: 731, transition: "complete", openChildrenCount: 1 },
+    ));
+    renderWithProviders(<Controls />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open completion" }));
+    const checkbox = await screen.findByRole("checkbox", { name: "Protected criterion" });
+    await user.click(checkbox);
+    await user.click(screen.getByRole("button", { name: "Aufgabe abschließen" }));
+    const policy = await screen.findByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    });
+    await user.click(within(policy).getByRole("button", { name: "Abbrechen" }));
+
+    expect(await screen.findByRole("radio", { name: /Teilaufgaben ebenfalls erledigen/ })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Protected criterion" })).toBeChecked();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledWith(731, undefined, undefined, 1, [71]);
   });
 
   it("keeps checked criteria when the originating view becomes unavailable", async () => {

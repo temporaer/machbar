@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderWithProviders } from "../test/testUtils";
 import { TaskOutline } from "./TaskOutline";
 import { InteractiveWorkItemView } from "./InteractiveWorkItemView";
@@ -12,6 +12,12 @@ vi.mock("../lib/api", () => ({ api: {
   searchTasks: vi.fn(), completeTask: vi.fn(),
 } }));
 const mockedApi = vi.mocked(api, true);
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 function CompiledSection() {
   const { data } = useAsync(() => api.searchTasks({}), []);
   return <TaskOutline tasks={data ?? []} emptyMessage="Empty server view" />;
@@ -119,6 +125,90 @@ describe("server-confirmed compiled task rows", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", {
       name: "Diese Aufgabe hat offene Teilaufgaben.",
     })).not.toBeInTheDocument());
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a late conflict replace the newer decision in the mounted view", async () => {
+    const first = makeTask({ id: 9221, title: "First parent", children: [
+      makeTask({ id: 9222, title: "First child", parentTaskId: 9221 }),
+    ] });
+    const second = makeTask({ id: 9231, title: "Second parent", children: [
+      makeTask({ id: 9232, title: "Second child", parentTaskId: 9231 }),
+    ] });
+    const firstWrite = deferred<typeof first>();
+    const secondWrite = deferred<typeof second>();
+    mockedApi.completeTask.mockImplementation((id) =>
+      id === first.id ? firstWrite.promise : secondWrite.promise,
+    );
+    const visible = [first, second].map(task => ({ ...task, children: [] }));
+    renderWithProviders(
+      <InteractiveWorkItemView
+        accessResource={{ type: "view", key: "late-conflict-view" }}
+        enabled
+        readUnavailable={false}
+        visibleTasks={visible}
+        commandTasks={new Map([[first.id, visible[0]!], [second.id, visible[1]!]])}
+      >
+        <TaskOutline tasks={visible} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>,
+    );
+    const firstRow = screen.getByText(first.title).closest("li")!;
+    const secondRow = screen.getByText(second.title).closest("li")!;
+    fireEvent.click(firstRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    fireEvent.click(secondRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(2));
+
+    await act(async () => secondWrite.reject(Object.assign(new Error("Policy required"), {
+      status: 409,
+      code: "descendants_policy_required",
+      details: { taskId: second.id, transition: "complete", openChildrenCount: 1 },
+    })));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    });
+    expect(within(dialog).getByText(second.title)).toBeVisible();
+    await act(async () => firstWrite.reject(Object.assign(new Error("Policy required"), {
+      status: 409,
+      code: "descendants_policy_required",
+      details: { taskId: first.id, transition: "complete", openChildrenCount: 1 },
+    })));
+
+    expect(within(dialog).getByText(second.title)).toBeVisible();
+    expect(within(dialog).queryByText(first.title)).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires an in-flight conflict when the mounted view interaction is replaced", async () => {
+    const task = makeTask({ id: 9241, title: "Retired parent" });
+    const write = deferred<typeof task>();
+    mockedApi.completeTask.mockReturnValue(write.promise);
+    const renderView = (interactionKey: string) => (
+      <InteractiveWorkItemView
+        accessResource={{ type: "view", key: "replaced-interaction" }}
+        enabled
+        readUnavailable={false}
+        interactionKey={interactionKey}
+        visibleTasks={[task]}
+        commandTasks={new Map([[task.id, task]])}
+      >
+        <TaskOutline tasks={[task]} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>
+    );
+    const view = renderWithProviders(renderView("first"));
+    const row = (await screen.findByText(task.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+
+    view.rerender(renderView("replacement"));
+    await act(async () => write.reject(Object.assign(new Error("Policy required"), {
+      status: 409,
+      code: "descendants_policy_required",
+      details: { taskId: task.id, transition: "complete", openChildrenCount: 1 },
+    })));
+
+    expect(screen.queryByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    })).not.toBeInTheDocument();
     expect(mockedApi.completeTask).toHaveBeenCalledOnce();
   });
 });
