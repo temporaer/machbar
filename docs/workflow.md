@@ -136,6 +136,15 @@ it does not interpret task shortcuts. Return to **Direkt** to resume the
 unchanged task draft. An Inbox task can still be captured without a project.
 Existing standalone material remains accessible and editable.
 
+An ordinary task may also carry structured SEPA transfer details: recipient,
+IBAN, optional BIC, exact EUR amount, and an unstructured remittance reference.
+Machbar validates these fields and can show or download an EPC GiroCode PNG
+locally for a banking app's photo-import flow. Showing or saving a code never
+initiates a transfer or changes task status. On Android, a manual smoke test can
+save the PNG, import it through a banking app's photo-transfer feature, and
+confirm the populated values without submitting a payment. This device/banking
+app check has not been performed as part of this implementation.
+
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an
 existing visible project. Review shows its title and active/backlog status.
 **Bearbeiten → Bestehendes Projekt** changes or removes the association;

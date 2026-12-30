@@ -472,7 +472,9 @@ WorkItem(role=story) ─── WorkItem(role=task)
   `Task.parentTaskId`. Both are derived from `work_items.parent_id` rather than
   stored as separate columns. Each task carries optional household effort
   (`S | M | L | XL`); effort guides splitting and sorting only and never
-  changes eligibility or workflow.
+  changes eligibility or workflow. Tasks may also carry optional structured
+  SEPA transfer details in `work_items.sepa_transfer`; references cannot carry
+  payment details, and changes use the ordinary revision-checked task mutation.
 - **Tags** are many-to-many with WorkItems via `work_item_tags`. Every tag has a
   persisted colour; newly created names map deterministically onto the
   application palette, so colours do not change between clients or renders.

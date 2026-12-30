@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "sha256": "1c660e7f78fd99cf85015c4188368c23552b0981294f8283a70cd84205fcb733",
+  "sha256": "9e7e1f8828200c8495c0500fad60dc71bedaf23da91adc57ff298ba45e76d176",
   "profiles": {
     "bearer-household": [
       {
@@ -910,6 +910,40 @@
             },
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
+            },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Validated structured SEPA payment details. Never infer these fields from prose."
             },
             "size": {
               "anyOf": [
@@ -2522,6 +2556,40 @@
             },
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
+            },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."
             },
             "size": {
               "anyOf": [
@@ -3499,6 +3567,40 @@
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
             },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Validated structured SEPA payment details. Never infer these fields from prose."
+            },
             "size": {
               "anyOf": [
                 {
@@ -5095,6 +5197,40 @@
             },
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
+            },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."
             },
             "size": {
               "anyOf": [
@@ -6072,6 +6208,40 @@
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
             },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Validated structured SEPA payment details. Never infer these fields from prose."
+            },
             "size": {
               "anyOf": [
                 {
@@ -7684,6 +7854,40 @@
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
             },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."
+            },
             "size": {
               "anyOf": [
                 {
@@ -8556,6 +8760,40 @@
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
             },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Validated structured SEPA payment details. Never infer these fields from prose."
+            },
             "size": {
               "anyOf": [
                 {
@@ -9495,6 +9733,40 @@
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
             },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."
+            },
             "size": {
               "anyOf": [
                 {
@@ -10060,6 +10332,40 @@
             },
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
+            },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Validated structured SEPA payment details. Never infer these fields from prose."
             },
             "size": {
               "anyOf": [
@@ -10709,6 +11015,40 @@
             },
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
+            },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."
             },
             "size": {
               "anyOf": [
@@ -11553,6 +11893,40 @@
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
             },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Validated structured SEPA payment details. Never infer these fields from prose."
+            },
             "size": {
               "anyOf": [
                 {
@@ -12477,6 +12851,40 @@
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
             },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."
+            },
             "size": {
               "anyOf": [
                 {
@@ -13042,6 +13450,40 @@
             },
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
+            },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Validated structured SEPA payment details. Never infer these fields from prose."
             },
             "size": {
               "anyOf": [
@@ -13691,6 +14133,40 @@
             },
             "scheduledDate": {
               "$ref": "#/properties/dueDate"
+            },
+            "sepaTransfer": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amountCents": {
+                      "type": "integer"
+                    },
+                    "bic": {
+                      "type": "string"
+                    },
+                    "iban": {
+                      "type": "string"
+                    },
+                    "recipient": {
+                      "type": "string"
+                    },
+                    "remittance": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "amountCents",
+                    "iban",
+                    "recipient"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."
             },
             "size": {
               "anyOf": [

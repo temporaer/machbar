@@ -56,6 +56,7 @@ import {
 import { appendTextBlock } from "../lib/shareTarget";
 import { MarkdownAttachmentSheet } from "./MarkdownAttachmentSheet";
 import { PaperlessAttachmentStrip } from "./PaperlessAttachmentStrip";
+import { SepaTransferMaterial } from "./SepaTransferMaterial";
 import { WorkItemDetailDisclosure } from "./WorkItemDetailSection";
 import { AcceptanceCriteriaEditor } from "./AcceptanceCriteriaEditor";
 import { DetailActionMenu } from "./DetailActionMenu";
@@ -842,9 +843,17 @@ function TaskDetailSheetContent() {
             </div>
           </div>
 
-
-
-
+          {!isReference ? (
+            <SepaTransferMaterial
+              transfer={task.sepaTransfer}
+              disabled={readOnlyInspection || taskMutationPending || savingTextFields}
+              onSave={async (sepaTransfer) => {
+                const updated = await taskActions.update(task, { sepaTransfer }, true);
+                if (!updated) throw new Error(strings.sepaSave);
+                return updated;
+              }}
+            />
+          ) : null}
 
           {saveError ?? (isReference ? taskActions.errors[task.id] : null) ? (
             <WorkItemInlineError message={saveError ?? taskActions.errors[task.id]!} />

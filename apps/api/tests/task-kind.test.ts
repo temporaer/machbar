@@ -79,6 +79,75 @@ describe("task kind (reference/material nodes)", () => {
     expect(res.json().kind).toBe("action");
   });
 
+  it("persists, reads, edits, and clears validated SEPA details through revision-checked task mutations", async () => {
+    const bankAndAccount = "370400440532013000";
+    const rearranged = `${bankAndAccount}DE00`;
+    const numeric = rearranged.replace(/[A-Z]/g, (letter) =>
+      String(letter.charCodeAt(0) - 55),
+    );
+    const remainder = [...numeric].reduce(
+      (value, digit) => (value * 10 + Number(digit)) % 97,
+      0,
+    );
+    const iban = `DE${String(98 - remainder).padStart(2, "0")}${bankAndAccount}`;
+    const payment = {
+      recipient: "Synthetic Example",
+      iban: ` ${iban.slice(0, 4)} ${iban.slice(4)} `,
+      amountCents: 5001,
+      remittance: "Invoice SYN-1",
+    };
+    const created = await createTask({ title: "Pay invoice", sepaTransfer: payment });
+    expect(created.statusCode).toBe(201);
+    const task = created.json();
+    expect(task.sepaTransfer).toEqual({ ...payment, iban });
+    expect(
+      ctx.handle.sqlite
+        .prepare("SELECT sepa_transfer FROM work_items WHERE id = ?")
+        .get(task.id),
+    ).toEqual({ sepa_transfer: JSON.stringify(task.sepaTransfer) });
+
+    const reread = await ctx.app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
+    expect(reread.json().sepaTransfer).toEqual(task.sepaTransfer);
+
+    const updatedPayment = { ...task.sepaTransfer, amountCents: 9900, remittance: "Invoice SYN-2" };
+    const updated = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/tasks/${task.id}`,
+      payload: { sepaTransfer: updatedPayment, expectedRevision: task.revision },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().sepaTransfer).toEqual(updatedPayment);
+
+    const stale = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/tasks/${task.id}`,
+      payload: { sepaTransfer: payment, expectedRevision: task.revision },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("stale_write_conflict");
+    const currentRevision = updated.json().revision;
+    const cleared = await ctx.app.inject({
+      method: "PATCH",
+      url: `/api/tasks/${task.id}`,
+      payload: { sepaTransfer: null, expectedRevision: currentRevision },
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().sepaTransfer).toBeNull();
+
+    const invalid = await createTask({
+      title: "Invalid payment",
+      sepaTransfer: { ...payment, iban, amountCents: 0 },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const reference = await createReference({
+      title: "Reference cannot carry task payment data",
+      sepaTransfer: { ...payment, iban },
+    });
+    expect(reference.statusCode).toBe(400);
+    expect(reference.json().error.code).toBe("reference_field_not_allowed");
+  });
+
   it("rejects task-only fields when creating a reference", async () => {
     const project = await createProject();
     const res = await createReference({

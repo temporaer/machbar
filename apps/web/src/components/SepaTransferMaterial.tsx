@@ -1,0 +1,277 @@
+import { useEffect, useMemo, useState } from "react";
+import QRCode from "qrcode";
+import {
+  buildEpcTransferPayload,
+  validateSepaTransfer,
+  type SepaTransfer,
+} from "@machbar/shared";
+import { localizedErrorMessage } from "../lib/errorMessage";
+import { useLocale } from "../lib/locale";
+import { useStrings } from "../lib/strings";
+import { BottomSheet } from "./BottomSheet";
+import {
+  draftFromSepaTransfer,
+  SepaTransferFields,
+  sepaTransferFromDraft,
+  sepaValidationMessage,
+} from "./SepaTransferFields";
+
+function euroAmount(amountCents: number, locale: string): string {
+  const whole = Math.floor(amountCents / 100).toLocaleString(locale);
+  const fraction = String(amountCents % 100).padStart(2, "0");
+  return locale === "de" ? `${whole},${fraction} €` : `€${whole}.${fraction}`;
+}
+
+function qrOptions() {
+  return {
+    errorCorrectionLevel: "M" as const,
+    margin: 4,
+    width: 640,
+    color: { dark: "#000000", light: "#ffffff" },
+  };
+}
+
+async function qrCanvas(payload: string): Promise<HTMLCanvasElement> {
+  const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
+  if (qr.version > 13) throw new Error("The EPC payload exceeds QR version 13.");
+  const canvas = document.createElement("canvas");
+  await QRCode.toCanvas(canvas, payload, qrOptions());
+  return canvas;
+}
+
+async function exportPng(transfer: SepaTransfer): Promise<Blob> {
+  const qr = await qrCanvas(buildEpcTransferPayload(validateSepaTransfer(transfer)));
+  const measurement = qr.getContext("2d");
+  if (!measurement) throw new Error("The browser cannot measure the GiroCode label.");
+  measurement.font = "600 21px sans-serif";
+  const width = Math.max(qr.width, 720);
+  const maxWidth = width - 36;
+  const lines = [
+    `Recipient: ${transfer.recipient}`,
+    `IBAN: ${transfer.iban}`,
+    `Amount: ${euroAmount(transfer.amountCents, "en")}`,
+    ...(transfer.remittance ? [`Reference: ${transfer.remittance}`] : []),
+  ];
+  const rows: string[] = [];
+  for (const line of lines) {
+    let current = "";
+    for (const character of line) {
+      const next = current + character;
+      if (current && measurement.measureText(next).width > maxWidth) {
+        rows.push(current);
+        current = character;
+      } else {
+        current = next;
+      }
+    }
+    if (current) rows.push(current);
+  }
+  const output = document.createElement("canvas");
+  output.width = width;
+  output.height = qr.height + 36 + rows.length * 28 + 12;
+  const context = output.getContext("2d");
+  if (!context) throw new Error("The browser cannot draw the GiroCode PNG.");
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, output.width, output.height);
+  context.drawImage(qr, Math.floor((output.width - qr.width) / 2), 0);
+  context.fillStyle = "#000000";
+  context.textAlign = "center";
+  context.font = "600 21px sans-serif";
+  rows.forEach((row, index) => context.fillText(row, output.width / 2, qr.height + 36 + index * 28));
+  return new Promise((resolve, reject) => {
+    output.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("The browser could not create the GiroCode PNG."));
+    }, "image/png");
+  });
+}
+
+export function SepaTransferMaterial({
+  transfer,
+  disabled = false,
+  onSave,
+}: {
+  transfer: SepaTransfer | null;
+  disabled?: boolean;
+  onSave: (transfer: SepaTransfer | null) => Promise<unknown>;
+}) {
+  const strings = useStrings();
+  const { locale } = useLocale();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(() => draftFromSepaTransfer(transfer));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [codeOpen, setCodeOpen] = useState(false);
+  const [codeUrl, setCodeUrl] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const payload = useMemo(
+    () => transfer ? buildEpcTransferPayload(validateSepaTransfer(transfer)) : null,
+    [transfer],
+  );
+  useEffect(() => {
+    setCodeUrl(null);
+    setCodeOpen(false);
+    if (!editing) setDraft(draftFromSepaTransfer(transfer));
+  }, [transfer]);
+  useEffect(() => {
+    let active = true;
+    setCodeUrl(null);
+    if (codeOpen && payload) {
+      void QRCode.toDataURL(payload, qrOptions()).then((url) => {
+        const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
+        if (qr.version > 13) throw new Error("The EPC payload exceeds QR version 13.");
+        if (active) setCodeUrl(url);
+      }).catch((cause: unknown) => {
+        if (active) setError(localizedErrorMessage(cause, strings));
+      });
+    }
+    return () => { active = false; };
+  }, [codeOpen, payload, strings]);
+
+  const beginEdit = () => {
+    setDraft(draftFromSepaTransfer(transfer));
+    setError(null);
+    setCodeOpen(false);
+    setEditing(true);
+  };
+  const cancelEdit = () => {
+    setDraft(draftFromSepaTransfer(transfer));
+    setError(null);
+    setEditing(false);
+  };
+  const save = async () => {
+    let value: SepaTransfer | null;
+    try {
+      value = sepaTransferFromDraft(draft);
+    } catch (cause) {
+      setError(sepaValidationMessage(cause, strings));
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(value);
+      setDraft(draftFromSepaTransfer(value));
+      setCodeUrl(null);
+      setCodeOpen(false);
+      setEditing(false);
+    } catch (cause) {
+      setError(sepaValidationMessage(cause, strings));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const copy = async (field: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(field);
+    } catch {
+      setError(strings.sepaCopyError);
+    }
+  };
+  const amount = transfer ? euroAmount(transfer.amountCents, locale) : "";
+
+  return (
+    <section className="section sepa-transfer" aria-label={strings.sepaTransferTitle}>
+      <div className="row-between">
+        <h2 className="section-title">{strings.sepaTransferTitle}</h2>
+        {!editing ? (
+          <button type="button" className="btn btn-sm" disabled={disabled} onClick={beginEdit}>
+            {transfer ? strings.sepaEdit : strings.sepaTransferAdd}
+          </button>
+        ) : null}
+      </div>
+      {editing ? (
+        <div className="stack">
+          <SepaTransferFields draft={draft} disabled={saving || disabled} onChange={setDraft} />
+          {error ? <p role="alert" className="capture-error">{error}</p> : null}
+          <div className="row">
+            <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled} onClick={() => void save()}>
+              {strings.sepaSave}
+            </button>
+            <button type="button" className="btn btn-sm" disabled={saving} onClick={cancelEdit}>
+              {strings.sepaCancel}
+            </button>
+          </div>
+        </div>
+      ) : transfer ? (
+        <>
+          <div className="sepa-transfer-summary">
+            <span>{transfer.recipient}</span>
+            <strong>{amount}</strong>
+          </div>
+          <details className="sepa-transfer-details">
+            <summary>{strings.sepaShowDetails}</summary>
+            <dl>
+              {([
+                [strings.sepaRecipient, transfer.recipient, "recipient"],
+                [strings.sepaIban, transfer.iban, "iban"],
+                [strings.sepaBic, transfer.bic ?? "—", "bic"],
+                [strings.sepaAmount, amount, "amount"],
+                [strings.sepaRemittance, transfer.remittance || "—", "remittance"],
+              ] as const).map(([label, value, key]) => (
+                <div className="sepa-transfer-detail" key={key}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={value === "—"}
+                    aria-label={strings.sepaCopyField(label)}
+                    onClick={() => void copy(key, value)}
+                  >
+                    {copied === key ? strings.sepaCopied : strings.sepaCopy}
+                  </button>
+                </div>
+              ))}
+            </dl>
+          </details>
+          <div className="row">
+            <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => { setError(null); setCodeOpen(true); }}>
+              {strings.sepaShowCode}
+            </button>
+            <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => {
+              void exportPng(transfer).then((blob) => {
+                const url = URL.createObjectURL(blob);
+                const anchor = document.createElement("a");
+                const name = transfer.recipient.normalize("NFKD")
+                  .replace(/[\u0300-\u036f]/gu, "")
+                  .replace(/[^a-zA-Z0-9]+/gu, "-")
+                  .replace(/^-|-$/gu, "")
+                  .slice(0, 40) || "transfer";
+                anchor.href = url;
+                anchor.download = `girocode-${name}.png`;
+                anchor.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }).catch((cause: unknown) => setError(localizedErrorMessage(cause, strings)));
+            }}>
+              {strings.sepaDownloadPng}
+            </button>
+          </div>
+          {error ? <p role="alert" className="capture-error">{error}</p> : null}
+        </>
+      ) : (
+        <p className="text-muted">{strings.sepaTransferEmpty}</p>
+      )}
+      {codeOpen ? (
+        <BottomSheet
+          title={strings.sepaShowCode}
+          labelledBy="sepa-code-title"
+          onClose={() => setCodeOpen(false)}
+        >
+          <div className="sepa-code-content">
+            <p>{strings.sepaCodeInstructions}</p>
+            {codeUrl ? <img src={codeUrl} alt={strings.sepaCodeAlt} /> : <p role="status">{strings.loading}</p>}
+            <dl>
+              <div><dt>{strings.sepaRecipient}</dt><dd>{transfer?.recipient}</dd></div>
+              <div><dt>{strings.sepaIban}</dt><dd>{transfer?.iban}</dd></div>
+              <div><dt>{strings.sepaAmount}</dt><dd>{amount}</dd></div>
+              {transfer?.remittance ? <div><dt>{strings.sepaRemittance}</dt><dd>{transfer.remittance}</dd></div> : null}
+            </dl>
+            <button type="button" className="btn" onClick={() => setCodeOpen(false)}>{strings.close}</button>
+          </div>
+        </BottomSheet>
+      ) : null}
+    </section>
+  );
+}

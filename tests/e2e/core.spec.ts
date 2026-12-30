@@ -1,6 +1,21 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { ACTIVITY_ACTOR_HEADER, calendarDateForInstant, type ReviewItem } from "@machbar/shared";
+import {
+  ACTIVITY_ACTOR_HEADER,
+  buildEpcTransferPayload,
+  calendarDateForInstant,
+  type ReviewItem,
+} from "@machbar/shared";
+import * as jsQRModule from "jsqr";
+import type { QRCode } from "jsqr";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { PNG } from "pngjs";
+
+const jsQR = jsQRModule.default as unknown as (
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+) => QRCode | null;
 
 const pageErrors = new WeakMap<Page, string[]>();
 const memberIds = new WeakMap<Page, number>();
@@ -2305,6 +2320,107 @@ test("Quick Add files literal material under the exact nested target without rep
   await dialog.getByRole("button", { name: "Weiter bearbeiten" }).click();
   await dialog.getByRole("button", { name: "Direkt" }).click();
   await expect(dialog.locator("#capture-title")).toHaveValue("Task draft");
+});
+
+test("creates, edits, copies, displays, and downloads a locally generated SEPA GiroCode", async ({ page, context }) => {
+  const bankAndAccount = "370400440532013000";
+  const numeric = `${bankAndAccount}DE00`.replace(/[A-Z]/g, letter =>
+    String(letter.charCodeAt(0) - 55),
+  );
+  const remainder = [...numeric].reduce(
+    (value, digit) => (value * 10 + Number(digit)) % 97,
+    0,
+  );
+  const iban = `DE${String(98 - remainder).padStart(2, "0")}${bankAndAccount}`;
+  const title = `SEPA task ${randomUUID()}`;
+  const createdIds: number[] = [];
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const capture = page.getByRole("dialog").last();
+    await capture.locator("#capture-title").fill(title);
+    await capture.locator(".sepa-transfer-capture > summary").click();
+    await capture.getByLabel("Empfänger", { exact: true }).fill("Synthetic Example");
+    await capture.getByLabel("IBAN", { exact: true }).fill(iban);
+    await capture.getByLabel("Betrag in EUR", { exact: true }).fill("123.45");
+    await capture.getByLabel("Verwendungszweck", { exact: true }).fill("Rechnung Ä-17");
+    await capture.getByRole("button", { name: "Aktiv", exact: true }).click();
+    const createResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/tasks" &&
+      response.request().method() === "POST",
+    );
+    await capture.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const created = await (await createResponse).json();
+    createdIds.push(created.id);
+    const expected = {
+      recipient: "Synthetic Example",
+      iban,
+      amountCents: 12345,
+      remittance: "Rechnung Ä-17",
+    };
+    expect(created.sepaTransfer).toEqual(expected);
+    await capture.getByRole("button", { name: "Öffnen", exact: true }).click();
+
+    const detail = page.getByRole("dialog").last();
+    const payment = detail.locator(".sepa-transfer");
+    await expect(payment).toContainText("Synthetic Example");
+    await payment.getByText("Zahlungsdetails anzeigen").click();
+    for (const [label, expectedText] of [
+      ["Empfänger", "Synthetic Example"],
+      ["IBAN", iban],
+      ["Betrag in EUR", "123,45 €"],
+      ["Verwendungszweck", "Rechnung Ä-17"],
+    ]) {
+      const copyButton = payment.getByRole("button", { name: `${label} kopieren` });
+      await copyButton.click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(expectedText);
+    }
+
+    await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
+    const firstCodeDialog = page.getByRole("dialog").last();
+    const oldImage = await firstCodeDialog.getByRole("img").getAttribute("src");
+    await firstCodeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
+
+    await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
+    await payment.getByLabel("Betrag in EUR", { exact: true }).fill("123.46");
+    await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Rechnung Ä-18");
+    const updateResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
+      response.request().method() === "PATCH",
+    );
+    await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+    expect((await updateResponse).status()).toBe(200);
+    const current = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    expect(current.sepaTransfer).toEqual({
+      ...expected,
+      amountCents: 12346,
+      remittance: "Rechnung Ä-18",
+    });
+
+    await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
+    const codeDialog = page.getByRole("dialog").last();
+    await expect(codeDialog.getByRole("img")).toBeVisible();
+    const newImage = await codeDialog.getByRole("img").getAttribute("src");
+    expect(newImage).not.toBe(oldImage);
+    await codeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
+    const downloadPromise = page.waitForEvent("download");
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/^girocode-synthetic-example\.png$/i);
+    const image = PNG.sync.read(await readFile((await download.path())!));
+    const decoded = jsQR(
+      new Uint8ClampedArray(image.data),
+      image.width,
+      image.height,
+    );
+    expect(decoded?.data).toBe(buildEpcTransferPayload(current.sepaTransfer));
+    expect(decoded?.data).toContain("EUR123.46");
+    expect(decoded?.data).toContain("Rechnung Ä-18");
+  } finally {
+    for (const id of createdIds) await page.request.delete(`/api/tasks/${id}`);
+  }
 });
 
 test("standalone manual capture separates Inbox from active work and resets its choice", async ({ page }) => {

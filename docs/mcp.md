@@ -370,6 +370,16 @@ otherwise it is rejected without changing the item. Existing external
 references and unrelated metadata are not modified. `machbar_append_note`
 remains a separate append operation and does not accept a revision.
 
+Tasks can also be created or updated with optional structured `sepaTransfer`
+details (`recipient`, `iban`, optional `bic`, integer `amountCents`, and
+optional `remittance`). The same task validation and revision checks apply;
+send `null` to clear the details. Authorized `machbar_get_task` reads include
+the current structured values, subject to the credential's existing task
+visibility and scope. No payment initiation tool or additional access grant is
+provided. After deploying a changed tool schema, MCP client owners should
+refresh tool discovery or restart clients that cache tool definitions; hosted
+Site adapters may also need their integration contract refreshed.
+
 `machbar_manage_dependency` takes `taskId`, `dependsOnTaskId`,
 `expectedRevision` for the source task, and `operation: "add" | "remove"`.
 Both tasks must be visible in the credential's fixed scope. The existing

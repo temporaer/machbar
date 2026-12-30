@@ -232,6 +232,14 @@ export const availabilityRuleSchema = z.object({
   }).strict()]),
 }).strict();
 
+const sepaTransferSchema = z.object({
+  recipient: z.string(),
+  iban: z.string(),
+  bic: z.string().optional(),
+  amountCents: z.number().int(),
+  remittance: z.string().optional(),
+}).strict();
+
 export const createTaskSchema = z.object({
   projectId: z.number().int().nullable().optional(),
   parentTaskId: z.number().int().nullable().optional(),
@@ -239,6 +247,7 @@ export const createTaskSchema = z.object({
   title: z.string().min(1, "Task title must not be empty."),
   notes: z.string().optional(),
   kind: z.enum(taskKinds).optional(),
+  sepaTransfer: sepaTransferSchema.nullable().optional(),
   status: z.enum(taskStatuses).optional(),
   needsClarification: z.boolean().optional(),
   ownerMemberId: z.number().int().nullable().optional(),
@@ -280,6 +289,7 @@ export const taskStepBatchSchema = z.object({
 export const updateTaskSchema = z.object({
   title: z.string().min(1).optional(),
   notes: z.string().optional(),
+  sepaTransfer: sepaTransferSchema.nullable().optional(),
   status: z.enum(taskStatuses).optional(),
   needsClarification: z.boolean().optional(),
   discussionRequested: z.boolean().optional(),

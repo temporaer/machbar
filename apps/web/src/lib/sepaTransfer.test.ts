@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildEpcTransferPayload,
+  parseEuroAmountToCents,
   validateSepaTransfer,
   type SepaTransfer,
 } from "@machbar/shared";
@@ -59,6 +60,31 @@ describe("SEPA transfer validation and EPC payload", () => {
       amountCents: 1,
     });
 
+    it("supports UTF-8 remittance without a BIC while retaining both blank EPC fields", () => {
+      const result = validateSepaTransfer({
+        recipient: transfer.recipient,
+        iban: transfer.iban,
+        amountCents: 1,
+        remittance: "Grüße 💶",
+      });
+
+      expect(buildEpcTransferPayload(result)).toBe(
+        [
+          "BCD",
+          "002",
+          "1",
+          "SCT",
+          "",
+          transfer.recipient,
+          transfer.iban,
+          "EUR0.01",
+          "",
+          "",
+          "Grüße 💶",
+        ].join("\n"),
+      );
+    });
+
     expect(buildEpcTransferPayload(result)).toBe(
       ["BCD", "002", "1", "SCT", "", transfer.recipient, transfer.iban, "EUR0.01"].join("\n"),
     );
@@ -76,11 +102,24 @@ describe("SEPA transfer validation and EPC payload", () => {
     ["control character", { ...transfer, recipient: "Test\u0000Person" }],
     ["payload over 331 UTF-8 bytes", { ...transfer, remittance: "ü".repeat(140) }],
     ["invalid BIC length", { ...transfer, bic: "COBADEFFX" }],
+    ["missing BIC outside the EEA", {
+      recipient: transfer.recipient,
+      iban: ibanFor("CH", "00000000000000000"),
+      amountCents: transfer.amountCents,
+    }],
   ])("rejects %s without changing payment data", (_case, input) => {
     expect(() => validateSepaTransfer(input)).toThrow();
   });
 
   it("rejects a BIC when it is malformed instead of silently omitting it", () => {
     expect(() => validateSepaTransfer({ ...transfer, bic: "BAD!" })).toThrow();
+  });
+
+  it("parses EUR decimal input into exact integer cents", () => {
+    expect(parseEuroAmountToCents("0,01")).toBe(1);
+    expect(parseEuroAmountToCents("123.4")).toBe(12340);
+    expect(parseEuroAmountToCents("999999999.99")).toBe(99_999_999_999);
+    expect(() => parseEuroAmountToCents("1.001")).toThrow();
+    expect(() => parseEuroAmountToCents("1000000000")).toThrow();
   });
 });

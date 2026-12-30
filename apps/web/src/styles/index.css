@@ -4496,6 +4496,88 @@ details[open] > .disclosure-summary::after {
   gap: 8px;
 }
 
+.sepa-transfer {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 0;
+}
+
+.sepa-transfer-summary,
+.sepa-transfer-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.sepa-transfer-summary strong {
+  white-space: nowrap;
+}
+
+.sepa-transfer-details > summary,
+.sepa-transfer-capture > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.sepa-transfer-details dl,
+.sepa-code-content dl {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.sepa-transfer-detail {
+  grid-template-columns: minmax(5rem, auto) minmax(0, 1fr) auto;
+}
+
+.sepa-transfer-detail dt,
+.sepa-code-content dt {
+  color: var(--color-text-muted);
+}
+
+.sepa-transfer-detail dd,
+.sepa-code-content dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sepa-transfer-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.sepa-code-content {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.sepa-code-content img {
+  display: block;
+  width: min(100%, 32rem);
+  height: auto;
+  image-rendering: pixelated;
+  background: #fff;
+}
+
+@media (min-width: 42rem) {
+  .sepa-transfer-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sepa-transfer-fields > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 .material-card {
   min-width: 0;
   overflow-wrap: anywhere;

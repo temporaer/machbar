@@ -1,6 +1,7 @@
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import type {
   AvailabilityRule,
+  SepaTransfer,
   ActivityPage,
   ReflectionBriefing,
   ReflectionBriefingScope,
@@ -231,6 +232,7 @@ export interface MoveTaskInput {
 export interface CreateTaskInput {
   title: string;
   notes?: string;
+  sepaTransfer?: SepaTransfer | null;
   kind?: TaskKind;
   needsClarification?: boolean;
   projectId?: number | null;

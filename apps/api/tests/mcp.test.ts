@@ -228,6 +228,93 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it("creates and edits SEPA details via task MCP tools and only exposes them in authorized task reads", async () => {
+    const member = await createMember();
+    const workOwner = await createMember("Work owner");
+    const bankAndAccount = "370400440532013000";
+    const numeric = `${bankAndAccount}DE00`.replace(/[A-Z]/g, (letter) =>
+      String(letter.charCodeAt(0) - 55),
+    );
+    const remainder = [...numeric].reduce(
+      (value, digit) => (value * 10 + Number(digit)) % 97,
+      0,
+    );
+    const iban = `DE${String(98 - remainder).padStart(2, "0")}${bankAndAccount}`;
+    const payment = {
+      recipient: "Synthetic MCP recipient",
+      iban,
+      amountCents: 7400,
+      remittance: "MCP invoice SYN-2",
+    };
+    const household = await connectMcp(member.id);
+    try {
+      const created = await household.client.callTool({
+        name: "machbar_create_task",
+        arguments: { title: "Pay synthetic invoice", activateIfReady: true, sepaTransfer: payment },
+      });
+      expect(created.isError).not.toBe(true);
+      const taskId = (created.structuredContent as { result: { id: number } }).result.id;
+      const read = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId },
+      });
+      expect(read.structuredContent).toEqual({
+        result: expect.objectContaining({ sepaTransfer: payment }),
+      });
+      const revision = (read.structuredContent as {
+        result: { revision: number };
+      }).result.revision;
+
+      const update = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: {
+          taskId,
+          expectedRevision: revision,
+          sepaTransfer: { ...payment, amountCents: 7401 },
+        },
+      });
+      expect(update.isError).not.toBe(true);
+      const updatedRead = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId },
+      });
+      expect(updatedRead.structuredContent).toEqual({
+        result: expect.objectContaining({
+          sepaTransfer: { ...payment, amountCents: 7401 },
+        }),
+      });
+      const stale = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: { taskId, expectedRevision: revision, sepaTransfer: payment },
+      });
+      expect(stale.isError).toBe(true);
+      expect(JSON.stringify(stale)).not.toContain(payment.iban);
+
+      const otherScopeTask = insertTestTask(ctx.handle.db, {
+        title: "Work scope payment",
+        scope: "work",
+        ownerMemberId: workOwner.id,
+        ownerInheritanceMode: "explicit",
+      });
+      ctx.handle.db.update(schema.workItems)
+        .set({ sepaTransfer: JSON.stringify(payment) })
+        .where(eq(schema.workItems.id, otherScopeTask.id))
+        .run();
+      const denied = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId: otherScopeTask.id },
+      });
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied)).not.toContain(payment.iban);
+      expect(ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, otherScopeTask.id)).get())
+        .toMatchObject({ sepaTransfer: JSON.stringify(payment) });
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+  });
+
   it("replaces and clears notes without losing other content or accepting stale revisions", async () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, { title: "Material", taskKind: "reference", notes: "Original" });
