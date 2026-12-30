@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Task, TaskStatus } from "@machbar/shared";
 import { api, type ExternalWaitFollowUpInput, type ExternalWaitInput, type UpdateTaskInput } from "./api";
 import { toIsoCalendarDate } from "./naturalDate";
@@ -17,6 +17,16 @@ export interface TaskCommandEligibility {
   id: symbol;
   active: boolean;
   feedbackActive?: boolean;
+}
+interface DecisionAttempt {
+  id: symbol;
+  sequence: number;
+  taskId: number;
+  commandEligibilityId: symbol | null;
+  decisionOwner: symbol | null;
+  active: boolean;
+  published: boolean;
+  retiredBy?: "scope" | "owner" | "dismissed" | "superseded" | "settled";
 }
 type WithoutExpectedRevision<T> = T extends unknown ? Omit<T, "expectedRevision"> : never;
 
@@ -38,6 +48,8 @@ const TaskCommandEligibilityContext = createContext<TaskCommandEligibility | nul
 const ChildPolicyOwnerContext = createContext<symbol | null>(null);
 
 export function ChildPolicyOwnerProvider({ owner, children }: { owner: symbol; children: ReactNode }) {
+  const { retireOwnedDecision } = useTaskActions();
+  useEffect(() => () => retireOwnedDecision(owner), [owner, retireOwnedDecision]);
   return <ChildPolicyOwnerContext.Provider value={owner}>{children}</ChildPolicyOwnerContext.Provider>;
 }
 
@@ -70,6 +82,10 @@ export function TaskCommandEligibilityProvider({
   scope: TaskCommandEligibility | null;
   children: ReactNode;
 }) {
+  const { retirePendingDecisions } = useTaskActions();
+  useEffect(() => () => {
+    if (scope) retirePendingDecisions(scope);
+  }, [retirePendingDecisions, scope]);
   return (
     <TaskCommandEligibilityContext.Provider value={scope}>
       {children}
@@ -101,10 +117,15 @@ function useTaskActionsState() {
     task: Task;
     action: PendingAction;
     inlineCompletion?: boolean;
+    criteriaToCheck?: number[];
     completionFeedbackOwner?: CompletionFeedbackOwner;
     commandEligibility?: TaskCommandEligibility;
     decisionOwner: symbol | null;
+    attempt: DecisionAttempt;
   } | null>(null);
+  const attempts = useRef(new Map<symbol, DecisionAttempt>());
+  const nextAttemptSequence = useRef(0);
+  const latestPublishedAttempt = useRef<DecisionAttempt | null>(null);
   const { run, ...feedback } = useItemMutations();
   const completionFeedback = useRef(new Map<CompletionFeedbackOwner, CompletionFeedback>());
   const registerCompletionFeedback = useCallback((owner: CompletionFeedbackOwner, observer: CompletionFeedback) => {
@@ -116,6 +137,56 @@ function useTaskActionsState() {
   }, []);
   const runTransition = useCallback((task: Pick<Task, "id">, mutate: () => Promise<Task>, throwOnError = false) =>
     run({ id: task.id, mutate, throwOnError }), [run]);
+  const retireAttempt = useCallback((
+    attempt: DecisionAttempt,
+    reason: NonNullable<DecisionAttempt["retiredBy"]> = "settled",
+  ) => {
+    attempt.active = false;
+    attempt.retiredBy = reason;
+    attempts.current.delete(attempt.id);
+  }, []);
+  const publishDecision = useCallback((decision: {
+    task: Task;
+    action: PendingAction;
+    attempt: DecisionAttempt;
+    inlineCompletion?: boolean;
+    criteriaToCheck?: number[];
+    completionFeedbackOwner?: CompletionFeedbackOwner;
+    commandEligibility?: TaskCommandEligibility;
+    decisionOwner: symbol | null;
+  }) => {
+    const current = latestPublishedAttempt.current;
+    if (current?.active && current.sequence > decision.attempt.sequence) return false;
+    if (current && current !== decision.attempt) {
+      retireAttempt(current, "superseded");
+    }
+    for (const attempt of attempts.current.values()) {
+      if (attempt !== decision.attempt && attempt.sequence < decision.attempt.sequence) {
+        retireAttempt(attempt, "superseded");
+      }
+    }
+    decision.attempt.published = true;
+    latestPublishedAttempt.current = decision.attempt;
+    setPending(decision);
+    return true;
+  }, [retireAttempt]);
+  const beginDecisionAttempt = useCallback((
+    task: Task,
+    commandEligibility?: TaskCommandEligibility,
+    decisionOwner: symbol | null = null,
+  ) => {
+    const attempt: DecisionAttempt = {
+      id: Symbol("task-policy-attempt"),
+      sequence: nextAttemptSequence.current++,
+      taskId: task.id,
+      commandEligibilityId: commandEligibility?.id ?? null,
+      decisionOwner,
+      active: true,
+      published: false,
+    };
+    attempts.current.set(attempt.id, attempt);
+    return attempt;
+  }, []);
   const runLifecycle = useCallback((
     task: Task, action: TaskFeedbackAction, mutate: () => Promise<Task>,
     completionFeedbackOwner?: CompletionFeedbackOwner,
@@ -174,51 +245,68 @@ function useTaskActionsState() {
     inlineCompletion = false,
     decisionOwner: symbol | null = null,
   ) => {
-    const onError = policy === undefined ? (error: unknown) => {
-      if (
-        !isDescendantsPolicyRequired(error, task.id, "complete") ||
-        (commandEligibility && !commandEligibility.active)
-      ) return false;
-      setPending({
+    const attempt = policy === undefined
+      ? beginDecisionAttempt(task, commandEligibility, decisionOwner)
+      : undefined;
+    const onError = attempt ? (error: unknown) => {
+      if (!isDescendantsPolicyRequired(error, task.id, "complete")) return false;
+      if (!attempt.active || (commandEligibility && !commandEligibility.active)) {
+        if (attempt.active) retireAttempt(attempt, "scope");
+        return attempt.retiredBy !== "superseded";
+      }
+      return publishDecision({
         task,
         action: "complete",
         decisionOwner,
+        attempt,
+        ...(criteriaToCheck !== undefined ? { criteriaToCheck: [...criteriaToCheck] } : {}),
         ...(inlineCompletion ? { inlineCompletion: true } : {}),
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
       });
-      return true;
     } : undefined;
-    return runLifecycle(task, "complete", () => api.completeTask(
-        task.id, policy,
-        task.repeatAfterDays !== null ? toIsoCalendarDate(new Date()) : undefined,
-        task.revision, ...(criteriaToCheck !== undefined ? [criteriaToCheck] : []),
-      ), completionFeedbackOwner, commandEligibility, throwOnError, inlineCompletion, onError);
-  }, [runLifecycle]);
-  const cancel = useCallback((
+    try {
+      return await runLifecycle(task, "complete", () => api.completeTask(
+          task.id, policy,
+          task.repeatAfterDays !== null ? toIsoCalendarDate(new Date()) : undefined,
+          task.revision, ...(criteriaToCheck !== undefined ? [criteriaToCheck] : []),
+        ), completionFeedbackOwner, commandEligibility, throwOnError, inlineCompletion, onError);
+    } finally {
+      if (attempt && !attempt.published) retireAttempt(attempt, "settled");
+    }
+  }, [beginDecisionAttempt, publishDecision, retireAttempt, runLifecycle]);
+  const cancel = useCallback(async (
     task: Task, policy?: ChildPolicy,
     completionFeedbackOwner?: CompletionFeedbackOwner,
     commandEligibility?: TaskCommandEligibility,
     decisionOwner: symbol | null = null,
   ) => {
-    const onError = policy === undefined ? (error: unknown) => {
-      if (
-        !isDescendantsPolicyRequired(error, task.id, "cancel") ||
-        (commandEligibility && !commandEligibility.active)
-      ) return false;
-      setPending({
+    const attempt = policy === undefined
+      ? beginDecisionAttempt(task, commandEligibility, decisionOwner)
+      : undefined;
+    const onError = attempt ? (error: unknown) => {
+      if (!isDescendantsPolicyRequired(error, task.id, "cancel")) return false;
+      if (!attempt.active || (commandEligibility && !commandEligibility.active)) {
+        if (attempt.active) retireAttempt(attempt, "scope");
+        return attempt.retiredBy !== "superseded";
+      }
+      return publishDecision({
         task,
         action: "cancel",
         decisionOwner,
+        attempt,
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
       });
-      return true;
     } : undefined;
-    return runLifecycle(task, "cancel", () =>
-      api.cancelTask(task.id, policy, task.revision),
-    completionFeedbackOwner, commandEligibility, false, false, onError);
-  }, [runLifecycle]);
+    try {
+      return await runLifecycle(task, "cancel", () =>
+        api.cancelTask(task.id, policy, task.revision),
+      completionFeedbackOwner, commandEligibility, false, false, onError);
+    } finally {
+      if (attempt && !attempt.published) retireAttempt(attempt, "settled");
+    }
+  }, [beginDecisionAttempt, publishDecision, retireAttempt, runLifecycle]);
   const reopen = useCallback((
     task: Task, completionFeedbackOwner?: CompletionFeedbackOwner,
     commandEligibility?: TaskCommandEligibility,
@@ -284,10 +372,12 @@ function useTaskActionsState() {
       void reopen(task, completionFeedbackOwner, commandEligibility); return;
     }
     if (hasOpenDescendants(task)) {
-      setPending({
+      const attempt = beginDecisionAttempt(task, commandEligibility, decisionOwner);
+      publishDecision({
         task,
         action: "complete",
         decisionOwner,
+        attempt,
         ...(inlineCompletion ? { inlineCompletion: true } : {}),
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
@@ -295,7 +385,7 @@ function useTaskActionsState() {
       return;
     }
     void complete(task, undefined, undefined, false, completionFeedbackOwner, commandEligibility, inlineCompletion, decisionOwner);
-  }, [complete, reopen]);
+  }, [beginDecisionAttempt, complete, publishDecision, reopen]);
   const requestCancel = useCallback((
     task: Task,
     completionFeedbackOwner?: CompletionFeedbackOwner,
@@ -305,61 +395,103 @@ function useTaskActionsState() {
     if (commandEligibility && !commandEligibility.active) return;
     if (task.status === "cancelled") return;
     if (hasOpenDescendants(task)) {
-      setPending({
+      const attempt = beginDecisionAttempt(task, commandEligibility, decisionOwner);
+      publishDecision({
         task,
         action: "cancel",
         decisionOwner,
+        attempt,
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
       });
       return;
     }
     void cancel(task, undefined, completionFeedbackOwner, commandEligibility, decisionOwner);
-  }, [cancel]);
-  const resolvePolicy = useCallback((policy: ChildPolicy, commandEligibility?: TaskCommandEligibility, decisionOwner: symbol | null = null) => {
+  }, [beginDecisionAttempt, cancel, publishDecision]);
+  const resolvePolicy = useCallback(async (policy: ChildPolicy, commandEligibility?: TaskCommandEligibility, decisionOwner: symbol | null = null) => {
     if (!pending) return;
     if (pending.decisionOwner !== decisionOwner) return;
+    if (!pending.attempt.active) return;
     if (pending.commandEligibility && (
       !pending.commandEligibility.active ||
       pending.commandEligibility.id !== commandEligibility?.id
     )) {
       if (!pending.commandEligibility.active) {
+        retireAttempt(pending.attempt, "scope");
+        if (latestPublishedAttempt.current === pending.attempt) latestPublishedAttempt.current = null;
         setPending(current => current === pending ? null : current);
       }
       return;
     }
-    setPending(null);
-    if (pending.action === "complete") {
-      void complete(
+    const result = pending.action === "complete"
+      ? await complete(
         pending.task,
         policy,
-        undefined,
-        false,
+        pending.criteriaToCheck,
+        pending.criteriaToCheck !== undefined,
         pending.completionFeedbackOwner,
         pending.commandEligibility,
         pending.inlineCompletion ?? false,
         pending.decisionOwner,
+      )
+      : await cancel(
+        pending.task,
+        policy,
+        pending.completionFeedbackOwner,
+        pending.commandEligibility,
+        pending.decisionOwner,
       );
+    if (result !== undefined) {
+      retireAttempt(pending.attempt);
+      if (latestPublishedAttempt.current === pending.attempt) latestPublishedAttempt.current = null;
+      setPending(current => current === pending ? null : current);
     }
-    else void cancel(pending.task, policy, pending.completionFeedbackOwner, pending.commandEligibility, pending.decisionOwner);
-  }, [pending, complete, cancel]);
+    return result;
+  }, [pending, complete, cancel, retireAttempt]);
   const cancelPrompt = useCallback((commandEligibility?: TaskCommandEligibility, decisionOwner: symbol | null = null) => {
     if (pending && pending.decisionOwner !== decisionOwner) return;
     if (pending?.commandEligibility &&
       pending.commandEligibility.id !== commandEligibility?.id) return;
+    if (pending) {
+      retireAttempt(pending.attempt, "dismissed");
+      if (latestPublishedAttempt.current === pending.attempt) latestPublishedAttempt.current = null;
+    }
     setPending(null);
-  }, [pending]);
+  }, [pending, retireAttempt]);
   const retirePendingDecisions = useCallback((
     commandEligibility: TaskCommandEligibility,
     taskId?: number,
-  ) => setPending(current =>
-    current?.commandEligibility?.id === commandEligibility.id &&
-    (taskId === undefined || current.task.id === taskId)
-      ? null
-      : current,
-  ), []);
-  const retireOwnedDecision = useCallback((owner: symbol) =>
-    setPending(current => current?.decisionOwner === owner ? null : current), []);
+  ) => {
+    for (const attempt of attempts.current.values()) {
+      if (attempt.commandEligibilityId === commandEligibility.id &&
+        (taskId === undefined || attempt.taskId === taskId)) {
+        retireAttempt(attempt, "scope");
+        if (latestPublishedAttempt.current === attempt) latestPublishedAttempt.current = null;
+      }
+    }
+    const currentAttempt = latestPublishedAttempt.current;
+    if (currentAttempt?.commandEligibilityId === commandEligibility.id &&
+      (taskId === undefined || currentAttempt.taskId === taskId)) {
+      retireAttempt(currentAttempt, "scope");
+      latestPublishedAttempt.current = null;
+    }
+    setPending(current => current?.commandEligibility?.id === commandEligibility.id &&
+      (taskId === undefined || current.task.id === taskId) ? null : current);
+  }, [retireAttempt]);
+  const retireOwnedDecision = useCallback((owner: symbol) => {
+    for (const attempt of attempts.current.values()) {
+      if (attempt.decisionOwner === owner) {
+        retireAttempt(attempt, "owner");
+        if (latestPublishedAttempt.current === attempt) latestPublishedAttempt.current = null;
+      }
+    }
+    const currentAttempt = latestPublishedAttempt.current;
+    if (currentAttempt?.decisionOwner === owner) {
+      retireAttempt(currentAttempt, "owner");
+      latestPublishedAttempt.current = null;
+    }
+    setPending(current => current?.decisionOwner === owner ? null : current);
+  }, [retireAttempt]);
 
   return {
     ...feedback,

@@ -29,13 +29,12 @@ export function useViewTaskCommandEligibility({
   accessAvailable: boolean;
 } {
   const client = useQueryClient();
-  const { pendingTask, retirePendingDecisions } = useTaskActions();
+  const { retirePendingDecisions } = useTaskActions();
   const [accessGeneration, setAccessGeneration] = useState(0);
   const [accessAvailable, setAccessAvailable] = useState(true);
   const [capabilityVersion, setCapabilityVersion] = useState(0);
   const accessAvailableRef = useRef(true);
   const successfulReadAfterAccessLoss = useRef(false);
-  const pendingTaskRef = useRef(pendingTask);
   const scope = useMemo<TaskCommandEligibility>(
     () => ({
       id: Symbol("view-command"),
@@ -58,7 +57,6 @@ export function useViewTaskCommandEligibility({
   }), [capabilityVersion, scope]);
   const previousResource = useRef(accessResource);
   const previousScope = useRef(scope);
-  pendingTaskRef.current = pendingTask;
   const setScopeActive = useCallback((active: boolean) => {
     if (scope.active === active) return;
     scope.active = active;
@@ -105,9 +103,7 @@ export function useViewTaskCommandEligibility({
         return;
       }
       if (!isReadAccessError(event.query.state.error) || resource?.type !== "task") return;
-      if (pendingTaskRef.current?.id === resource.taskId) {
-        retirePendingDecisions(scope, resource.taskId);
-      }
+      retirePendingDecisions(scope, resource.taskId);
     });
     return unsubscribe;
   }, [accessResource, client, retirePendingDecisions, scope, setScopeActive]);

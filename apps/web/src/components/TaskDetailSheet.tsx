@@ -1407,9 +1407,10 @@ function TaskDetailSheetContent() {
         <ChildPolicyPrompt
           taskTitle={taskActions.pendingTask.title}
           action={taskActions.pendingAction ?? "complete"}
-          onChoose={(policy) => {
-            taskActions.resolvePolicy(policy);
-            reload();
+          busy={taskActions.pendingIds.has(taskActions.pendingTask.id)}
+          onChoose={async policy => {
+            const result = await taskActions.resolvePolicy(policy);
+            if (result !== undefined) reload();
           }}
           onClose={() => taskActions.cancelPrompt()}
         />

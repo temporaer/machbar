@@ -73,6 +73,7 @@ function ViewChildPolicyHost({
       <ChildPolicyPrompt
         taskTitle={actions.pendingTask.title}
         action={actions.pendingAction}
+        busy={actions.pendingIds.has(actions.pendingTask.id)}
         onChoose={actions.resolvePolicy}
         onClose={actions.cancelPrompt}
       />

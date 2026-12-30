@@ -8,7 +8,7 @@ import { CompleteWithCriteriaSheet } from "./CompleteWithCriteriaSheet";
 describe("CompleteWithCriteriaSheet", () => {
   it("keeps criterion checks local until completion and preserves them when completion conflicts", async () => {
     const task = makeTask({ acceptanceCriteria: [makeCriterion({ id: 12, text: "Test bestanden" })] });
-    const onComplete = vi.fn().mockRejectedValueOnce(new Error("stale revision")).mockResolvedValueOnce(undefined);
+    const onComplete = vi.fn().mockRejectedValueOnce(new Error("stale revision")).mockResolvedValueOnce(task);
     const onClose = vi.fn();
     render(<LocaleProvider initialLocale="de"><CompleteWithCriteriaSheet workItem={task} workItemType="task" onClose={onClose} onComplete={onComplete} /></LocaleProvider>);
     const checkbox = screen.getByRole("checkbox", { name: "Test bestanden" });
@@ -43,7 +43,7 @@ describe("CompleteWithCriteriaSheet", () => {
       acceptanceCriteria: [makeCriterion({ id: 14, text: "Abnahme erfolgt" })],
       children: [makeTask({ id: 40, title: "Teilaufgabe", status: "actionable", children: [] })],
     });
-    const onComplete = vi.fn().mockResolvedValue(undefined);
+    const onComplete = vi.fn().mockResolvedValue(task);
     const onClose = vi.fn();
     render(<LocaleProvider initialLocale="de"><CompleteWithCriteriaSheet workItem={task} workItemType="task" onClose={onClose} onComplete={onComplete} /></LocaleProvider>);
     const complete = screen.getByRole("button", { name: "Aufgabe abschließen" });

@@ -798,10 +798,11 @@ task workflows inherit them. This removes owner/scope parameters from row,
 keyboard, detail, and workflow callers. `useTaskActions` validates the
 capability at the canonical mutation boundary and again when resolving
 child-policy decisions, so a stale portalled prompt cannot bypass view read
-failure. `ChildPolicyOwnerProvider` distinguishes a detail opening's decisions
-from its originating outline while preserving the same capability. Closing or
-replacing that detail retires its decision; a Later row decision also retires
-when its target leaves the rendered inventory. A null capability is allowed only for actions with no read-bound
+failure. `ChildPolicyOwnerProvider` distinguishes a detail or focused task-workflow
+opening's decisions from its originating outline while preserving the same
+capability. Closing or replacing either opening retires its decision and any
+unresolved server continuation; a Later row decision also retires when its
+target leaves the rendered inventory. A null capability is allowed only for actions with no read-bound
 originating view; independent task-detail entry points must load their own task
 before rendering commands and close on access denial. Actions opened from a
 guarded view retain its capability through detail/workflow handoffs, and a
@@ -1487,8 +1488,13 @@ available when only the project read is incomplete.
 - Task completion with retained criteria is resolved centrally in
   `useWorkItemCommands()`: unchecked criteria open the shared
   `CompleteWithCriteriaSheet`, then dispatch the same `task.toggleDone`
-  command after the criteria are checked. The API independently validates
-  criteria inside the canonical task completion transaction.
+  command after the criteria are checked. If a newly open descendant is found
+  by the server after the focused read, the matching required-policy response
+  opens the task workflow's decision prompt without discarding the checked
+  criteria. The explicit policy continuation submits those criteria and the
+  captured revision together; the workflow closes only after the API confirms
+  the completion. The API independently validates criteria inside the
+  canonical task completion transaction.
 - Every row shows its server-confirmed status; pending actions disable conflicting controls.
 
 #### Filtering and ordering the list

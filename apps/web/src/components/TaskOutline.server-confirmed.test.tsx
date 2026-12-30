@@ -178,6 +178,83 @@ describe("server-confirmed compiled task rows", () => {
     expect(mockedApi.completeTask).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps an unrelated in-flight decision eligible when another task completes", async () => {
+    const firstWithChild = makeTask({ id: 9235, title: "Delayed parent", children: [
+      makeTask({ id: 9237, title: "Hidden delayed child", parentTaskId: 9235 }),
+    ] });
+    const first = { ...firstWithChild, children: [] };
+    const second = makeTask({ id: 9236, title: "Independent task" });
+    const firstWrite = deferred<typeof first>();
+    mockedApi.completeTask.mockImplementation((id) =>
+      id === first.id ? firstWrite.promise : Promise.resolve({ ...second, status: "done", revision: 2 }),
+    );
+    const visible = [first, second];
+    renderWithProviders(
+      <InteractiveWorkItemView
+        accessResource={{ type: "view", key: "independent-commands-view" }}
+        enabled
+        readUnavailable={false}
+        visibleTasks={visible}
+        commandTasks={new Map(visible.map(task => [task.id, task]))}
+      >
+        <TaskOutline tasks={visible} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>,
+    );
+    const firstRow = (await screen.findByText(first.title)).closest("li")!;
+    const secondRow = screen.getByText(second.title).closest("li")!;
+    fireEvent.click(firstRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    fireEvent.click(secondRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(2));
+    await act(async () => firstWrite.reject(Object.assign(new Error("Policy required"), {
+      status: 409,
+      code: "descendants_policy_required",
+      details: { taskId: first.id, transition: "complete", openChildrenCount: 1 },
+    })));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    });
+    expect(within(dialog).getByText(first.title)).toBeVisible();
+    expect(mockedApi.completeTask).toHaveBeenCalledTimes(2);
+  });
+
+  it("disables policy choices while their explicit mutation is pending", async () => {
+    const task = makeTask({ id: 9238, title: "Pending policy parent" });
+    const write = deferred<typeof task>();
+    mockedApi.completeTask
+      .mockRejectedValueOnce(Object.assign(new Error("Policy required"), {
+        status: 409,
+        code: "descendants_policy_required",
+        details: { taskId: task.id, transition: "complete", openChildrenCount: 1 },
+      }))
+      .mockReturnValueOnce(write.promise);
+    renderWithProviders(
+      <InteractiveWorkItemView
+        accessResource={{ type: "view", key: "pending-policy-write" }}
+        enabled
+        readUnavailable={false}
+        visibleTasks={[task]}
+        commandTasks={new Map([[task.id, task]])}
+      >
+        <TaskOutline tasks={[task]} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>,
+    );
+    const row = (await screen.findByText(task.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Teilaufgaben ebenfalls erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(2));
+    expect(within(dialog).getByRole("button", { name: /Teilaufgaben ebenfalls erledigen/ })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: /^Abbrechen$/ })).toBeDisabled();
+
+    await act(async () => write.resolve({ ...task, status: "done", revision: 2 }));
+    await waitFor(() => expect(screen.queryByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    })).not.toBeInTheDocument());
+  });
+
   it("retires an in-flight conflict when the mounted view interaction is replaced", async () => {
     const task = makeTask({ id: 9241, title: "Retired parent" });
     const write = deferred<typeof task>();
@@ -200,6 +277,41 @@ describe("server-confirmed compiled task rows", () => {
     await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
 
     view.rerender(renderView("replacement"));
+    await act(async () => write.reject(Object.assign(new Error("Policy required"), {
+      status: 409,
+      code: "descendants_policy_required",
+      details: { taskId: task.id, transition: "complete", openChildrenCount: 1 },
+    })));
+
+    expect(screen.queryByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    })).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+  });
+
+  it("does not revive an in-flight decision after the view is denied and recovered", async () => {
+    const task = makeTask({ id: 9251, title: "Access-retired parent" });
+    const write = deferred<typeof task>();
+    mockedApi.completeTask.mockReturnValue(write.promise);
+    const renderView = (enabled: boolean, readUnavailable: boolean) => (
+      <InteractiveWorkItemView
+        accessResource={{ type: "view", key: "denied-and-recovered-view" }}
+        enabled={enabled}
+        readUnavailable={readUnavailable}
+        visibleTasks={[task]}
+        commandTasks={new Map([[task.id, task]])}
+      >
+        <TaskOutline tasks={[task]} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>
+    );
+    const view = renderWithProviders(renderView(true, false));
+    const row = (await screen.findByText(task.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+
+    view.rerender(renderView(false, true));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    view.rerender(renderView(true, false));
     await act(async () => write.reject(Object.assign(new Error("Policy required"), {
       status: 409,
       code: "descendants_policy_required",
