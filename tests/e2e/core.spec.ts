@@ -1,6 +1,20 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { ACTIVITY_ACTOR_HEADER, calendarDateForInstant, type ReviewItem } from "@machbar/shared";
+import {
+  ACTIVITY_ACTOR_HEADER,
+  calendarDateForInstant,
+  type ReviewItem,
+} from "@machbar/shared";
+import * as jsQRModule from "jsqr";
+import type { QRCode } from "jsqr";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { PNG } from "pngjs";
+
+const jsQR = jsQRModule.default as unknown as (
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+) => QRCode | null;
 
 const pageErrors = new WeakMap<Page, string[]>();
 const memberIds = new WeakMap<Page, number>();
@@ -2305,6 +2319,306 @@ test("Quick Add files literal material under the exact nested target without rep
   await dialog.getByRole("button", { name: "Weiter bearbeiten" }).click();
   await dialog.getByRole("button", { name: "Direkt" }).click();
   await expect(dialog.locator("#capture-title")).toHaveValue("Task draft");
+});
+
+test("creates, edits, copies, displays, and downloads a locally generated SEPA GiroCode", async ({ page, context }) => {
+  const iban = "DE36000000000000000000";
+  const title = `SEPA task ${randomUUID()}`;
+  const createdIds: number[] = [];
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  try {
+    await page.goto("/#/inbox");
+    await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
+    const capture = page.getByRole("dialog").last();
+    await capture.locator("#capture-title").fill(title);
+    await capture.locator(".sepa-transfer-capture > summary").click();
+    await capture.getByLabel("Empfänger", { exact: true }).fill("Synthetic Example");
+    await capture.getByLabel("IBAN", { exact: true }).fill(iban);
+    await capture.getByLabel("Betrag in EUR", { exact: true }).fill("123.45");
+    await capture.getByLabel("Verwendungszweck", { exact: true }).fill("Rechnung Ä-17");
+    await capture.getByRole("button", { name: "Aktiv", exact: true }).click();
+    const createResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/tasks" &&
+      response.request().method() === "POST",
+    );
+    await capture.getByRole("button", { name: "Erstellen", exact: true }).click();
+    const created = await (await createResponse).json();
+    createdIds.push(created.id);
+    const expected = {
+      recipient: "Synthetic Example",
+      iban,
+      amountCents: 12345,
+      remittance: "Rechnung Ä-17",
+    };
+    expect(created.sepaTransfer).toEqual(expected);
+    await capture.getByRole("button", { name: "Öffnen", exact: true }).click();
+
+    const detail = page.getByRole("dialog").last();
+    const payment = detail.locator(".sepa-transfer");
+    await expect(payment).toContainText("Synthetic Example");
+    await payment.getByText("Zahlungsdetails anzeigen").click();
+    for (const [label, expectedText] of [
+      ["Empfänger", "Synthetic Example"],
+      ["IBAN", iban],
+      ["Betrag in EUR", "123,45 €"],
+      ["Verwendungszweck", "Rechnung Ä-17"],
+    ]) {
+      const copyButton = payment.getByRole("button", { name: `${label} kopieren` });
+      await copyButton.click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(expectedText);
+      await expect(payment.getByRole("button", { name: `${label} kopieren: Kopiert` })).toBeVisible();
+      await expect(payment.getByRole("status")).toHaveText(`${label}: Kopiert`);
+    }
+
+    await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
+    const firstCodeDialog = page.getByRole("dialog").last();
+    await expect(firstCodeDialog.getByRole("img")).toBeVisible();
+    let releaseRead!: () => void;
+    const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
+    const holdPaymentRead = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "GET") await heldRead;
+      await route.continue();
+    };
+    await page.route(`**/api/tasks/${created.id}`, holdPaymentRead);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("dialog", { name: "GiroCode anzeigen" })).toHaveCount(0);
+    await expect(page.locator(".sepa-transfer")).not.toContainText("Synthetic Example");
+    releaseRead();
+    await expect(firstCodeDialog.getByRole("img")).toBeVisible();
+    await expect(page.locator(".sepa-transfer-details")).toHaveAttribute("open", "");
+    await page.unroute(`**/api/tasks/${created.id}`, holdPaymentRead);
+    const oldImage = await firstCodeDialog.getByRole("img").getAttribute("src");
+    await firstCodeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
+
+    const firstDownloadPromise = page.waitForEvent("download");
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    const firstImage = PNG.sync.read(await readFile((await (await firstDownloadPromise).path())!));
+    const firstDecoded = jsQR(new Uint8ClampedArray(firstImage.data), firstImage.width, firstImage.height);
+    expect(firstDecoded?.data).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
+
+    await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
+    await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Unsent draft");
+    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+    const exitPrompt = page.getByRole("dialog", { name: "Verwerfen", exact: true });
+    await expect(exitPrompt).toContainText("Die Zahlungsdaten enthalten ungespeicherte Änderungen");
+    await exitPrompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
+    const rejectPaymentSave = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "PATCH") {
+        await route.fulfill({ status: 503, json: { error: { code: "service_unavailable", message: "Synthetic save failure" } } });
+      } else {
+        await route.continue();
+      }
+    };
+    await page.route(`**/api/tasks/${created.id}`, rejectPaymentSave);
+    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+    await exitPrompt.getByRole("button", { name: "Speichern", exact: true }).click();
+    await expect(exitPrompt.getByRole("alert")).toContainText("Die Zahlungsdaten konnten nicht sicher gespeichert werden");
+    await exitPrompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
+    await page.unroute(`**/api/tasks/${created.id}`, rejectPaymentSave);
+    const remoteBefore = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    const remoteUpdate = await page.request.patch(`/api/tasks/${created.id}`, {
+      data: { expectedRevision: remoteBefore.revision, sepaTransfer: { ...expected, amountCents: 12347 } },
+    });
+    expect(remoteUpdate.status()).toBe(200);
+    await expect(payment.getByRole("button", { name: "Zahlungsdaten speichern" })).toBeDisabled();
+    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
+    await payment.getByRole("button", { name: "Entwurf verwerfen und Zahlungsdaten neu laden" }).click();
+    await expect(payment.getByLabel("Betrag in EUR", { exact: true })).toHaveValue("123.47");
+    await payment.getByLabel("BIC (optional)", { exact: true }).fill("TESTDEXX");
+    await payment.getByLabel("Betrag in EUR", { exact: true }).fill("123.46");
+    await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Rechnung Ä-18");
+    const updateResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
+      response.request().method() === "PATCH",
+    );
+    await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+    expect((await updateResponse).status()).toBe(200);
+    const current = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    expect(current.sepaTransfer).toEqual({
+      ...expected,
+      amountCents: 12346,
+      bic: "TESTDEXX",
+      remittance: "Rechnung Ä-18",
+    });
+
+    await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
+    const codeDialog = page.getByRole("dialog").last();
+    await expect(codeDialog.getByRole("img")).toBeVisible();
+    const newImage = await codeDialog.getByRole("img").getAttribute("src");
+    expect(newImage).not.toBe(oldImage);
+    await codeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
+    const downloadPromise = page.waitForEvent("download");
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/^girocode-synthetic-example\.png$/i);
+    const image = PNG.sync.read(await readFile((await download.path())!));
+    const decoded = jsQR(
+      new Uint8ClampedArray(image.data),
+      image.width,
+      image.height,
+    );
+    expect(decoded?.data).toBe("BCD\n002\n1\nSCT\nTESTDEXX\nSynthetic Example\nDE36000000000000000000\nEUR123.46\n\n\nRechnung Ä-18");
+
+    let failReads = false;
+    await page.route(`**/api/tasks/${created.id}`, async route => {
+      if (failReads && route.request().method() === "GET") {
+        await route.fulfill({ status: 503, json: { error: { code: "service_unavailable", message: "Synthetic read failure" } } });
+      } else {
+        await route.continue();
+      }
+    });
+    await page.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.toBlob;
+      const state = window as typeof window & { releasePaymentExport?: () => void };
+      HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+        original.call(this, blob => {
+          state.releasePaymentExport = () => callback(blob);
+        }, ...args);
+      };
+    });
+    const unexpectedDownloads: string[] = [];
+    page.on("download", download => unexpectedDownloads.push(download.suggestedFilename()));
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    await expect.poll(() => page.evaluate(() =>
+      typeof (window as typeof window & { releasePaymentExport?: () => void }).releasePaymentExport,
+    )).toBe("function");
+    for (const clear of [false, true]) {
+      const before = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+      failReads = true;
+      const failedRead = page.waitForResponse(response =>
+        new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
+        response.request().method() === "GET" && response.status() === 503,
+      );
+      const remote = await page.request.patch(`/api/tasks/${created.id}`, {
+        data: {
+          expectedRevision: before.revision,
+          sepaTransfer: clear ? null : { ...before.sepaTransfer, amountCents: 12500 },
+        },
+      });
+      expect(remote.status()).toBe(200);
+      await failedRead;
+      await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
+      await expect(payment.getByText("Synthetic Example")).toHaveCount(0);
+      await expect(payment.getByRole("button", { name: /kopieren|GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
+      if (!clear) {
+        await page.evaluate(() => (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport());
+        await expect.poll(() => unexpectedDownloads.length).toBe(0);
+      }
+      failReads = false;
+      await detail.getByRole("button", { name: "Erneut versuchen" }).click();
+      if (clear) {
+        await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
+      } else {
+        await expect(payment).toContainText("125,00");
+      }
+    }
+    const afterClear = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    expect((await page.request.patch(`/api/tasks/${created.id}`, {
+      data: { expectedRevision: afterClear.revision, sepaTransfer: current.sepaTransfer },
+    })).status()).toBe(200);
+    await expect(payment).toContainText("123,46");
+    expect(unexpectedDownloads).toEqual([]);
+    for (const clear of [false, true]) {
+      await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
+      if (clear) {
+        for (const label of ["Empfänger", "IBAN", "BIC (optional)", "Betrag in EUR", "Verwendungszweck"]) {
+          await payment.getByRole("textbox", { name: label, exact: true }).fill("");
+        }
+      } else {
+        const beforeInvalidSave = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+        expect(beforeInvalidSave.sepaTransfer).toEqual(current.sepaTransfer);
+        const invalidPatches: string[] = [];
+        const recordPatch = (request: import("@playwright/test").Request) => {
+          if (new URL(request.url()).pathname === `/api/tasks/${created.id}` && request.method() === "PATCH") {
+            invalidPatches.push(request.url());
+          }
+        };
+        page.on("request", recordPatch);
+        for (const [label, invalid, original, message] of [
+          ["IBAN", "DE58A00000000000000000", iban, /länderspezifischen Aufbau/],
+          ["IBAN", "DE00000000000000000066", iban, /Prüfsumme/],
+          ["IBAN", "AE070000000000000000000", iban, /nicht unterstützt/],
+          ["BIC (optional)", "TESTZZXX", "TESTDEXX", /zugewiesenem Ländercode/],
+          ["Verwendungszweck", "💶".repeat(100), "Rechnung Ä-18", /331 UTF-8-Bytes/],
+        ] as const) {
+          await payment.getByRole("textbox", { name: label, exact: true }).fill(invalid);
+          await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+          await expect(payment.getByRole("alert")).toHaveText(message);
+          await expect(payment.getByRole("button", { name: /GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
+          await payment.getByRole("textbox", { name: label, exact: true }).fill(original);
+        }
+        await payment.getByLabel("Betrag in EUR", { exact: true }).fill("0");
+        await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+        await expect(payment.getByRole("alert")).toBeVisible();
+        const afterInvalidSave = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+        expect(afterInvalidSave.revision).toBe(beforeInvalidSave.revision);
+        expect(afterInvalidSave.sepaTransfer).toEqual(beforeInvalidSave.sepaTransfer);
+        expect(invalidPatches).toEqual([]);
+        page.off("request", recordPatch);
+        await payment.getByLabel("Betrag in EUR", { exact: true }).fill("124.00");
+      }
+      failReads = true;
+      const patch = page.waitForResponse(response => new URL(response.url()).pathname === `/api/tasks/${created.id}` && response.request().method() === "PATCH");
+      await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+      expect((await patch).status()).toBe(200);
+      await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
+      await expect(payment.getByText("Zahlungsdaten gespeichert.", { exact: false })).toBeVisible();
+      await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
+      await expect(payment.getByRole("button", { name: "PNG speichern" })).toHaveCount(0);
+      await expect(payment.getByText("Synthetic Example")).toHaveCount(0);
+      failReads = false;
+      await detail.getByRole("button", { name: "Erneut versuchen" }).click();
+      if (clear) await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
+      else await expect(payment).toContainText("124,00");
+    }
+  } finally {
+    for (const id of createdIds) await page.request.delete(`/api/tasks/${id}`);
+  }
+});
+
+test("classifying after discarding a payment draft preserves the requested revision", async ({ page }) => {
+  const item = await task(page, {
+    status: "captured",
+    sepaTransfer: { recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123 },
+  });
+  try {
+    await page.goto(`/#/tasks/${item.id}`);
+    const detail = page.getByRole("dialog").last();
+    const payment = detail.locator(".sepa-transfer");
+    await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
+    await payment.getByLabel("Empfänger", { exact: true }).fill("Unsaved recipient");
+    await detail.getByRole("button", { name: "Machbar", exact: true }).click();
+    const decision = page.getByRole("dialog", { name: "Verwerfen", exact: true });
+    await expect(decision).toBeVisible();
+    let rereadLatest = false;
+    await page.route(`**/api/tasks/${item.id}`, async route => {
+      if (route.request().method() === "GET" && !rereadLatest) {
+        await route.fulfill({ json: item });
+      } else {
+        await route.continue();
+      }
+    });
+    const concurrent = await page.request.patch(`/api/tasks/${item.id}`, {
+      data: { expectedRevision: item.revision, notes: "Concurrent update" },
+    });
+    expect(concurrent.ok()).toBe(true);
+    rereadLatest = true;
+    const classification = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}/clarify` &&
+      response.request().method() === "POST",
+    );
+    await decision.getByRole("button", { name: "Verwerfen", exact: true }).click();
+    const response = await classification;
+    expect(response.request().postDataJSON().expectedRevision).toBe(item.revision);
+    expect(response.status()).toBe(409);
+    const latest = await (await page.request.get(`/api/tasks/${item.id}`)).json();
+    expect(latest).toMatchObject({ status: "captured", notes: "Concurrent update" });
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
+  }
 });
 
 test("standalone manual capture separates Inbox from active work and resets its choice", async ({ page }) => {

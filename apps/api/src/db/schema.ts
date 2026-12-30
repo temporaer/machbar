@@ -645,6 +645,7 @@ export const workItems = sqliteTable(
     // dependencies, and contribution bookkeeping — see Graph.allActions()/
     // actionsForProject() and taskKindGuard.ts.
     taskKind: text("task_kind", { enum: ["action", "reference"] }),
+    sepaTransfer: text("sepa_transfer"),
     position: integer("position").notNull().default(0),
     completedAt: text("completed_at"),
     cancelledAt: text("cancelled_at"),

@@ -112,6 +112,18 @@ describe("TaskConvertToProjectSheet", () => {
     await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenCalledWith(42, expect.objectContaining({ preservedStepTitle: "Authored window step" })));
   });
 
+  it.each(["captured", "actionable"] as const)("offers a retained payment step for %s tasks with existing children", async status => {
+    const task = makeTask({
+      id: 42, status, title: "Payment",
+      children: [makeTask({ id: 11, title: "Other step" })],
+      sepaTransfer: { recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 100 },
+    });
+    renderWithProviders(<TaskConvertToProjectSheet task={task} onClose={vi.fn()} />);
+    expect(screen.getByLabelText(strings.convertToProjectPreservedStep)).toHaveValue("Payment");
+    await userEvent.click(screen.getByRole("button", { name: strings.convertToProjectBacklog }));
+    await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenCalledWith(42, expect.objectContaining({ preservedStepTitle: "Payment" })));
+  });
+
   it("cancels without starting conversion", async () => {
     const onClose = vi.fn();
     renderWithProviders(<TaskConvertToProjectSheet task={makeTask({ id: 42 })} onClose={onClose} />);

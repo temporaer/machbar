@@ -472,7 +472,9 @@ WorkItem(role=story) ─── WorkItem(role=task)
   `Task.parentTaskId`. Both are derived from `work_items.parent_id` rather than
   stored as separate columns. Each task carries optional household effort
   (`S | M | L | XL`); effort guides splitting and sorting only and never
-  changes eligibility or workflow.
+  changes eligibility or workflow. Tasks may also carry optional structured
+  SEPA transfer details in `work_items.sepa_transfer`; references cannot carry
+  payment details, and changes use the ordinary revision-checked task mutation.
 - **Tags** are many-to-many with WorkItems via `work_item_tags`. Every tag has a
   persisted colour; newly created names map deterministically onto the
   application palette, so colours do not change between clients or renders.
@@ -1866,6 +1868,14 @@ the native warning mechanism because custom in-SPA navigation blockers do not
 cover reload or cross-origin exits. AI proposal review remains a separate batch
 editor with independently editable items and its existing draft-versus-Apply
 boundary.
+
+The task-detail payment editor reports its dirty/saving state and save/discard
+operations to the detail owner. The workflow owner routes detail replacement,
+dismissal, queue advancement, and focused workflow openings through that
+decision; classification also waits for it and uses the confirmed payment
+revision. Dirty payment drafts block route/history navigation with
+Save/Discard/Stay, and unload uses the browser's native warning. Failed saves
+keep the decision and draft available; access loss still retires the editor.
 
 | Transition | Event | Observable result |
 | --- | --- | --- |

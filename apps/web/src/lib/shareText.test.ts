@@ -11,6 +11,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     title: "Angebot einholen",
     notes: "",
     kind: "action",
+    sepaTransfer: null,
     status: "actionable",
     needsClarification: false,
     clarificationRevisitDate: null,

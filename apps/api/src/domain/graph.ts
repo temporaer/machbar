@@ -8,6 +8,7 @@ import type {
   Project as SharedProject,
   ProjectActivationReadiness,
   ProjectStatus,
+  SepaTransfer,
   StuckReason,
   Tag,
   Task as SharedTask,
@@ -113,6 +114,7 @@ interface RawTask {
   notes: string;
   status: TaskStatus;
   kind: TaskKind;
+  sepaTransfer: SepaTransfer | null;
   needsClarification: boolean;
   clarificationRevisitDate: string | null;
   discussionRequested: boolean;
@@ -494,6 +496,9 @@ export class Graph {
         notes: row.notes,
         status: taskStatusFromStored(row.status as StoredWorkItemStatus),
         kind: (row.taskKind as TaskKind | null) ?? "action",
+        sepaTransfer: row.sepaTransfer === null
+          ? null
+          : JSON.parse(row.sepaTransfer) as SepaTransfer,
         needsClarification: row.needsClarification,
         clarificationRevisitDate: row.clarificationRevisitDate,
         discussionRequested: row.discussionRequested,
@@ -929,6 +934,7 @@ export class Graph {
         notes: raw.notes,
         status: raw.status,
         kind: raw.kind,
+        sepaTransfer: raw.sepaTransfer,
         needsClarification: raw.needsClarification,
         clarificationRevisitDate: raw.clarificationRevisitDate,
         discussionRequested: raw.discussionRequested,

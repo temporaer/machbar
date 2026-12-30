@@ -180,6 +180,388 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("retains a payment draft on stay or failed save before replacing the detail", async () => {
+    const first = makeTask({ id: 501, title: "First payment" });
+    const second = makeTask({ id: 502, title: "Second task" });
+    mockedApi.getTask.mockImplementation(async (id) => id === first.id ? first : second);
+    function Replacement() {
+      const { open } = useTaskDetail();
+      return <button onClick={() => open(second.id)}>Replace detail</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={first.id}><Replacement /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(first.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaTransferAdd }));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Draft recipient");
+
+    fireEvent.click(screen.getByText("Replace detail"));
+    let prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Draft recipient");
+    fireEvent.click(screen.getByText("Replace detail"));
+    prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Draft recipient");
+    expect(screen.queryByText(second.title)).not.toBeInTheDocument();
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+    expect(await waitForTaskTitle(second.title)).toBeInTheDocument();
+  });
+
+  it("requires a payment decision before classifying a captured task", async () => {
+    const task = makeTask({ id: 503, title: "Captured payment", status: "captured" });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaTransferAdd }));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Unfinished");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+    await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision));
+  });
+
+  it.each(["actionable", "someday"] as const)(
+    "keeps the original request revision when discarding a stale payment draft before %s classification",
+    async status => {
+      const task = makeTask({ id: 510, title: `Discarded payment ${status}`, status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      const refetched = { ...task, revision: task.revision + 1 };
+      mockedApi.getTask.mockResolvedValueOnce(task).mockResolvedValue(refetched);
+      mockedApi.clarifyTask.mockResolvedValue({ ...refetched, status: "actionable" });
+      mockedApi.updateTask.mockResolvedValue({ ...refetched, status: "someday" });
+      function RefreshControl() {
+        const { bump } = useRefresh();
+        return <button type="button" onClick={bump}>Refresh while payment decision is open</button>;
+      }
+      renderWithProviders(
+        <OpenerHarness taskId={task.id}>
+          <RefreshControl /><TaskDetailSheet /><TaskWorkflowHost />
+        </OpenerHarness>,
+      );
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+      await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Discard this change");
+      await userEvent.click(screen.getByRole("button", {
+        name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+      }));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      await userEvent.click(screen.getByText("Refresh while payment decision is open"));
+      await waitFor(() => expect(mockedApi.getTask).toHaveBeenCalledTimes(2));
+      await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+
+      if (status === "actionable") {
+        await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision));
+      } else {
+        await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+          status: "someday", expectedRevision: task.revision,
+        }));
+      }
+    },
+  );
+
+  it.each([401, 403, 404])(
+    "runs the classification transition before a denied canonical task read (%s) and retires stale controls",
+    async status => {
+      const task = makeTask({ id: 511, title: `Denied payment read ${status}`, status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      const denied = Object.assign(new Error("Access denied"), { name: "ApiError", status });
+      const events: string[] = [];
+      mockedApi.getTask.mockImplementation(async () => {
+        if (events.length === 0) {
+          events.push("initial-read");
+          return task;
+        }
+        events.push("canonical-read-denied");
+        throw denied;
+      });
+      mockedApi.clarifyTask.mockImplementation(async () => {
+        events.push("classification-denied");
+        throw denied;
+      });
+      renderSheet(task.id);
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+      await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Discard before access loss");
+      await userEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+
+      await waitFor(() => expect(events).toEqual([
+        "initial-read", "classification-denied", "canonical-read-denied",
+      ]));
+      expect(mockedApi.getTask).toHaveBeenCalledTimes(2);
+      expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision);
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: strings.sepaTransferAdd })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: strings.sepaEdit })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: strings.classifyAsAction })).not.toBeInTheDocument();
+      });
+    },
+  );
+
+  it.each([
+    [401, "classification"], [403, "classification"], [404, "classification"],
+    [403, "late save"], [403, "navigation"],
+  ] as const)(
+    "retires a pending payment exit when the task read is denied (%s, %s)",
+    async (status, exit) => {
+      const task = makeTask({ id: 512, title: "Denied while deciding", status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      let denied = false;
+      mockedApi.getTask.mockImplementation(async () => {
+        if (denied) throw Object.assign(new Error("Access denied"), { name: "ApiError", status });
+        return task;
+      });
+      let finishSave: (saved: typeof task) => void = () => {};
+      mockedApi.updateTask.mockImplementation(() => new Promise((resolve) => { finishSave = resolve; }));
+      function Controls() {
+        const { bump } = useRefresh();
+        const navigate = useNavigate();
+        const location = useLocation();
+        return <>
+          <span data-testid="denied-exit-location">{location.pathname}</span>
+          <button type="button" onClick={bump}>Revoke access</button>
+          <button type="button" onClick={() => navigate("/elsewhere")}>Navigate away</button>
+        </>;
+      }
+      renderWithProviders(
+        <OpenerHarness taskId={task.id}><Controls /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>,
+      );
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Pending change" } });
+      fireEvent.click(exit === "navigation"
+        ? screen.getByText("Navigate away")
+        : screen.getByRole("button", { name: strings.classifyAsAction }));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      if (exit === "late save") {
+        await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+        await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+      }
+
+      denied = true;
+      fireEvent.click(screen.getByText("Revoke access"));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+      if (exit === "late save") {
+        await act(async () => { finishSave({ ...task, revision: task.revision + 1 }); });
+      }
+
+      expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+      expect(mockedApi.updateTask).toHaveBeenCalledTimes(exit === "late save" ? 1 : 0);
+      expect(screen.getByTestId("denied-exit-location")).toHaveTextContent(/^\/$/);
+      if (exit === "navigation") {
+        fireEvent.click(screen.getByText("Navigate away"));
+        await waitFor(() => expect(screen.getByTestId("denied-exit-location")).toHaveTextContent("/elsewhere"));
+      }
+    },
+  );
+
+  it.each(
+    [401, 403, 404].flatMap(status => (["classification", "close", "navigation", "inline save"] as const)
+      .map(exit => [status, exit] as const)),
+  )(
+    "retires the pending payment exit when the write is denied but the task stays readable (%s, %s)",
+    async (status, exit) => {
+      const task = makeTask({ id: 513, title: "Denied write", status: "captured", sepaTransfer: {
+        recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+      } });
+      mockedApi.getTask.mockResolvedValue(task);
+      let denyWrite: () => void = () => {};
+      mockedApi.updateTask.mockImplementation(() => new Promise((_resolve, reject) => {
+        denyWrite = () => reject(Object.assign(new Error("Access denied"), { name: "ApiError", status }));
+      }));
+      function Controls() {
+        const navigate = useNavigate();
+        const location = useLocation();
+        return <>
+          <span data-testid="denied-write-location">{location.pathname}</span>
+          <button type="button" onClick={() => navigate("/elsewhere")}>Navigate away</button>
+        </>;
+      }
+      renderWithProviders(
+        <OpenerHarness taskId={task.id}><Controls /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>,
+      );
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+      fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Rejected change" } });
+      const detail = screen.getByRole("dialog", { name: strings.taskDetails });
+      const requestExit = () => {
+        if (exit === "classification") {
+          fireEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+        } else if (exit === "close") {
+          fireEvent.click(within(detail).getByRole("button", { name: strings.close }));
+        } else {
+          fireEvent.click(screen.getByText("Navigate away"));
+        }
+      };
+      if (exit === "inline save") {
+        fireEvent.click(screen.getByRole("button", { name: strings.sepaSave }));
+        requestExit();
+        await screen.findByRole("dialog", { name: strings.discard });
+      } else {
+        requestExit();
+        const prompt = await screen.findByRole("dialog", { name: strings.discard });
+        await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+      }
+      await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+      await act(async () => { denyWrite(); });
+
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+      await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
+      expect(screen.getByRole("heading", { name: task.title })).toBeVisible();
+      expect(screen.queryByLabelText(strings.sepaRecipient)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: strings.sepaEdit })).toBeInTheDocument();
+      expect(screen.getByTestId("denied-write-location")).toHaveTextContent(/^\/$/);
+      expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+      expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+
+      // A fresh explicit action is still honored.
+      mockedApi.clarifyTask.mockResolvedValue({ ...task, status: "actionable" });
+      requestExit();
+      if (exit === "classification") {
+        await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, task.revision));
+      } else if (exit === "close") {
+        await waitFor(() => expect(screen.queryByRole("heading", { name: task.title })).not.toBeInTheDocument());
+      } else {
+        await waitFor(() => expect(screen.getByTestId("denied-write-location")).toHaveTextContent("/elsewhere"));
+      }
+    },
+  );
+
+  it("does not start conversion when the payment decision is cancelled", async () => {
+    const task = makeTask({ id: 507, title: "Convert payment", status: "captured" });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaTransferAdd }));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Conversion draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsBacklog }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Conversion draft");
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: task.title })).toBeVisible();
+  });
+
+  it("keeps the detail and draft after a failed payment save on close", async () => {
+    const task = makeTask({ id: 506, title: "Payment save failure", sepaTransfer: {
+      recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+    } });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(new Error("Payment save failed"));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Retain me");
+    const detail = screen.getByRole("dialog", { name: strings.taskDetails });
+    await userEvent.click(within(detail).getByRole("button", { name: strings.close }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    expect(await within(prompt).findByRole("alert")).toHaveTextContent(strings.sepaExitSaveFailed);
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Retain me");
+    expect(screen.getByRole("heading", { name: task.title })).toBeVisible();
+    await userEvent.click(within(detail).getByRole("button", { name: strings.close }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard })).getByRole("button", { name: strings.discard }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: task.title })).not.toBeInTheDocument());
+  });
+
+  it("uses the saved payment revision for classification", async () => {
+    const task = makeTask({ id: 504, title: "Payment and classification", status: "captured", sepaTransfer: {
+      recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+    } });
+    const saved = { ...task, revision: task.revision + 1, sepaTransfer: { ...task.sepaTransfer!, recipient: "New recipient" } };
+    const refetched = { ...saved, revision: saved.revision + 1 };
+    mockedApi.getTask.mockResolvedValueOnce(task).mockResolvedValue(refetched);
+    mockedApi.updateTask.mockImplementationOnce(async () => {
+      return saved;
+    });
+    mockedApi.clarifyTask.mockResolvedValue({ ...saved, status: "actionable" });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "New recipient");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, saved.revision));
+  });
+
+  it.each(["replacement", "navigation"] as const)("saves payment before completing requested %s", async exit => {
+    const task = makeTask({ id: 508, title: "Save before exit", sepaTransfer: {
+      recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123,
+    } });
+    const second = makeTask({ id: 509, title: "Replacement after save" });
+    let serverTask = task;
+    mockedApi.getTask.mockImplementation(async id => id === second.id ? second : serverTask);
+    mockedApi.updateTask.mockImplementationOnce(async () => {
+      serverTask = { ...task, revision: task.revision + 1, sepaTransfer: { ...task.sepaTransfer!, recipient: "Saved recipient" } };
+      return serverTask;
+    });
+    function Exit() {
+      const { open } = useTaskDetail();
+      const navigate = useNavigate();
+      const location = useLocation();
+      return <><span data-testid="saved-exit-location">{location.pathname}</span>
+        <button onClick={() => exit === "replacement" ? open(second.id) : navigate("/saved-payment")}>Request exit</button></>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><Exit /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Saved recipient" } });
+    fireEvent.click(screen.getByText("Request exit"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+      sepaTransfer: { ...task.sepaTransfer, recipient: "Saved recipient" }, expectedRevision: task.revision,
+    }));
+    if (exit === "replacement") expect(await waitForTaskTitle(second.title)).toBeInTheDocument();
+    else await waitFor(() => expect(screen.getByTestId("saved-exit-location")).toHaveTextContent("/saved-payment"));
+  });
+
+  it("guards router navigation and keeps a payment draft when staying", async () => {
+    const task = makeTask({ id: 505, title: "Payment navigation" });
+    mockedApi.getTask.mockResolvedValue(task);
+    function Navigation() {
+      const navigate = useNavigate();
+      const location = useLocation();
+      return <><span data-testid="payment-location">{location.pathname}</span>
+        <button onClick={() => navigate("/elsewhere")}>Navigate elsewhere</button></>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><Navigation /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaTransferAdd }));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Route draft");
+    fireEvent.click(screen.getByText("Navigate elsewhere"));
+    let prompt = await screen.findByRole("dialog", { name: strings.discard });
+    expect(screen.getByTestId("payment-location")).toHaveTextContent("/");
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Route draft");
+    fireEvent.click(screen.getByText("Navigate elsewhere"));
+    prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+    await waitFor(() => expect(screen.getByTestId("payment-location")).toHaveTextContent("/elsewhere"));
+  });
+
   it("carries the initiating completion owner into child navigation only", async () => {
     const owner = Symbol("completion-owner");
     const commandEligibility = { id: Symbol("view-command"), active: true };

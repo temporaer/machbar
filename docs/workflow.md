@@ -136,6 +136,29 @@ it does not interpret task shortcuts. Return to **Direkt** to resume the
 unchanged task draft. An Inbox task can still be captured without a project.
 Existing standalone material remains accessible and editable.
 
+An ordinary task may also carry structured SEPA transfer details: recipient,
+IBAN, optional BIC, exact EUR amount, and an unstructured remittance reference.
+Machbar validates these fields and can show or download an EPC GiroCode PNG
+locally for a banking app's photo-import flow. Showing or saving a code never
+initiates a transfer or changes task status. On Android, a manual smoke test can
+save the PNG, import it through a banking app's photo-transfer feature, and
+confirm the populated values without submitting a payment. This device/banking
+app check has not been performed as part of this implementation.
+SEPA scheme IBAN prefixes follow EPC409-09 v8.0; some territories share
+another country's prefix, so an IBAN alone cannot identify every territory.
+IBAN country layouts follow the SWIFT ISO 13616 registry Release 103, with
+canonical check digits and checksum validation. BIC country codes use the
+assigned ISO 3166-1 alpha-2 set; this does not verify a bank or account.
+Invalid saved payment details cannot be copied or exported and can be edited
+or cleared. An empty remittance and an omitted remittance are treated as the
+same value when detecting payment changes.
+When a task becomes a project, its payment moves to one retained action.
+If the task changes during payment editing, the draft remains visible and must
+be explicitly discarded and reloaded before another save.
+Before leaving or replacing the detail, classifying the task, or opening another
+focused workflow, choose Save, Discard, or Stay for changed payment details.
+Failed saves keep the draft available for correction.
+
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an
 existing visible project. Review shows its title and active/backlog status.
 **Bearbeiten → Bestehendes Projekt** changes or removes the association;

@@ -61,6 +61,7 @@ export function makeTask(overrides: Partial<Task> = {}): Task {
     title: "Beispielaufgabe",
     notes: "",
     kind: "action",
+    sepaTransfer: null,
     ownerMemberId: null,
     ownerInheritanceMode: "inherit",
     contextInheritanceMode: "inherit",

@@ -11,6 +11,7 @@ type TaskRowInput = {
   privacyOwnerMemberId?: number;
   scope: WorkItemScope;
   taskKind?: TaskKind;
+  sepaTransfer?: string | null;
   notes?: string;
   ownerMemberId?: number | null;
   ownerInheritanceMode?: "inherit" | "explicit" | "none";
@@ -56,6 +57,7 @@ export function insertTaskRow(db: Db, input: TaskRowInput) {
   const row = db.insert(schema.workItems).values({
     role: "task",
     taskKind: kind,
+    sepaTransfer: input.sepaTransfer ?? null,
     parentId: input.parentId,
     title: input.title.trim(),
     notes: input.notes ?? "",

@@ -15,6 +15,10 @@ it("preserves existing context references and keeps home quiet when adding signa
     const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
       entries: Array<{ idx: number; tag: string }>;
     };
+    expect(journal.entries.at(-1)?.tag).toBe("0040_add_task_sepa_transfer");
+    journal.entries.pop();
+    unlinkSync(join(output, "0040_add_task_sepa_transfer.sql"));
+    unlinkSync(join(output, "meta/0040_snapshot.json"));
     expect(journal.entries.at(-1)?.tag).toBe("0039_add_boolean_contexts");
     journal.entries.pop();
     writeFileSync(journalPath, JSON.stringify(journal, null, 2));

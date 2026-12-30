@@ -175,6 +175,13 @@ const calendarDate = z
 const taskId = z.number().int().positive();
 const projectId = z.number().int().positive();
 const expectedRevision = z.number().int().positive();
+const mcpSepaTransfer = z.object({
+  recipient: z.string(),
+  iban: z.string(),
+  bic: z.string().optional(),
+  amountCents: z.number().int(),
+  remittance: z.string().optional(),
+}).strict();
 type MarkdownNode = {
   type: string;
   url?: string;
@@ -1126,6 +1133,8 @@ export function createMachbarMcpServer({
       inputSchema: {
         title: z.string().min(1),
         notes: z.string().optional(),
+        sepaTransfer: mcpSepaTransfer.nullable().optional()
+          .describe("Validated structured SEPA payment details. Never infer these fields from prose."),
         projectId: z.number().int().positive().nullable().optional(),
         parentTaskId: z.number().int().positive().nullable().optional(),
         activateIfReady: mcpNullableBoolean
@@ -1408,6 +1417,8 @@ export function createMachbarMcpServer({
         expectedRevision,
         title: z.string().min(1).optional(),
         notes: z.string().nullable().optional().describe("Omit to preserve; null or an empty string clears; any other string replaces the complete notes. Existing Paperless attachment links and reference definitions must remain."),
+        sepaTransfer: mcpSepaTransfer.nullable().optional()
+          .describe("Omit to preserve, provide validated SEPA payment details to replace, or null to clear. Use the latest expectedRevision."),
         ownerMemberId: z.number().int().positive().nullable().optional(),
         ownerName: z.string().nullable().optional(),
         dueDate: mcpNullableCalendarDate,

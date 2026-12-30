@@ -228,6 +228,199 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it("creates and edits SEPA details via task MCP tools and only exposes them in authorized task reads", async () => {
+    const member = await createMember();
+    const workOwner = await createMember("Work owner");
+    const bankAndAccount = "000000000000000000";
+    const numeric = `${bankAndAccount}DE00`.replace(/[A-Z]/g, (letter) =>
+      String(letter.charCodeAt(0) - 55),
+    );
+    const remainder = [...numeric].reduce(
+      (value, digit) => (value * 10 + Number(digit)) % 97,
+      0,
+    );
+    const iban = `DE${String(98 - remainder).padStart(2, "0")}${bankAndAccount}`;
+    const payment = {
+      recipient: "Synthetic MCP recipient",
+      iban,
+      amountCents: 7400,
+      remittance: "MCP invoice SYN-2",
+    };
+    const household = await connectMcp(member.id);
+    try {
+      const created = await household.client.callTool({
+        name: "machbar_create_task",
+        arguments: { title: "Pay synthetic invoice", activateIfReady: true, sepaTransfer: payment },
+      });
+      expect(created.isError).not.toBe(true);
+      const taskId = (created.structuredContent as { result: { id: number } }).result.id;
+      const read = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId },
+      });
+      expect(read.structuredContent).toEqual({
+        result: expect.objectContaining({ sepaTransfer: payment }),
+      });
+      const revision = (read.structuredContent as {
+        result: { revision: number };
+      }).result.revision;
+
+      for (const invalidPayment of [
+        { ...payment, iban: "DE58A00000000000000000" },
+        { ...payment, iban: "DE00000000000000000066" },
+        { ...payment, bic: "TESTZZXX" },
+      ]) {
+        const invalidCreate = await household.client.callTool({
+          name: "machbar_create_task",
+          arguments: { title: "Invalid synthetic payment", sepaTransfer: invalidPayment },
+        });
+        expect(invalidCreate.isError).toBe(true);
+        const invalidUpdate = await household.client.callTool({
+          name: "machbar_update_task",
+          arguments: { taskId, expectedRevision: revision, sepaTransfer: invalidPayment },
+        });
+        expect(invalidUpdate.isError).toBe(true);
+        const unchanged = await household.client.callTool({ name: "machbar_get_task", arguments: { taskId } });
+        expect(unchanged.structuredContent).toEqual({
+          result: expect.objectContaining({ revision, sepaTransfer: payment }),
+        });
+      }
+
+      const update = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: {
+          taskId,
+          expectedRevision: revision,
+          sepaTransfer: { ...payment, amountCents: 7401 },
+        },
+      });
+      expect(update.isError).not.toBe(true);
+      const updatedRead = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId },
+      });
+      expect(updatedRead.structuredContent).toEqual({
+        result: expect.objectContaining({
+          sepaTransfer: { ...payment, amountCents: 7401 },
+        }),
+      });
+      const stale = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: { taskId, expectedRevision: revision, sepaTransfer: payment },
+      });
+      expect(stale.isError).toBe(true);
+      expect(JSON.stringify(stale)).not.toContain(payment.iban);
+
+      const otherScopeTask = insertTestTask(ctx.handle.db, {
+        title: "Work scope payment",
+        scope: "work",
+        ownerMemberId: workOwner.id,
+        ownerInheritanceMode: "explicit",
+      });
+      ctx.handle.db.update(schema.workItems)
+        .set({ sepaTransfer: JSON.stringify(payment) })
+        .where(eq(schema.workItems.id, otherScopeTask.id))
+        .run();
+      const denied = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId: otherScopeTask.id },
+      });
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied)).not.toContain(payment.iban);
+      const beforeDenied = ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, otherScopeTask.id)).get()!;
+      const deniedWrite = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: { taskId: otherScopeTask.id, expectedRevision: beforeDenied.revision, sepaTransfer: null },
+      });
+      expect(deniedWrite.isError).toBe(true);
+      expect(JSON.stringify(deniedWrite)).not.toContain(payment.iban);
+      const deniedHttp = await ctx.app.inject({
+        method: "PATCH",
+        url: `/api/tasks/${otherScopeTask.id}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+        payload: { expectedRevision: beforeDenied.revision, sepaTransfer: null },
+      });
+      expect(deniedHttp.statusCode).toBe(404);
+      expect(ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, otherScopeTask.id)).get())
+        .toMatchObject({ sepaTransfer: JSON.stringify(payment), revision: beforeDenied.revision });
+      const readOnly = await connectMcp(member.id, "household", { canRead: true, canWrite: false });
+      try {
+        const deniedReadOnly = await readOnly.client.callTool({
+          name: "machbar_update_task",
+          arguments: {
+            taskId,
+            expectedRevision: (updatedRead.structuredContent as { result: { revision: number } }).result.revision,
+            sepaTransfer: null,
+          },
+        });
+        expect(deniedReadOnly.isError).toBe(true);
+        const stillPresent = await household.client.callTool({ name: "machbar_get_task", arguments: { taskId } });
+        expect(stillPresent.structuredContent).toEqual({ result: expect.objectContaining({ sepaTransfer: { ...payment, amountCents: 7401 } }) });
+      } finally {
+        await readOnly.client.close();
+        await readOnly.server.close();
+      }
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+  });
+
+  it("does not revise legacy MCP payment details when remittance is omitted", async () => {
+    const member = await createMember();
+    const payment = {
+      recipient: "Synthetic MCP recipient",
+      iban: "DE36000000000000000000",
+      amountCents: 7400,
+      remittance: "",
+    };
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Pay synthetic invoice",
+      sepaTransfer: JSON.stringify(payment),
+    });
+    const household = await connectMcp(member.id);
+    try {
+      const before = ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, task.id)).get()!;
+      const activityCount = ctx.handle.db.select().from(schema.activityEvents).all().length;
+      const update = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: {
+          taskId: task.id,
+          expectedRevision: before.revision,
+          sepaTransfer: {
+            recipient: payment.recipient,
+            iban: payment.iban,
+            amountCents: payment.amountCents,
+          },
+        },
+      });
+      expect(update.isError).not.toBe(true);
+
+      const after = ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, task.id)).get()!;
+      expect(after.revision).toBe(before.revision);
+      expect(after.updatedAt).toBe(before.updatedAt);
+      expect(after.sepaTransfer).toBe(JSON.stringify(payment));
+      expect(ctx.handle.db.select().from(schema.activityEvents).all()).toHaveLength(activityCount);
+      const read = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId: task.id },
+      });
+      expect(read.structuredContent).toEqual({
+        result: expect.objectContaining({
+          revision: before.revision,
+          sepaTransfer: payment,
+        }),
+      });
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+  });
+
   it("replaces and clears notes without losing other content or accepting stale revisions", async () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, { title: "Material", taskKind: "reference", notes: "Original" });

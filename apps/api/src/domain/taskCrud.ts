@@ -13,6 +13,10 @@ import type {
   TaskStatus,
   WorkItemScope,
 } from "@machbar/shared";
+import {
+  validateSepaTransfer,
+  type SepaTransfer,
+} from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
@@ -87,6 +91,7 @@ export interface CreateTaskInput {
   expectedParentProjectId?: number;
   title: string;
   notes?: string;
+  sepaTransfer?: SepaTransfer | null;
   /** "action" (default) = actionable work; "reference" = non-actionable
    * outline material. A reference input must not set any task-only field
    * below — see `assertReferenceCapableInput`. */
@@ -119,6 +124,17 @@ export interface CreateTaskInput {
 }
 
 const REMINDER_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function normalizeSepaTransfer(input: SepaTransfer): SepaTransfer {
+  try {
+    return validateSepaTransfer(input);
+  } catch (error) {
+    if (error instanceof Error) {
+      throw AppError.badRequest("malformed_request", error.message);
+    }
+    throw error;
+  }
+}
 
 function isValidIanaTimezone(value: string): boolean {
   try {
@@ -397,6 +413,9 @@ function insertTask(
     );
   }
   const kind: TaskKind = input.kind ?? "action";
+  const sepaTransfer = input.sepaTransfer == null
+    ? null
+    : normalizeSepaTransfer(input.sepaTransfer);
   if (kind === "reference") {
     assertReferenceCapableInput(input as unknown as Record<string, unknown>);
   }
@@ -471,6 +490,7 @@ function insertTask(
 
   const task = insertTaskRow(db, {
     taskKind: kind,
+    sepaTransfer: sepaTransfer === null ? null : JSON.stringify(sepaTransfer),
     parentId: parentTaskId ?? projectId,
     title: input.title,
     notes: input.notes,
@@ -891,6 +911,7 @@ export function createTaskSuccessor(
 export interface UpdateTaskInput {
   title?: string;
   notes?: string;
+  sepaTransfer?: SepaTransfer | null;
   status?: TaskStatus;
   needsClarification?: boolean;
   clarificationRevisitDate?: string | null;
@@ -947,6 +968,9 @@ export function updateTask(
         : input.externalWait === null
           ? null
           : { waitingFor: input.externalWait.waitingFor?.trim() ?? "" };
+    if (input.sepaTransfer !== undefined && input.expectedRevision === undefined) {
+      throw AppError.badRequest("request_body_invalid", "An expected revision is required when changing SEPA transfer details.", { taskId: id });
+    }
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
     const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined
@@ -970,6 +994,24 @@ export function updateTask(
     }
     const patch: Partial<typeof schema.workItems.$inferInsert> = {};
     const changedFields: string[] = [];
+    if (input.sepaTransfer !== undefined) {
+      const sepaTransfer = input.sepaTransfer === null
+        ? null
+        : normalizeSepaTransfer(input.sepaTransfer);
+      const comparablePayment = (payment: SepaTransfer | null) =>
+        payment === null ? null : Object.fromEntries(
+          Object.entries(payment)
+            .filter(([key, value]) => key !== "remittance" || value !== "")
+            .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0),
+        );
+      if (
+        JSON.stringify(comparablePayment(sepaTransfer)) !==
+        JSON.stringify(comparablePayment(currentTask.sepaTransfer))
+      ) {
+        patch.sepaTransfer = sepaTransfer === null ? null : JSON.stringify(sepaTransfer);
+        changedFields.push("sepaTransfer");
+      }
+    }
     const title = input.title?.trim();
     if (title !== undefined && title !== currentTask.title) {
       patch.title = title;

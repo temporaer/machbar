@@ -81,6 +81,14 @@ export const pushNotificationPreferenceKinds = [
 export const notificationEntityTypes = ["task", "project"] as const;
 export const pushLocales = ["de", "en"] as const;
 
+export {
+  buildEpcTransferPayload,
+  parseEuroAmountToCents,
+  SepaTransferValidationError,
+  validateSepaTransfer,
+} from "./sepaTransfer.js";
+export type { SepaTransfer, SepaTransferField } from "./sepaTransfer.js";
+
 export type TaskStatus = (typeof taskStatuses)[number];
 export type ProjectStatus = (typeof projectStatuses)[number];
 export type InheritanceMode = (typeof inheritanceModes)[number];
@@ -846,6 +854,7 @@ export interface Task {
   /** "action" = actionable work; "reference" = non-actionable outline
    * material. See TaskKind. */
   kind: TaskKind;
+  sepaTransfer: import("./sepaTransfer.js").SepaTransfer | null;
   needsClarification: boolean;
   /** Date on which a deferred clarification request re-enters the Inbox. */
   clarificationRevisitDate: string | null;
