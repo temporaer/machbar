@@ -91,7 +91,7 @@ describe("SEPA transfer validation and EPC payload", () => {
   });
 
   it("accepts a grouped IBAN based on normalized length", () => {
-    const iban = ibanFor("MT", "A".repeat(27));
+    const iban = ibanFor("MT", `TEST00000${"A".repeat(18)}`);
     const grouped = iban.match(/.{1,4}/g)!.join(" ");
     expect(grouped.length).toBeGreaterThan(34);
     expect(validateSepaTransfer({ ...transfer, iban: grouped }).iban).toBe(iban);
@@ -101,6 +101,11 @@ describe("SEPA transfer validation and EPC payload", () => {
     ["out-of-scope AE", { iban: ibanFor("AE", "0".repeat(19)), bic: "ABCDAEAA" }],
     ["out-of-scope BR", { iban: ibanFor("BR", "0".repeat(25)), bic: "ABCDBRAA" }],
     ["checksum-valid wrong length", { iban: ibanFor("DE", "0".repeat(17)) }],
+    ["checksum-valid German BBAN with a letter", { iban: "DE58A00000000000000000" }],
+    ["checksum-valid check digits 00", { iban: "DE00000000000000000066" }],
+    ["checksum-valid check digits 01", { iban: "DE01000000000000000048" }],
+    ["checksum-valid check digits 99", { iban: "DE99000000000000000030" }],
+    ["unassigned BIC country", { bic: "TESTZZXX" }],
     ["non-ASCII BIC expansion", { bic: "ABßDEXX" }],
     ["non-ASCII IBAN expansion", { iban: `de${transfer.iban.slice(2, -1)}ß` }],
     ["Unicode line separator", { remittance: "a\u2028b" }],
