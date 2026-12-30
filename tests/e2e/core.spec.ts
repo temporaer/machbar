@@ -1658,6 +1658,46 @@ test("attachment dialog returns focus to the stable actions trigger", async ({ p
   await expect(actions).toBeFocused();
 });
 
+test("a direct attachment and subsequent checklist toggle use consecutive task revisions", async ({ page }) => {
+  const item = await task(page, { notes: "- [ ] Check receipt" });
+  await page.route("**/api/integrations/paperless/documents", route => route.fulfill({
+    json: { id: 91, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" },
+  }));
+  try {
+    await page.goto(`/#/tasks/${item.id}`);
+    await page.getByRole("button", { name: "Weitere Aktionen", exact: true }).click();
+    await page.getByRole("button", { name: "Anhang hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Anhang" });
+    const attachmentWrite = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}` && response.request().method() === "PATCH");
+    await dialog.getByLabel("Datei auswählen").setInputFiles({
+      name: "receipt.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample"),
+    });
+    const attachmentResponse = await attachmentWrite;
+    expect(attachmentResponse.status()).toBe(200);
+    expect(attachmentResponse.request().postDataJSON().expectedRevision).toBe(item.revision);
+    const attached = await attachmentResponse.json();
+    expect(attached.revision).toBe(item.revision + 1);
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(async () => (await (await page.request.get(`/api/tasks/${item.id}`)).json()).revision)
+      .toBe(attached.revision);
+    const checkbox = page.getByRole("checkbox", { name: "Check receipt" });
+    await expect(checkbox).toBeEnabled();
+    const checklistWrite = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}` && response.request().method() === "PATCH");
+    await checkbox.click();
+    const checklistResponse = await checklistWrite;
+    expect(checklistResponse.status()).toBe(200);
+    expect(checklistResponse.request().postDataJSON().expectedRevision).toBe(attached.revision);
+    const checked = await (await page.request.get(`/api/tasks/${item.id}`)).json();
+    expect(checked.revision).toBe(attached.revision + 1);
+    expect(checked.notes).toContain("- [x] Check receipt");
+    expect(checked.notes).toContain("[receipt.pdf](paperless:91)");
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
+  }
+});
+
 test("two real app sessions converge after another client saves", async ({ page, browser }) => {
   const item = await task(page);
   await page.goto(`/#/tasks/${item.id}`);
