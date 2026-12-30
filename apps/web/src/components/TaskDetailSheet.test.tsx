@@ -754,6 +754,8 @@ describe("TaskDetailSheet", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedApi.getTask.mockReset();
+    mockedApi.updateTask.mockReset();
     mockedApi.getMembers.mockResolvedValue([makeMember({ id: 1, name: "Mira" })]);
     mockedApi.getTags.mockResolvedValue([makeTag({ id: 10, name: "büro" })]);
     mockedApi.updateTask.mockResolvedValue(makeTask());
@@ -992,6 +994,25 @@ describe("TaskDetailSheet", () => {
     expect(markdownValue(await openNotesEditor())).toBe(written.notes);
     expect(mockedApi.appendTaskNotes).toHaveBeenCalledTimes(mode === "append" ? 1 : 0);
     expect(mockedApi.updateTask).toHaveBeenCalledTimes(mode === "attachment" ? 1 : 0);
+  });
+
+  it("keeps the attachment dialog open when an attachment write has no confirmed receipt", async () => {
+    const task = makeTask({ id: 43, title: "Beleg prüfen", notes: "Vorhanden" });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce(undefined as unknown as typeof task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: "Anhang hinzufügen" }));
+    await userEvent.upload(
+      screen.getByLabelText("Datei auswählen"),
+      new File(["pdf"], "receipt.pdf", { type: "application/pdf" }),
+    );
+
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("dialog", { name: "Anhang" })).toBeInTheDocument();
   });
 
   it("appends a direct attachment through the revision-safe task action", async () => {
@@ -2400,6 +2421,62 @@ describe("TaskDetailSheet", () => {
         expectedRevision: 1,
       }),
     );
+  });
+
+  it("does not promote a stale SEPA draft after an unrelated title write", async () => {
+    const task = makeTask({
+      id: 460,
+      revision: 1,
+      title: "Original title",
+      notes: "Original notes",
+      sepaTransfer: {
+        recipient: "Original recipient",
+        iban: "DE36000000000000000000",
+        amountCents: 123,
+        remittance: "Original remittance",
+      },
+    });
+    const remoteSepa = {
+      recipient: "Remote SEPA recipient",
+      iban: task.sepaTransfer!.iban,
+      amountCents: task.sepaTransfer!.amountCents,
+      remittance: task.sepaTransfer!.remittance ?? "",
+    };
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask
+      .mockResolvedValueOnce({
+        ...task,
+        title: "Updated title",
+        sepaTransfer: remoteSepa,
+        revision: 3,
+      })
+      .mockResolvedValueOnce({
+        ...task,
+        title: "Updated title",
+        sepaTransfer: {
+          ...remoteSepa,
+          recipient: "Updated SEPA recipient",
+        },
+        revision: 4,
+      });
+
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Updated title");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Updated SEPA recipient");
+
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(1, task.id, {
+      title: "Updated title",
+      expectedRevision: 1,
+    }));
+    expect(screen.getByRole("button", { name: strings.sepaSave })).toBeDisabled();
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
   });
 
   it("uses each confirmed detail-edit receipt for the next dirty editor", async () => {

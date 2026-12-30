@@ -19,7 +19,7 @@ export function MarkdownAttachmentSheet({
   onInsert,
   onClose,
 }: {
-  onInsert: (markdown: string) => void | Promise<void>;
+  onInsert: (markdown: string) => void | boolean | Promise<void | boolean>;
   onClose: () => void;
 }) {
   const strings = useStrings();
@@ -51,8 +51,8 @@ export function MarkdownAttachmentSheet({
     setDelivering(true);
     setError(null);
     try {
-      await onInsert(markdown);
-      if (mounted.current) onClose();
+      const outcome = await onInsert(markdown);
+      if (mounted.current && outcome !== false) onClose();
     } catch (cause) {
       if (mounted.current) setError(localizedErrorMessage(cause, strings));
     } finally {

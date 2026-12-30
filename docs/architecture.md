@@ -1684,7 +1684,9 @@ and deadlines have separate buttons and target the same planning draft.
 Within one task-detail opening, `useTaskDetailEditingSession` is the shared
 revision and callback-identity owner for title, notes, and SEPA writes. Each
 dirty draft retains its own captured revision and provenance; an own confirmed
-write returns an immutable receipt that advances compatible sibling continuations.
+write returns an immutable receipt that advances only siblings whose captured
+baseline field is unchanged in the confirmed result. A successful title write,
+for example, does not promote an SEPA draft whose remote transfer changed.
 An external same-field change remains conflicted until explicit resolution and
 does not authorize a stale retry or reload. An unchanged field in an
 authoritative read may advance a clean continuation, but ordinary uncertainty

@@ -156,9 +156,10 @@ export function SepaTransferMaterial({
     return () => { active.current = false; };
   }, []);
   const sessionRetired = session.retired;
-  const baselineRevision = session.revision ?? revision;
+  const baselineRevision = session.revisionForDraft("sepa") ?? revision;
   const stale = editing && (session.isDraftConflicted("sepa") || sessionRetired ||
-    (session.revision !== null && revision > session.revision));
+    (baselineRevision !== null && (revision > baselineRevision ||
+      (session.revision !== null && session.revision > baselineRevision))));
   useEffect(() => {
     if (!readUncertain) setSaved(false);
     setCopied(null);
@@ -197,7 +198,7 @@ export function SepaTransferMaterial({
   }, [codeOpen, payload, readUncertain, strings]);
 
   const beginEdit = () => {
-    if (!session.begin("sepa")) return;
+    if (!session.begin("sepa", { sepaTransfer: transfer })) return;
     exportGeneration.current += 1;
     lastSavedReceipt.current = null;
     setRetired(false);
@@ -244,6 +245,18 @@ export function SepaTransferMaterial({
           return actual.recipient === value.recipient && actual.iban === value.iban &&
             actual.amountCents === value.amountCents && actual.bic === value.bic &&
             (actual.remittance ?? "") === (value.remittance ?? "");
+        },
+        undefined,
+        (owner, baseline, updated) => {
+          if (!baseline || typeof baseline !== "object") return false;
+          const snapshot = baseline as { title?: string; notes?: string };
+          if (owner === "title" && typeof snapshot.title === "string") {
+            return updated.title === snapshot.title;
+          }
+          if (owner === "notes" && typeof snapshot.notes === "string") {
+            return updated.notes === snapshot.notes;
+          }
+          return false;
         },
       );
       if (!active.current) return { saved: false };
@@ -324,7 +337,7 @@ export function SepaTransferMaterial({
               {strings.sepaSave}
             </button>
             {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain} onClick={() => {
-              if (!session.rebaseDraftToRead("sepa")) return;
+              if (!session.rebaseDraftToRead("sepa", { sepaTransfer: transfer })) return;
               setDraft(draftFromSepaTransfer(transfer));
               setBaselineDraft(draftFromSepaTransfer(transfer));
               setError(null);
