@@ -2638,6 +2638,65 @@ describe("MCP integration", () => {
     }
   });
 
+  it.each([
+    { timezone: "America/New_York", now: "2026-07-13T12:00:00.000Z", inside: false },
+    { timezone: "America/New_York", now: "2026-07-13T20:00:00.000Z", inside: true },
+    { timezone: "Asia/Tokyo", now: "2026-07-13T00:00:00.000Z", inside: true },
+    { timezone: "Asia/Tokyo", now: "2026-07-13T08:00:00.000Z", inside: false },
+    { timezone: "Asia/Tokyo", now: "2026-07-12T23:30:00.000Z", inside: false },
+  ])("uses the household timezone for MCP missed plans at $now in $timezone", async ({ timezone, now, inside }) => {
+    const member = await createMember();
+    ctx.handle.db.insert(schema.householdSettings)
+      .values({ key: "timezone", value: timezone })
+      .onConflictDoUpdate({ target: schema.householdSettings.key, set: { value: timezone } }).run();
+    const tasks = [];
+    for (const match of ["inside", "outside", null] as const) {
+      const response = await ctx.app.inject({
+        method: "POST",
+        url: "/api/tasks",
+        payload: {
+          title: `Missed ${match ?? "anytime"}`,
+          status: "actionable",
+          ownerMemberId: member.id,
+          ownerInheritanceMode: "explicit",
+          scheduledDate: "2026-07-12",
+          availabilityRule: match === null ? null : {
+            kind: "weekly", match,
+            windows: [{ weekdays: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" }],
+          },
+        },
+      });
+      expect(response.statusCode).toBe(201);
+      tasks.push({ id: response.json().id as number, visible: match === null || (match === "inside" ? inside : !inside) });
+    }
+    const { client, server } = await connectMcp(member.id);
+    const before = ctx.handle.sqlite.serialize();
+    vi.setSystemTime(new Date(now));
+    try {
+      for (const date of ["2026-07-13", undefined]) {
+        const apiResult = await ctx.app.inject({
+          method: "GET",
+          url: `/api/agenda/today?memberId=${member.id}&scope=mine${date ? `&date=${date}` : ""}`,
+        });
+        expect(apiResult.statusCode).toBe(200);
+        const today = await client.callTool({
+          name: "machbar_today",
+          arguments: { memberId: member.id, ...(date ? { date } : {}) },
+        });
+        expect(today.isError).not.toBe(true);
+        const result = (today.structuredContent as { result: { missedPlans: Array<{ id: number }> } }).result;
+        const expectedIds = tasks.filter(task => task.visible).map(task => task.id).sort();
+        expect(apiResult.json().missedPlans.map((task: { id: number }) => task.id).sort()).toEqual(expectedIds);
+        expect(result.missedPlans.map(task => task.id).sort()).toEqual(expectedIds);
+      }
+      expect(ctx.handle.sqlite.serialize()).toEqual(before);
+    } finally {
+      vi.useRealTimers();
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("projects missed plans consistently with Today for the selected member", async () => {
     const member = await createMember();
     const other = await createMember("Other");

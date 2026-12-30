@@ -61,7 +61,7 @@ import { convertTaskToStoryInTransaction, makeTaskAction } from "../domain/roleC
 import { getDescendantIds } from "../repo/treeRepo.js";
 import { buildWaitingEntries } from "../domain/waiting.js";
 import { isIsoCalendarDate } from "../domain/calendarDate.js";
-import { householdToday } from "../domain/householdCalendar.js";
+import { householdToday, householdTimezone } from "../domain/householdCalendar.js";
 import {
   adjustIntervention,
   assertGoalAccessible,
@@ -702,6 +702,7 @@ export function createMachbarMcpServer({
         compactAgenda(buildAgenda(graph, {
           memberId: selectedMemberId,
           today: date,
+          householdTimezone: householdTimezone(db),
           scope: agendaScope,
           contextAvailability: (task, target) =>
             target === "household"
