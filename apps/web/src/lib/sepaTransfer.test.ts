@@ -60,33 +60,33 @@ describe("SEPA transfer validation and EPC payload", () => {
       amountCents: 1,
     });
 
-    it("supports UTF-8 remittance without a BIC while retaining both blank EPC fields", () => {
-      const result = validateSepaTransfer({
-        recipient: transfer.recipient,
-        iban: transfer.iban,
-        amountCents: 1,
-        remittance: "Grüße 💶",
-      });
+    expect(buildEpcTransferPayload(result)).toBe(
+      ["BCD", "002", "1", "SCT", "", transfer.recipient, transfer.iban, "EUR0.01"].join("\n"),
+    );
+  });
 
-      expect(buildEpcTransferPayload(result)).toBe(
-        [
-          "BCD",
-          "002",
-          "1",
-          "SCT",
-          "",
-          transfer.recipient,
-          transfer.iban,
-          "EUR0.01",
-          "",
-          "",
-          "Grüße 💶",
-        ].join("\n"),
-      );
+  it("supports UTF-8 remittance without a BIC while retaining both blank EPC fields", () => {
+    const result = validateSepaTransfer({
+      recipient: transfer.recipient,
+      iban: transfer.iban,
+      amountCents: 1,
+      remittance: "Grüße 💶",
     });
 
     expect(buildEpcTransferPayload(result)).toBe(
-      ["BCD", "002", "1", "SCT", "", transfer.recipient, transfer.iban, "EUR0.01"].join("\n"),
+      [
+        "BCD",
+        "002",
+        "1",
+        "SCT",
+        "",
+        transfer.recipient,
+        transfer.iban,
+        "EUR0.01",
+        "",
+        "",
+        "Grüße 💶",
+      ].join("\n"),
     );
   });
 

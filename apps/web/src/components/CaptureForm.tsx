@@ -404,6 +404,12 @@ export function CaptureForm({
           disabled={saving}
           value={title}
           placeholder={isThought ? strings.guidedCapturePlaceholder : strings.quickAddPlaceholder}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
           onChange={(event) => {
             if (thoughtDraft) thoughtDraft.onChange(event.target.value);
             else setTitle(event.target.value);
