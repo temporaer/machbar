@@ -21,12 +21,11 @@ import { filterAndSortProjects } from "../lib/projectListFilter";
 import { useLocale } from "../lib/locale";
 import { sortInventoryTasks } from "../lib/sortOrder";
 import { recencyRankLookup } from "../lib/recentlyViewed";
-import { InteractionScopeProvider } from "../lib/interactionScope";
-import { WorkItemKeyboardNavMount } from "../components/WorkItemKeyboardNavMount";
 import { MaterialCard } from "../components/MaterialCard";
 import { parseReferenceContent } from "../lib/referenceContent";
 import { useIdentity } from "../lib/identity";
-import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
+import { flattenTasks } from "../lib/taskHelpers";
+import { InteractiveWorkItemView } from "../components/InteractiveWorkItemView";
 
 function MaterialResults({ tasks }: { tasks: Task[] }) {
   const hasPaperlessAttachments = tasks.some(
@@ -108,18 +107,22 @@ export function AllPage() {
     { recencyRank: recencyRankLookup("task") },
   );
   const visibleTasks = taskCandidates;
+  const commandTasks = useMemo(
+    () => new Map(flattenTasks(tasks ?? []).map(task => [task.id, task])),
+    [tasks],
+  );
   const filteredProjects = materialOnly ? [] : projectCandidates;
   const loading = projectsLoading || tasksLoading;
   const error = projectsError ?? tasksError;
 
   return (
-    <ViewCompletionNotice
+    <InteractiveWorkItemView
       accessResource={accessResource}
       enabled={tasks !== null}
       readUnavailable={tasksError !== null || tasksRefreshError !== null}
+      visibleTasks={visibleTasks}
+      commandTasks={commandTasks}
     >
-    <InteractionScopeProvider>
-      <WorkItemKeyboardNavMount />
       <div>
         <PageHeader
           title={strings.allTitle}
@@ -198,7 +201,6 @@ export function AllPage() {
           )
         ) : null}
       </div>
-    </InteractionScopeProvider>
-    </ViewCompletionNotice>
+    </InteractiveWorkItemView>
   );
 }

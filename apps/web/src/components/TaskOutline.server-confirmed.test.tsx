@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "../test/testUtils";
 import { TaskOutline } from "./TaskOutline";
+import { InteractiveWorkItemView } from "./InteractiveWorkItemView";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { makeTask } from "../test/fixtures";
@@ -43,5 +44,38 @@ describe("server-confirmed compiled task rows", () => {
     expect(screen.getByText(task.title)).not.toHaveClass("done");
     await waitFor(() => expect(screen.getByRole("button", { name: "Erledigt" })).toBeEnabled());
     expect(mockedApi.searchTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the authorized command tree when the visible outline is pruned", async () => {
+    const child = makeTask({ id: 9202, title: "Hidden open child", parentTaskId: 9201 });
+    const parent = makeTask({
+      id: 9201,
+      title: "Visible parent",
+      children: [child],
+    });
+    const visibleParent = { ...parent, children: [] };
+    const commandTasks = new Map([[parent.id, parent]]);
+
+    renderWithProviders(
+      <InteractiveWorkItemView
+        accessResource={{ type: "view", key: "pruned-outline" }}
+        enabled
+        readUnavailable={false}
+        visibleTasks={[visibleParent]}
+        commandTasks={commandTasks}
+      >
+        <TaskOutline
+          tasks={[visibleParent]}
+          emptyMessage="Empty server view"
+        />
+      </InteractiveWorkItemView>,
+    );
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+
+    expect(await screen.findByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    })).toBeVisible();
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 });

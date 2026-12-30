@@ -823,6 +823,16 @@ ancestor, sibling, section or destination. Its noninteractive body portal stays
 outside inert page/modal roots. A newer lifecycle confirmation replaces the notice and
 restarts its three-second timer; no notification backlog is stored.
 
+`InteractiveWorkItemView` composes those existing read/feedback owners with one
+local `InteractionScopeProvider`, keyboard registration, and a single
+child-policy prompt host for compiled outlines. All and Today provide their
+visible selection and viewer-authorized command task map; the host checks
+current membership and `sameDecisionTree` before displaying a row decision.
+`TaskOutline` suppresses its local prompt only inside this composition, so
+multiple groups cannot mount competing dialogs. Interaction state remains
+view-local, and task-detail/workflow decisions retain their separate
+per-opening owner and eligibility handoff.
+
 Identity, route, filter, member/scope, and access retirement normally clears the
 originating notice and retires the corresponding capability. A matching access
 denial from an independently open task/detail/workflow read also retires the

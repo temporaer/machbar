@@ -19,12 +19,11 @@ import { ContributionPulse } from "../components/ContributionPulse";
 import { ActivityDigest } from "../components/ActivityDigest";
 import { readTodayScope, writeTodayScope, nextAgendaScope } from "../lib/todayScope";
 import { IconActionGlyph } from "../components/IconActionButton";
-import { InteractionScopeProvider } from "../lib/interactionScope";
-import { WorkItemKeyboardNavMount } from "../components/WorkItemKeyboardNavMount";
 import { useVisibleRefreshInterval } from "../lib/refresh";
 import type { AttentionTone } from "../lib/attentionTone";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
-import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
+import { flattenTasks } from "../lib/taskHelpers";
+import { InteractiveWorkItemView } from "../components/InteractiveWorkItemView";
 import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
 import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
 
@@ -111,6 +110,26 @@ export function TodayPage() {
     revisit: agenda?.revisit ?? [], completedToday: agenda?.completedToday ?? [],
     additional: [...(agenda?.shared ?? []), ...(agenda?.unscheduled ?? [])],
   };
+  const visibleTasks = useMemo(
+    () => agenda
+      ? [
+        ...agenda.missedPlans,
+        ...agenda.planned,
+        ...agenda.overdue,
+        ...agenda.dueToday,
+        ...agenda.dueSoon,
+        ...agenda.revisit,
+        ...agenda.completedToday,
+        ...agenda.shared,
+        ...agenda.unscheduled,
+      ]
+      : [],
+    [agenda],
+  );
+  const commandTasks = useMemo(
+    () => new Map(flattenTasks(visibleTasks).map(task => [task.id, task])),
+    [visibleTasks],
+  );
   const containsImportantTask = (task: Task): boolean =>
     (task.kind === "action" &&
       task.status === "actionable" &&
@@ -261,13 +280,13 @@ export function TodayPage() {
   );
 
   return (
-    <ViewCompletionNotice
+    <InteractiveWorkItemView
       accessResource={accessResource}
       enabled={agenda !== null}
       readUnavailable={error !== null || refreshError !== null}
+      visibleTasks={visibleTasks}
+      commandTasks={commandTasks}
     >
-    <InteractionScopeProvider>
-      <WorkItemKeyboardNavMount />
       <div className="today-page">
         <PageHeader
           title={strings.today}
@@ -444,7 +463,6 @@ export function TodayPage() {
         </div>
         <QuickAdd {...(scope === "work" ? { defaultScope: "work" as const } : {})} />
       </div>
-    </InteractionScopeProvider>
-    </ViewCompletionNotice>
+    </InteractiveWorkItemView>
   );
 }

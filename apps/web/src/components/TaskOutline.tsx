@@ -9,6 +9,7 @@ import { TaskRow } from "./TaskRow";
 import { ChildPolicyPrompt } from "./ChildPolicyPrompt";
 import { EmptyState } from "./AsyncStates";
 import type { AttentionTone } from "../lib/attentionTone";
+import { useViewChildPolicyHost, useViewCommandTasks } from "./InteractiveWorkItemView";
 
 export interface TaskOutlineProps {
   tasks: Task[];
@@ -73,6 +74,9 @@ export function TaskOutline({
   const taskActions = useTaskActions();
   const commandEligibility = useTaskCommandEligibility();
   const decisionOwner = useChildPolicyOwner();
+  const viewOwnsDecision = useViewChildPolicyHost();
+  const viewCommandTasks = useViewCommandTasks();
+  const effectiveCommandTasks = commandTasks ?? viewCommandTasks;
   const organize = useOutlineOrganize(tasks, organizable);
 
   const sorted = useMemo(() => orderTaskTree(organize.tasks, preserveRootOrder, compactDescendants), [organize.tasks, preserveRootOrder, compactDescendants]);
@@ -94,7 +98,7 @@ export function TaskOutline({
         {roots.map(task => {
           const row = <TaskRow task={task} parentTask={null} depth={0}
             showRevisitDate={showRevisitDate} compactDescendants={compactDescendants}
-            {...(commandTasks ? { commandTasks } : {})}
+            {...(effectiveCommandTasks ? { commandTasks: effectiveCommandTasks } : {})}
             {...(attentionTone ? { attentionTone } : {})}
             {...(attentionDate ? { attentionDate } : {})} />;
           return <OutlineOrganizeProvider key={task.id} value={actualIds.has(task.id) ? organize.value : null}>{row}</OutlineOrganizeProvider>;
@@ -116,7 +120,7 @@ export function TaskOutline({
       <p className="visually-hidden" role="status" aria-live="polite">
         {organize.announcement}
       </p>
-      {renderChildPolicyPrompt && taskActions.pendingTask &&
+      {renderChildPolicyPrompt && !viewOwnsDecision && taskActions.pendingTask &&
       taskActions.pendingDecisionOwner === decisionOwner &&
       taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) ? (
         <ChildPolicyPrompt

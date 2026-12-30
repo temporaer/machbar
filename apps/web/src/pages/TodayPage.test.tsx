@@ -415,6 +415,35 @@ describe("TodayPage", () => {
     expect(sourceSection).not.toBeInTheDocument();
   });
 
+  it("renders one child-policy decision across populated Today outlines", async () => {
+    const child = makeTask({ id: 9042, title: "Open child", parentTaskId: 9041 });
+    const parent = makeTask({
+      id: 9041,
+      title: "Parent in planned work",
+      children: [child],
+    });
+    const other = makeTask({ id: 9043, title: "Other Today work" });
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      planned: [parent],
+      unscheduled: [other],
+    });
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText(other.title)).toBeInTheDocument();
+    expect(document.querySelectorAll(".task-outline")).toHaveLength(2);
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+
+    const prompts = await screen.findAllByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    });
+    expect(prompts).toHaveLength(1);
+    expect(document.querySelectorAll(".sheet")).toHaveLength(1);
+    await userEvent.click(within(prompts[0]!).getByRole("button", { name: /^Abbrechen$/ }));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("regroups open children independently of a completed parent, menu open: %s", async openMenu => {
     const child = makeTask({ id: 9022, title: "Child left open", parentTaskId: 9021 });
     const parent = makeTask({ id: 9021, title: "Completed parent", children: [child] });
