@@ -103,7 +103,7 @@ function PaymentExitGuard({
   finish: (pending: PaymentExit) => void;
 }) {
   const strings = useStrings();
-  const blocker = useBlocker(true);
+  const blocker = useBlocker(!!editor?.dirty || !!editor?.saving);
   const [savingExit, setSavingExit] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const mounted = useRef(false);
