@@ -368,6 +368,59 @@ describe("MCP integration", () => {
     }
   });
 
+  it("does not revise legacy MCP payment details when remittance is omitted", async () => {
+    const member = await createMember();
+    const payment = {
+      recipient: "Synthetic MCP recipient",
+      iban: "DE89370400440532013000",
+      amountCents: 7400,
+      remittance: "",
+    };
+    const task = insertTestTask(ctx.handle.db, {
+      title: "Pay synthetic invoice",
+      sepaTransfer: JSON.stringify(payment),
+    });
+    const household = await connectMcp(member.id);
+    try {
+      const before = ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, task.id)).get()!;
+      const activityCount = ctx.handle.db.select().from(schema.activityEvents).all().length;
+      const update = await household.client.callTool({
+        name: "machbar_update_task",
+        arguments: {
+          taskId: task.id,
+          expectedRevision: before.revision,
+          sepaTransfer: {
+            recipient: payment.recipient,
+            iban: payment.iban,
+            amountCents: payment.amountCents,
+          },
+        },
+      });
+      expect(update.isError).not.toBe(true);
+
+      const after = ctx.handle.db.select().from(schema.workItems)
+        .where(eq(schema.workItems.id, task.id)).get()!;
+      expect(after.revision).toBe(before.revision);
+      expect(after.updatedAt).toBe(before.updatedAt);
+      expect(after.sepaTransfer).toBe(JSON.stringify(payment));
+      expect(ctx.handle.db.select().from(schema.activityEvents).all()).toHaveLength(activityCount);
+      const read = await household.client.callTool({
+        name: "machbar_get_task",
+        arguments: { taskId: task.id },
+      });
+      expect(read.structuredContent).toEqual({
+        result: expect.objectContaining({
+          revision: before.revision,
+          sepaTransfer: payment,
+        }),
+      });
+    } finally {
+      await household.client.close();
+      await household.server.close();
+    }
+  });
+
   it("replaces and clears notes without losing other content or accepting stale revisions", async () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, { title: "Material", taskKind: "reference", notes: "Original" });

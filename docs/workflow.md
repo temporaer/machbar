@@ -150,7 +150,8 @@ IBAN country layouts follow the SWIFT ISO 13616 registry Release 103, with
 canonical check digits and checksum validation. BIC country codes use the
 assigned ISO 3166-1 alpha-2 set; this does not verify a bank or account.
 Invalid saved payment details cannot be copied or exported and can be edited
-or cleared.
+or cleared. An empty remittance and an omitted remittance are treated as the
+same value when detecting payment changes.
 When a task becomes a project, its payment moves to one retained action.
 If the task changes during payment editing, the draft remains visible and must
 be explicitly discarded and reloaded before another save.

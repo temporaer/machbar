@@ -998,7 +998,16 @@ export function updateTask(
       const sepaTransfer = input.sepaTransfer === null
         ? null
         : normalizeSepaTransfer(input.sepaTransfer);
-      if (JSON.stringify(sepaTransfer) !== JSON.stringify(currentTask.sepaTransfer)) {
+      const comparablePayment = (payment: SepaTransfer | null) =>
+        payment === null ? null : Object.fromEntries(
+          Object.entries(payment)
+            .filter(([key, value]) => key !== "remittance" || value !== "")
+            .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0),
+        );
+      if (
+        JSON.stringify(comparablePayment(sepaTransfer)) !==
+        JSON.stringify(comparablePayment(currentTask.sepaTransfer))
+      ) {
         patch.sepaTransfer = sepaTransfer === null ? null : JSON.stringify(sepaTransfer);
         changedFields.push("sepaTransfer");
       }
