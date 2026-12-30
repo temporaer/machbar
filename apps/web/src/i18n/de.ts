@@ -689,6 +689,7 @@ const extra = {
   sepaEdit: "Zahlungsdaten bearbeiten",
   sepaSave: "Zahlungsdaten speichern",
   sepaStaleDraft: "Diese Aufgabe wurde während der Bearbeitung geändert. Dein Entwurf wurde nicht gespeichert.",
+  sepaSavedAwaitingRead: "Zahlungsdaten gespeichert. Die aktualisierte Aufgabe wird abgewartet; bei einem Lesefehler erneut laden.",
   sepaReloadDraft: "Entwurf verwerfen und Zahlungsdaten neu laden",
   sepaCancel: "Abbrechen",
   sepaShowDetails: "Zahlungsdetails anzeigen",

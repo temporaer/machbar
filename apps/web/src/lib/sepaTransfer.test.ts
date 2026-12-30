@@ -20,7 +20,7 @@ function ibanFor(countryCode: string, bankAndAccount: string): string {
 
 const transfer: SepaTransfer = {
   recipient: "Muster Empfänger",
-  iban: ibanFor("DE", "370400440532013000"),
+  iban: ibanFor("DE", "000000000000000000"),
   amountCents: 12345,
   remittance: "Rechnung Ä-17",
 };
@@ -30,17 +30,17 @@ describe("SEPA transfer validation and EPC payload", () => {
     const result = validateSepaTransfer({
       ...transfer,
       iban: ` ${transfer.iban.slice(0, 4)} ${transfer.iban.slice(4)} `,
-      bic: "COBADEFF",
+      bic: "TESTDEXX",
     });
 
-    expect(result).toEqual({ ...transfer, bic: "COBADEFF" });
+    expect(result).toEqual({ ...transfer, bic: "TESTDEXX" });
     expect(buildEpcTransferPayload(result)).toBe(
       [
         "BCD",
         "002",
         "1",
         "SCT",
-        "COBADEFF",
+        "TESTDEXX",
         "Muster Empfänger",
         transfer.iban,
         "EUR123.45",
@@ -120,7 +120,7 @@ describe("SEPA transfer validation and EPC payload", () => {
   });
 
   it.each([
-    ["invalid checksum", { ...transfer, iban: "DE89370400440532013001" }],
+    ["invalid checksum", { ...transfer, iban: "DE36000000000000000001" }],
     ["wrong country length", { ...transfer, iban: "DE89" + "3".repeat(16) }],
     ["invalid amount", { ...transfer, amountCents: 0 }],
     ["fractional cents", { ...transfer, amountCents: 1.5 }],
@@ -130,7 +130,7 @@ describe("SEPA transfer validation and EPC payload", () => {
     ["line separator", { ...transfer, remittance: "first\nsecond" }],
     ["control character", { ...transfer, recipient: "Test\u0000Person" }],
     ["payload over 331 UTF-8 bytes", { ...transfer, remittance: "ü".repeat(140) }],
-    ["invalid BIC length", { ...transfer, bic: "COBADEFFX" }],
+    ["invalid BIC length", { ...transfer, bic: "TESTDEXXX" }],
     ["missing BIC outside the EEA", {
       recipient: transfer.recipient,
       iban: ibanFor("CH", "00000000000000000"),

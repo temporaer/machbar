@@ -2425,6 +2425,42 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
       image.height,
     );
     expect(decoded?.data).toBe("BCD\n002\n1\nSCT\nTESTDEXX\nSynthetic Example\nDE36000000000000000000\nEUR123.46\n\n\nRechnung Ä-18");
+
+    let failReads = false;
+    await page.route(`**/api/tasks/${created.id}`, async route => {
+      if (failReads && route.request().method() === "GET") {
+        await route.fulfill({ status: 503, json: { error: { code: "service_unavailable", message: "Synthetic read failure" } } });
+      } else {
+        await route.continue();
+      }
+    });
+    for (const clear of [false, true]) {
+      await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
+      if (clear) {
+        for (const label of ["Empfänger", "IBAN", "BIC (optional)", "Betrag in EUR", "Verwendungszweck"]) {
+          await payment.getByRole("textbox", { name: label, exact: true }).fill("");
+        }
+      } else {
+        await payment.getByLabel("Betrag in EUR", { exact: true }).fill("0");
+        await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+        await expect(payment.getByRole("alert")).toBeVisible();
+        expect((await (await page.request.get(`/api/tasks/${created.id}`)).json()).revision).toBe(current.revision);
+        await payment.getByLabel("Betrag in EUR", { exact: true }).fill("124.00");
+      }
+      failReads = true;
+      const patch = page.waitForResponse(response => new URL(response.url()).pathname === `/api/tasks/${created.id}` && response.request().method() === "PATCH");
+      await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
+      expect((await patch).status()).toBe(200);
+      await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
+      await expect(payment.getByText("Zahlungsdaten gespeichert.", { exact: false })).toBeVisible();
+      await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
+      await expect(payment.getByRole("button", { name: "PNG speichern" })).toHaveCount(0);
+      await expect(payment.getByText("Synthetic Example")).toHaveCount(0);
+      failReads = false;
+      await detail.getByRole("button", { name: "Erneut versuchen" }).click();
+      if (clear) await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
+      else await expect(payment).toContainText("124,00");
+    }
   } finally {
     for (const id of createdIds) await page.request.delete(`/api/tasks/${id}`);
   }

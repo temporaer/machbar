@@ -231,7 +231,7 @@ describe("MCP integration", () => {
   it("creates and edits SEPA details via task MCP tools and only exposes them in authorized task reads", async () => {
     const member = await createMember();
     const workOwner = await createMember("Work owner");
-    const bankAndAccount = "370400440532013000";
+    const bankAndAccount = "000000000000000000";
     const numeric = `${bankAndAccount}DE00`.replace(/[A-Z]/g, (letter) =>
       String(letter.charCodeAt(0) - 55),
     );

@@ -80,7 +80,7 @@ describe("task kind (reference/material nodes)", () => {
   });
 
   it("persists, reads, edits, and clears validated SEPA details through revision-checked task mutations", async () => {
-    const bankAndAccount = "370400440532013000";
+    const bankAndAccount = "000000000000000000";
     const rearranged = `${bankAndAccount}DE00`;
     const numeric = rearranged.replace(/[A-Z]/g, (letter) =>
       String(letter.charCodeAt(0) - 55),

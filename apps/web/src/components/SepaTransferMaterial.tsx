@@ -95,12 +95,13 @@ export function SepaTransferMaterial({
   transfer: SepaTransfer | null;
   revision: number;
   disabled?: boolean;
-  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<unknown>;
+  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<{ revision: number }>;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
   const [editing, setEditing] = useState(false);
   const [baselineRevision, setBaselineRevision] = useState(revision);
+  const [committedRevision, setCommittedRevision] = useState(0);
   const [conflicted, setConflicted] = useState(false);
   const [draft, setDraft] = useState(() => draftFromSepaTransfer(transfer));
   const [saving, setSaving] = useState(false);
@@ -115,12 +116,14 @@ export function SepaTransferMaterial({
   const payloadToken = useMemo(() => ({}), [payload]);
   const currentPayloadToken = useRef(payloadToken);
   currentPayloadToken.current = payloadToken;
+  const exportGeneration = useRef(0);
   const active = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
     return () => { active.current = false; };
   }, []);
   const stale = editing && (baselineRevision !== revision || conflicted);
+  const awaitingRead = revision < committedRevision;
   useEffect(() => {
     setCodeUrl(null);
     setCodeOpen(false);
@@ -142,6 +145,7 @@ export function SepaTransferMaterial({
   }, [codeOpen, payload, strings]);
 
   const beginEdit = () => {
+    exportGeneration.current += 1;
     setDraft(draftFromSepaTransfer(transfer));
     setError(null);
     setBaselineRevision(revision);
@@ -167,8 +171,10 @@ export function SepaTransferMaterial({
     setSaving(true);
     setError(null);
     try {
-      await onSave(value, baselineRevision);
+      const committed = await onSave(value, baselineRevision);
       if (!active.current) return;
+      exportGeneration.current += 1;
+      setCommittedRevision((current) => Math.max(current, committed.revision));
       setDraft(draftFromSepaTransfer(value));
       setCodeUrl(null);
       setCodeOpen(false);
@@ -195,13 +201,15 @@ export function SepaTransferMaterial({
     <section className="section sepa-transfer" aria-label={strings.sepaTransferTitle}>
       <div className="row-between">
         <h2 className="section-title">{strings.sepaTransferTitle}</h2>
-        {!editing ? (
+        {!editing && !awaitingRead ? (
           <button type="button" className="btn btn-sm" disabled={disabled} onClick={beginEdit}>
             {transfer ? strings.sepaEdit : strings.sepaTransferAdd}
           </button>
         ) : null}
       </div>
-      {editing ? (
+      {awaitingRead ? (
+        <p role="status">{strings.sepaSavedAwaitingRead}</p>
+      ) : editing ? (
         <div className="stack">
           <SepaTransferFields draft={draft} disabled={saving || disabled} onChange={setDraft} />
           {stale ? <p role="alert" className="capture-error">{strings.sepaStaleDraft}</p> : null}
@@ -259,8 +267,9 @@ export function SepaTransferMaterial({
             </button>
             <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => {
               const exportToken = payloadToken;
+              const generation = exportGeneration.current;
               void exportPng(transfer).then((blob) => {
-                if (!active.current || currentPayloadToken.current !== exportToken) return;
+                if (!active.current || currentPayloadToken.current !== exportToken || exportGeneration.current !== generation) return;
                 const url = URL.createObjectURL(blob);
                 const anchor = document.createElement("a");
                 const name = transfer.recipient.normalize("NFKD")
@@ -273,7 +282,7 @@ export function SepaTransferMaterial({
                 anchor.click();
                 window.setTimeout(() => URL.revokeObjectURL(url), 1000);
               }).catch((cause: unknown) => {
-                if (active.current && currentPayloadToken.current === exportToken) setError(localizedErrorMessage(cause, strings));
+                if (active.current && currentPayloadToken.current === exportToken && exportGeneration.current === generation) setError(localizedErrorMessage(cause, strings));
               });
             }}>
               {strings.sepaDownloadPng}
@@ -284,7 +293,7 @@ export function SepaTransferMaterial({
       ) : (
         <p className="text-muted">{strings.sepaTransferEmpty}</p>
       )}
-      {codeOpen ? (
+      {codeOpen && !awaitingRead ? (
         <BottomSheet
           title={strings.sepaShowCode}
           labelledBy="sepa-code-title"

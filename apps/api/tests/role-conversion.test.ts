@@ -53,6 +53,19 @@ describe("task <-> story role conversion", () => {
     expect(after.json().sepaTransfer).toEqual(payment);
   });
 
+  it("keeps the retained payment when deleting a converted project without its tasks", async () => {
+    const payment = { recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 500 };
+    const created = (await post("/api/tasks", { title: "Payment", status: "captured", sepaTransfer: payment })).json();
+    const converted = await post(`/api/tasks/${created.id}/convert-to-story`, { status: "backlog", expectedRevision: created.revision });
+    expect(converted.statusCode, converted.body).toBe(201);
+    const retained = ctx.handle.db.select().from(schema.workItems).all().find(row => row.sepaTransfer !== null)!;
+    const deleted = await ctx.app.inject({ method: "DELETE", url: `/api/projects/${created.id}` });
+    expect(deleted.statusCode, deleted.body).toBe(204);
+    const loaded = await ctx.app.inject({ method: "GET", url: `/api/tasks/${retained.id}` });
+    expect(loaded.statusCode).toBe(200);
+    expect(loaded.json()).toMatchObject({ sepaTransfer: payment, projectId: null, parentTaskId: null });
+  });
+
   it("keeps the preserved action durably private", async () => {
     const owner = (await post("/api/members", { name: "Owner" })).json();
     const other = (await post("/api/members", { name: "Other" })).json();
