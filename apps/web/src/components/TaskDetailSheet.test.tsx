@@ -2375,6 +2375,235 @@ describe("TaskDetailSheet", () => {
     );
   });
 
+  it("uses each confirmed detail-edit receipt for the next dirty editor", async () => {
+    const task = makeTask({
+      id: 461,
+      title: "Shared edit session",
+      notes: "Original notes",
+      sepaTransfer: {
+        recipient: "Original recipient",
+        iban: "DE36000000000000000000",
+        amountCents: 123,
+        remittance: "Original remittance",
+      },
+    });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask
+      .mockResolvedValueOnce({
+        ...task,
+        sepaTransfer: { ...task.sepaTransfer!, recipient: "Updated recipient" },
+        revision: 2,
+      })
+      .mockResolvedValueOnce({
+        ...task,
+        title: "Updated title",
+        sepaTransfer: { ...task.sepaTransfer!, recipient: "Updated recipient" },
+        revision: 3,
+      })
+      .mockResolvedValueOnce({
+        ...task,
+        title: "Updated title",
+        notes: "Updated notes",
+        sepaTransfer: { ...task.sepaTransfer!, recipient: "Updated recipient" },
+        revision: 4,
+      });
+
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Updated title");
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Updated notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Updated recipient");
+
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaSave }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(1, task.id, {
+      sepaTransfer: { ...task.sepaTransfer!, recipient: "Updated recipient" },
+      expectedRevision: task.revision,
+    }));
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      title: "Updated title",
+      expectedRevision: 2,
+    }));
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(3, task.id, {
+      notes: "Updated notes",
+      expectedRevision: 3,
+    }));
+  });
+
+  it("retires sibling drafts when one detail edit loses write access", async () => {
+    const task = makeTask({
+      id: 462,
+      title: "Access retirement",
+      notes: "Original notes",
+      sepaTransfer: {
+        recipient: "Original recipient",
+        iban: "DE36000000000000000000",
+        amountCents: 123,
+        remittance: "Original remittance",
+      },
+    });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask
+      .mockRejectedValueOnce(Object.assign(new Error("Access denied"), { name: "ApiError", status: 403 }))
+      .mockResolvedValueOnce({ ...task, title: "Fresh authorized edit", revision: 2 });
+
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Private title draft");
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Private notes draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Private payment draft");
+
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Titel")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Notizen")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(strings.sepaRecipient)).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { name: task.title, level: 1 })).toBeVisible();
+    expect(screen.getByText(task.notes)).toBeVisible();
+    expect(screen.queryByText("Private payment draft")).not.toBeInTheDocument();
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+
+    const freshTitle = await openTitleEditor();
+    expect(freshTitle).toHaveValue(task.title);
+    await userEvent.clear(freshTitle);
+    await userEvent.type(freshTitle, "Fresh authorized edit");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(task.id, {
+      title: "Fresh authorized edit",
+      expectedRevision: task.revision,
+    }));
+  });
+
+  it("retires text drafts when the payment editor loses write access", async () => {
+    const task = makeTask({
+      id: 465,
+      title: "Payment access retirement",
+      notes: "Original notes",
+      sepaTransfer: {
+        recipient: "Original recipient",
+        iban: "DE36000000000000000000",
+        amountCents: 123,
+        remittance: "Original remittance",
+      },
+    });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(
+      Object.assign(new Error("Access denied"), { name: "ApiError", status: 403 }),
+    );
+
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Private notes draft");
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Private title draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Private payment draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaSave }));
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Titel")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Notizen")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(strings.sepaRecipient)).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { name: task.title, level: 1 })).toBeVisible();
+    expect(screen.getByText(task.notes)).toBeVisible();
+    expect(screen.queryByText("Private payment draft")).not.toBeInTheDocument();
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a retired detail opening advance the replacement session revision", async () => {
+    const first = makeTask({ id: 463, title: "First opening", revision: 1 });
+    const second = makeTask({ id: 464, title: "Second opening", revision: 7 });
+    mockedApi.getTask.mockImplementation(async (id) => id === first.id ? first : second);
+    let resolveFirst!: (task: typeof first) => void;
+    const heldFirst = new Promise<typeof first>((resolve) => { resolveFirst = resolve; });
+    mockedApi.updateTask
+      .mockImplementationOnce(() => heldFirst)
+      .mockResolvedValueOnce({ ...second, title: "Second updated", revision: 8 });
+    function SwitchingOpener() {
+      const { open } = useTaskDetail();
+      return <button type="button" onClick={() => open(second.id)}>Open second</button>;
+    }
+
+    renderWithProviders(
+      <OpenerHarness taskId={first.id}>
+        <SwitchingOpener />
+        <TaskDetailSheet />
+        <TaskWorkflowHost />
+      </OpenerHarness>,
+    );
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(first.title);
+    const firstTitle = await openTitleEditor();
+    await userEvent.clear(firstTitle);
+    await userEvent.type(firstTitle, "Late first write");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(first.id, {
+      title: "Late first write",
+      expectedRevision: first.revision,
+    }));
+
+    await userEvent.click(screen.getByText("Open second"));
+    await waitForTaskTitle(second.title);
+    await act(async () => resolveFirst({ ...first, title: "Late first write", revision: 2 }));
+
+    const secondTitle = await openTitleEditor();
+    await userEvent.clear(secondTitle);
+    await userEvent.type(secondTitle, "Second updated");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(second.id, {
+      title: "Second updated",
+      expectedRevision: second.revision,
+    }));
+  });
+
+  it("keeps a text draft and its revision when the write has no confirmed receipt", async () => {
+    const task = makeTask({ id: 466, title: "Unconfirmed text", notes: "Original notes", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask
+      .mockResolvedValueOnce(undefined as unknown as typeof task)
+      .mockResolvedValueOnce({ ...task, notes: "Confirmed notes", revision: 2 });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Confirmed notes");
+
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(1, task.id, {
+      notes: "Confirmed notes",
+      expectedRevision: task.revision,
+    }));
+    expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Confirmed notes");
+
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      notes: "Confirmed notes",
+      expectedRevision: task.revision,
+    }));
+    await waitFor(() => expect(screen.queryByLabelText("Notizen")).not.toBeInTheDocument());
+  });
+
   it("lädt bei einem Versionskonflikt neu und behält den lokalen Entwurf", async () => {
     const original = makeTask({
       id: 60,

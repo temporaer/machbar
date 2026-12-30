@@ -1681,6 +1681,16 @@ project source from `effectiveOwnerSource`. Project ancestry appears once in
 clickable breadcrumbs, not as a second ownership/property control. Scheduled dates
 and deadlines have separate buttons and target the same planning draft.
 
+Within one task-detail opening, `useTaskDetailEditingSession` is the shared
+revision and callback-identity owner for title, notes, and SEPA writes. The
+editors retain their local drafts and presentations; each successful write
+returns an immutable receipt that advances the next sibling editor's expected
+revision. An external newer read is not silently adopted: text retry or the
+payment editor's explicit Reload rebases against that read. Replaced openings
+and access-denied writes retire pending callbacks and discard the other drafts;
+only a confirmed commit closes the corresponding editor or allows a guarded
+task action to continue.
+
 `DetailPropertyPill` remains the shared current-value control. Detail summary
 CSS makes it quiet and wraps long values while keeping 44px touch targets;
 focused editors retain their existing presentation. Every current value opens

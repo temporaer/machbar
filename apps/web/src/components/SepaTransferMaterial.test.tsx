@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import QRCode from "qrcode";
 import { describe, expect, it, vi } from "vitest";
+import type { ComponentProps } from "react";
 import { LocaleProvider } from "../lib/locale";
+import { useTaskDetailEditingSession } from "../lib/taskDetailEditingSession";
+import { makeTask } from "../test/fixtures";
 import { SepaTransferMaterial } from "./SepaTransferMaterial";
 
 const transfer = {
@@ -11,12 +14,24 @@ const transfer = {
   remittance: "Initial",
 };
 
+type SessionBoundProps = Omit<ComponentProps<typeof SepaTransferMaterial>, "session">;
+
+function SessionBoundSepaTransferMaterial(props: SessionBoundProps) {
+  const session = useTaskDetailEditingSession({
+    taskId: 1,
+    openingId: 1,
+    memberId: null,
+    readRevision: props.revision,
+  });
+  return <SepaTransferMaterial {...props} session={session} />;
+}
+
 describe("SEPA material editing", () => {
   it.each([401, 403, 404])("retires a rejected draft after save returns %s even if the transfer stays readable", async status => {
     const cause = Object.assign(new Error("Access denied"), { name: "ApiError", status });
     const onSave = vi.fn().mockRejectedValue(cause);
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
+      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
     </LocaleProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
     fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Rejected draft" } });
@@ -32,7 +47,7 @@ describe("SEPA material editing", () => {
       name: "ApiError", status, code: status === 409 ? "stale_write_conflict" : undefined,
     });
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn().mockRejectedValue(cause)} />
+      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn().mockRejectedValue(cause)} />
     </LocaleProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
     fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Keep draft" } });
@@ -44,7 +59,7 @@ describe("SEPA material editing", () => {
   it("keeps the draft when a successful save response has no usable revision", async () => {
     const onSave = vi.fn().mockResolvedValue({});
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
+      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
     </LocaleProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
     fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Keep until revision is known" } });
@@ -61,7 +76,7 @@ describe("SEPA material editing", () => {
     const qr = vi.spyOn(QRCode, "toDataURL").mockImplementation(() => Promise.resolve("data:image/png;base64,synthetic"));
     try {
       const material = (readUncertain: boolean, value = transfer) => <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={value} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+        <SessionBoundSepaTransferMaterial transfer={value} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
       </LocaleProvider>;
       const { rerender } = render(material(false));
       const details = screen.getByText("Show payment details").closest("details")!;
@@ -87,7 +102,7 @@ describe("SEPA material editing", () => {
     const qr = vi.spyOn(QRCode, "toDataURL").mockRejectedValue(new Error("QR generation failed"));
     try {
       render(<LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn()} />
+        <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn()} />
       </LocaleProvider>);
       fireEvent.click(screen.getByRole("button", { name: "Show GiroCode" }));
       const dialog = screen.getByRole("dialog");
@@ -101,7 +116,7 @@ describe("SEPA material editing", () => {
   it("keeps malformed stored details recoverable without exposing payment actions", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={{ ...transfer, iban: "DE58A00000000000000000" }} revision={1} onSave={onSave} />
+      <SessionBoundSepaTransferMaterial transfer={{ ...transfer, iban: "DE58A00000000000000000" }} revision={1} onSave={onSave} />
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
     expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
@@ -117,7 +132,7 @@ describe("SEPA material editing", () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const malformed = { ...transfer, recipient: { toString: null, valueOf: null }, amountCents: { toString: null, valueOf: null } } as unknown as typeof transfer;
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={malformed} revision={1} onSave={onSave} />
+      <SessionBoundSepaTransferMaterial transfer={malformed} revision={1} onSave={onSave} />
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
     fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
@@ -130,7 +145,7 @@ describe("SEPA material editing", () => {
 
   it("does not mistake a malformed falsy transported value for an absent transfer", () => {
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={false as unknown as typeof transfer} revision={1} onSave={vi.fn()} />
+      <SessionBoundSepaTransferMaterial transfer={false as unknown as typeof transfer} revision={1} onSave={vi.fn()} />
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
     expect(screen.getByRole("button", { name: "Edit payment details" })).toBeVisible();
@@ -144,7 +159,7 @@ describe("SEPA material editing", () => {
     ["Remittance information", "first\nsecond", /line breaks and control/i],
   ])("explains invalid %s without sending a write", (label, value, message) => {
     const onSave = vi.fn();
-    render(<LocaleProvider initialLocale="en"><SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} /></LocaleProvider>);
+    render(<LocaleProvider initialLocale="en"><SessionBoundSepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} /></LocaleProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
@@ -159,7 +174,7 @@ describe("SEPA material editing", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     try {
       render(<LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={{ ...transfer, recipient: "—", remittance: "—" }} revision={1} onSave={vi.fn()} />
+        <SessionBoundSepaTransferMaterial transfer={{ ...transfer, recipient: "—", remittance: "—" }} revision={1} onSave={vi.fn()} />
       </LocaleProvider>);
       fireEvent.click(screen.getByText("Show payment details"));
       expect(screen.getByRole("button", { name: "Copy BIC (optional)" })).toBeDisabled();
@@ -182,7 +197,7 @@ describe("SEPA material editing", () => {
     } });
     try {
       const material = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+        <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
       </LocaleProvider>;
       const { rerender } = render(material(false));
       fireEvent.click(screen.getByText("Show payment details"));
@@ -201,7 +216,7 @@ describe("SEPA material editing", () => {
 
   it("suppresses payment output while the canonical task read is uncertain", () => {
     const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
     </LocaleProvider>;
     const { rerender } = render(renderMaterial(false));
     expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
@@ -223,7 +238,7 @@ describe("SEPA material editing", () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     try {
       const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+        <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
       </LocaleProvider>;
       const { unmount, rerender } = render(renderMaterial(false));
       fireEvent.click(screen.getByRole("button", { name: "Save PNG" }));
@@ -249,10 +264,10 @@ describe("SEPA material editing", () => {
 
   it.each([false, true])("hides old payment until the committed update is read (clear=%s)", async clear => {
     const saved = clear ? null : { ...transfer, amountCents: 500 };
-    const onSave = vi.fn().mockResolvedValue({ id: 1, revision: 2, sepaTransfer: saved });
+    const onSave = vi.fn().mockResolvedValue(makeTask({ id: 1, revision: 2, sepaTransfer: saved }));
     const renderMaterial = (revision: number, value: typeof transfer | null, readUncertain = false) => (
       <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={value} revision={revision} readUncertain={readUncertain} onSave={onSave} />
+        <SessionBoundSepaTransferMaterial transfer={value} revision={revision} readUncertain={readUncertain} onSave={onSave} />
       </LocaleProvider>
     );
     const { rerender } = render(renderMaterial(1, transfer));
@@ -279,7 +294,7 @@ describe("SEPA material editing", () => {
     const onSave = vi.fn();
     const renderMaterial = (revision: number, value = transfer) => (
       <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={value} revision={revision} onSave={onSave} />
+        <SessionBoundSepaTransferMaterial transfer={value} revision={revision} onSave={onSave} />
       </LocaleProvider>
     );
     const { rerender } = render(renderMaterial(1));
@@ -298,7 +313,7 @@ describe("SEPA material editing", () => {
   it("retains a draft during an uncertain read and permits cancellation", () => {
     const onSave = vi.fn();
     const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
+      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
     </LocaleProvider>;
     const { rerender } = render(renderMaterial(false));
     fireEvent.click(screen.getByRole("button", { name: /edit/i }));
@@ -314,9 +329,9 @@ describe("SEPA material editing", () => {
   });
 
   it("does not describe a later failed remote read as a local save", async () => {
-    const onSave = vi.fn().mockResolvedValue({ revision: 2 });
+    const onSave = vi.fn().mockResolvedValue(makeTask({ id: 1, revision: 2 }));
     const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
+      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
     </LocaleProvider>;
     const { rerender } = render(renderMaterial(false));
     fireEvent.click(screen.getByRole("button", { name: /edit/i }));

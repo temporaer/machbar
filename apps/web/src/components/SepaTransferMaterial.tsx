@@ -4,8 +4,13 @@ import {
   buildEpcTransferPayload,
   validateSepaTransfer,
   type SepaTransfer,
+  type Task,
 } from "@machbar/shared";
 import { isReadAccessError, localizedErrorMessage } from "../lib/errorMessage";
+import type {
+  TaskDetailEditReceipt,
+  TaskDetailEditingSession,
+} from "../lib/taskDetailEditingSession";
 import { useLocale } from "../lib/locale";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
@@ -91,14 +96,15 @@ export interface SepaTransferEditorHandle {
   saving: boolean;
   /** A save was denied; the draft is gone and no exit may count it as saved. */
   retired: boolean;
-  lastSavedRevision: number | undefined;
-  save: () => Promise<{ saved: boolean; revision?: number }>;
+  lastSavedReceipt: TaskDetailEditReceipt | undefined;
+  save: () => Promise<{ saved: boolean; receipt?: TaskDetailEditReceipt }>;
   discard: () => void;
 }
 
 export function SepaTransferMaterial({
   transfer,
   revision,
+  session,
   readUncertain = false,
   disabled = false,
   onSave,
@@ -106,23 +112,22 @@ export function SepaTransferMaterial({
 }: {
   transfer: SepaTransfer | null;
   revision: number;
+  session: TaskDetailEditingSession;
   readUncertain?: boolean;
   disabled?: boolean;
-  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<unknown>;
+  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<Task | undefined>;
   onEditorChange?: (editor: SepaTransferEditorHandle | null) => void;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
   const [editing, setEditing] = useState(false);
-  const [baselineRevision, setBaselineRevision] = useState(revision);
   const [saved, setSaved] = useState(false);
-  const [conflicted, setConflicted] = useState(false);
   const [draft, setDraft] = useState(() => draftFromSepaTransfer(transfer));
   const [baselineDraft, setBaselineDraft] = useState(draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retired, setRetired] = useState(false);
-  const lastSavedRevision = useRef<number | null>(null);
+  const lastSavedReceipt = useRef<TaskDetailEditReceipt | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -150,7 +155,10 @@ export function SepaTransferMaterial({
     active.current = true;
     return () => { active.current = false; };
   }, []);
-  const stale = editing && (baselineRevision !== revision || conflicted);
+  const sessionRetired = session.retired;
+  const baselineRevision = session.revision ?? revision;
+  const stale = editing && (session.conflicted || sessionRetired ||
+    (session.revision !== null && revision > session.revision));
   useEffect(() => {
     if (!readUncertain) setSaved(false);
     setCopied(null);
@@ -164,6 +172,14 @@ export function SepaTransferMaterial({
   useEffect(() => {
     if (!editing) setDraft(draftFromSepaTransfer(transfer));
   }, [transfer]);
+  useEffect(() => {
+    if (!sessionRetired) return;
+    lastSavedReceipt.current = null;
+    setDraft(draftFromSepaTransfer(transfer));
+    setBaselineDraft(draftFromSepaTransfer(transfer));
+    setEditing(false);
+    setRetired(true);
+  }, [sessionRetired, transfer]);
   useEffect(() => {
     let active = true;
     setCodeUrl(null);
@@ -181,33 +197,32 @@ export function SepaTransferMaterial({
   }, [codeOpen, payload, readUncertain, strings]);
 
   const beginEdit = () => {
+    if (!session.begin()) return;
     exportGeneration.current += 1;
-    lastSavedRevision.current = null;
+    lastSavedReceipt.current = null;
     setRetired(false);
     setCopied(null);
     setDraft(draftFromSepaTransfer(transfer));
     setBaselineDraft(draftFromSepaTransfer(transfer));
     setError(null);
-    setBaselineRevision(revision);
-    setConflicted(false);
     setCodeOpen(false);
     setEditing(true);
   };
   const cancelEdit = () => {
-    lastSavedRevision.current = null;
+    lastSavedReceipt.current = null;
     setDraft(draftFromSepaTransfer(transfer));
     setError(null);
-    setConflicted(false);
+    session.rebaseToRead();
     setEditing(false);
   };
   const isDirty = () => editing && (Object.keys(draft) as (keyof typeof draft)[])
     .some((key) => draft[key] !== baselineDraft[key]);
   const priorSaveOutcome = () => ({
     saved: true,
-    ...(lastSavedRevision.current !== null ? { revision: lastSavedRevision.current } : {}),
+    ...(lastSavedReceipt.current !== null ? { receipt: lastSavedReceipt.current } : {}),
   });
-  const save = async (): Promise<{ saved: boolean; revision?: number }> => {
-    if (retired) return { saved: false };
+  const save = async (): Promise<{ saved: boolean; receipt?: TaskDetailEditReceipt }> => {
+    if (retired || sessionRetired) return { saved: false };
     if (!editing) return priorSaveOutcome();
     if (saving || stale || disabled || readUncertain) return { saved: false };
     let value: SepaTransfer | null;
@@ -220,32 +235,29 @@ export function SepaTransferMaterial({
     setSaving(true);
     setError(null);
     try {
-      const result = await onSave(value, baselineRevision);
+      const result = await session.commit((expectedRevision) => onSave(value, expectedRevision));
       if (!active.current) return { saved: false };
-      const revision = result && typeof result === "object" && "revision" in result &&
-        typeof result.revision === "number" && Number.isSafeInteger(result.revision) && result.revision >= 0
-        ? result.revision : undefined;
-      if (revision === undefined) {
+      if (result.kind === "retired") return { saved: false };
+      if (result.kind !== "committed" || result.receipt.sessionId !== session.sessionId) {
         setError(strings.sepaExitSaveFailed);
         return { saved: false };
       }
-      lastSavedRevision.current = revision;
+      const receipt = result.receipt;
+      lastSavedReceipt.current = receipt;
       exportGeneration.current += 1;
       setSaved(currentReadUncertain.current);
       setDraft(draftFromSepaTransfer(value));
       setCodeUrl(null);
       setCodeOpen(false);
       setEditing(false);
-      return { saved: true, revision };
+      return { saved: true, receipt };
     } catch (cause) {
       if (!active.current) return { saved: false };
       if (isReadAccessError(cause)) {
         setDraft(draftFromSepaTransfer(transfer));
-        setConflicted(false);
         setEditing(false);
         setRetired(true);
       }
-      if (cause instanceof Error && (cause as Error & { code?: string }).code === "stale_write_conflict") setConflicted(true);
       setError(sepaValidationMessage(cause, strings));
       return { saved: false };
     } finally {
@@ -259,7 +271,7 @@ export function SepaTransferMaterial({
     dirty,
     saving,
     retired,
-    get lastSavedRevision() { return lastSavedRevision.current ?? undefined; },
+    get lastSavedReceipt() { return lastSavedReceipt.current ?? undefined; },
     save: () => editorOperations.current.save(),
     discard: () => editorOperations.current.discard(),
   }), [dirty, saving, retired]);
@@ -300,11 +312,10 @@ export function SepaTransferMaterial({
             <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled || stale || readUncertain} onClick={() => void save()}>
               {strings.sepaSave}
             </button>
-            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain || (conflicted && revision === baselineRevision)} onClick={() => {
+            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain || (session.conflicted && revision <= baselineRevision)} onClick={() => {
+              if (!session.rebaseToRead()) return;
               setDraft(draftFromSepaTransfer(transfer));
               setBaselineDraft(draftFromSepaTransfer(transfer));
-              setBaselineRevision(revision);
-              setConflicted(false);
               setError(null);
             }}>{strings.sepaReloadDraft}</button> : null}
             <button type="button" className="btn btn-sm" disabled={saving} onClick={cancelEdit}>
