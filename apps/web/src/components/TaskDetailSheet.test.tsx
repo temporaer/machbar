@@ -1924,7 +1924,7 @@ describe("TaskDetailSheet", () => {
     await userEvent.click(within(statuses).getByRole("button", { name: strings.completeTaskAction }));
 
     await waitFor(() =>
-      expect(mockedApi.completeTask).toHaveBeenCalledWith(46, "leave_open", undefined, 1),
+      expect(mockedApi.completeTask).toHaveBeenCalledWith(46, undefined, undefined, 1),
     );
     expect(mockedApi.updateTask).not.toHaveBeenCalledWith(
       46,

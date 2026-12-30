@@ -476,7 +476,7 @@ describe("TaskOutline Ziehen und Umbauen", () => {
 
     expect(mockedApi.completeTask).toHaveBeenCalledWith(
       1,
-      "leave_open",
+      undefined,
       undefined,
       1,
     );
@@ -634,7 +634,7 @@ describe("TaskOutline Ziehen und Umbauen", () => {
     await waitFor(() =>
       expect(mockedApi.completeTask).toHaveBeenCalledWith(
         1,
-        "leave_open",
+        undefined,
         undefined,
         1,
       ),
@@ -661,7 +661,7 @@ describe("TaskOutline Ziehen und Umbauen", () => {
     await waitFor(() =>
       expect(mockedApi.completeTask).toHaveBeenCalledWith(
         1,
-        "leave_open",
+        undefined,
         undefined,
         1,
       ),
