@@ -125,8 +125,8 @@ function DetailExitGuard({
     if (editor?.dirty || editor?.saving || textDirty || textSaving) event.preventDefault();
   });
   useEffect(() => {
-    if (blocker.state === "blocked" && !pending && !editor?.retired) setPending({ kind: "navigation" });
-  }, [blocker.state, editor?.retired, pending, setPending, textDirty, textSaving]);
+    if (blocker.state === "blocked" && !pending && !textRetired) setPending({ kind: "navigation" });
+  }, [blocker.state, textRetired, pending, setPending, textDirty, textSaving]);
   const cancelExit = () => {
     setSaveFailed(false);
     if (pending?.kind === "action") pending.cancel?.();
@@ -139,8 +139,8 @@ function DetailExitGuard({
   };
   // A denied write retires the decision even though the task stays readable.
   useLayoutEffect(() => {
-    if ((editor?.retired || textRetired) && pending) cancelExit();
-  }, [editor, textRetired, pending]);
+    if (textRetired && pending) cancelExit();
+  }, [textRetired, pending]);
   const proceed = (receipt?: TaskDetailEditReceipt) => {
     if (!pending) return;
     if (pending.kind === "navigation" && blocker.state === "blocked") {

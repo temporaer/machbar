@@ -2871,6 +2871,7 @@ describe("TaskDetailSheet", () => {
         remittance: "Original remittance",
       },
     });
+
     mockedApi.getTask.mockResolvedValue(task);
     mockedApi.updateTask.mockRejectedValueOnce(
       Object.assign(new Error("Access denied"), { name: "ApiError", status: 403 }),
@@ -2898,6 +2899,31 @@ describe("TaskDetailSheet", () => {
     expect(screen.getByText(task.notes)).toBeVisible();
     expect(screen.queryByText("Private payment draft")).not.toBeInTheDocument();
     expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["navigation", "close"] as const)("guards a fresh text draft after a denied payment write on %s", async exit => {
+    const task = makeTask({ id: 521, title: "Recovered draft", sepaTransfer: {
+      recipient: "Example", iban: "DE36000000000000000000", amountCents: 123,
+    } });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 }));
+    function Navigate() {
+      const navigate = useNavigate();
+      return <button onClick={() => navigate("/elsewhere")}>Navigate away</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><Navigate /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Denied edit" } });
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaSave }));
+    await waitFor(() => expect(screen.queryByLabelText(strings.sepaRecipient)).not.toBeInTheDocument());
+    await userEvent.type(await openTitleEditor(), " fresh draft");
+    if (exit === "navigation") fireEvent.click(screen.getByText("Navigate away"));
+    else fireEvent.click(within(screen.getByRole("dialog", { name: strings.taskDetails })).getByRole("button", { name: strings.close }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByLabelText(strings.title)).toHaveValue(`${task.title} fresh draft`);
   });
 
   it("does not let a retired detail opening advance the replacement session revision", async () => {
