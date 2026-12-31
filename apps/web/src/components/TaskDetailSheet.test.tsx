@@ -3558,6 +3558,90 @@ describe("TaskDetailSheet", () => {
     expect(screen.getByLabelText("Titel")).toHaveValue("Existing title changed");
   });
 
+  it.each(["title", "notes"] as const)("retries a conflicted %s only explicitly after a compatible read", async (field) => {
+    const original = makeTask({ id: 601, revision: 1, title: "Original title", notes: "Original notes" });
+    const remote = { ...original, revision: 2, priority: 2 };
+    mockedApi.getTask.mockResolvedValueOnce(original).mockResolvedValue(remote);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("stale"), {
+      name: "ApiError", code: "stale_write_conflict",
+    })).mockResolvedValue({ ...remote, [field]: "Local draft", revision: 3 });
+    renderSheet(original.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(original.title);
+    if (field === "title") {
+      const input = await openTitleEditor();
+      await userEvent.clear(input);
+      await userEvent.type(input, "Local draft");
+    } else {
+      setMarkdownValue(await openNotesEditor(), "Local draft");
+    }
+    const save = () => screen.getByRole("button", { name: field === "title" ? strings.save : strings.saveNotes });
+    await userEvent.click(save());
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    await userEvent.click(save());
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, original.id, {
+      [field]: "Local draft", expectedRevision: remote.revision,
+    }));
+  });
+
+  it("keeps a conflicted draft disabled until a failed refresh is retried", async () => {
+    const original = makeTask({ id: 602, revision: 1, title: "Original title" });
+    const remote = { ...original, revision: 2, priority: 2 };
+    let recover = false;
+    mockedApi.getTask.mockResolvedValueOnce(original).mockImplementation(async () => {
+      if (!recover) throw new Error("offline");
+      return remote;
+    });
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("stale"), {
+      name: "ApiError", code: "stale_write_conflict",
+    })).mockResolvedValue({ ...remote, title: "Local title", revision: 3 });
+    renderSheet(original.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(original.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Local title");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await screen.findByText(strings.textConflictReadNeeded);
+    await waitFor(() => expect(screen.getByRole("button", { name: strings.retry })).toBeEnabled());
+    expect(screen.getByRole("button", { name: strings.save })).toBeDisabled();
+    expect(title).toHaveValue("Local title");
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    recover = true;
+    await userEvent.click(screen.getByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(screen.getByRole("button", { name: strings.save })).toBeEnabled());
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, original.id, {
+      title: "Local title", expectedRevision: remote.revision,
+    }));
+  });
+
+  it("does not promote a dirty sibling when recovering a compatible notes conflict", async () => {
+    const original = makeTask({ id: 603, revision: 1, title: "Original title", notes: "Original notes" });
+    const remote = { ...original, revision: 2, title: "Remote title" };
+    mockedApi.getTask.mockResolvedValueOnce(original).mockResolvedValue(remote);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("stale"), {
+      name: "ApiError", code: "stale_write_conflict",
+    })).mockResolvedValue({ ...remote, notes: "Local notes", revision: 3 });
+    renderSheet(original.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(original.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    setMarkdownValue(await openNotesEditor(), "Local notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, original.id, {
+      notes: "Local notes", expectedRevision: remote.revision,
+    }));
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(3, original.id, {
+      title: "Original title draft", expectedRevision: original.revision,
+    }));
+  });
+
   it("lädt bei einem Versionskonflikt neu und lehnt einen automatischen Retry ab", async () => {
     const original = makeTask({
       id: 60,
@@ -3599,14 +3683,14 @@ describe("TaskDetailSheet", () => {
       }),
     );
 
-    await screen.findByText(
-      "Dieser Eintrag wurde auf einem anderen Gerät geändert. Die neueste Version wurde geladen und dein Entwurf beibehalten.",
-    );
+    await screen.findByText(strings.textConflictOccurred);
     await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
     expect(
       screen.getByText("Remote umbenannt", { selector: "h1" }),
     ).toBeInTheDocument();
     expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Mein lokaler Entwurf");
+    expect(screen.getByText(strings.textConflictChanged)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: strings.saveNotes })).toBeDisabled();
     await userEvent.click(
       screen.getByRole("button", {
         name: "Notizen speichern",
@@ -3614,6 +3698,8 @@ describe("TaskDetailSheet", () => {
     );
     await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
     expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("Mein lokaler Entwurf");
+    await userEvent.click(screen.getByRole("button", { name: strings.cancel }));
+    expect(markdownValue(await openNotesEditor())).toBe(remote.notes);
   });
 
   it("disables notes Save again when the draft returns to its baseline", async () => {

@@ -310,6 +310,7 @@ function TaskDetailSheetContent() {
   const [textFieldsBaseline, setTextFieldsBaseline] = useState<TextFieldsSnapshot | null>(null);
   const [savingTextFields, setSavingTextFields] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const textConflictsRef = useRef<{ title: symbol | null; notes: symbol | null }>({ title: null, notes: null });
   const [criteriaError, setCriteriaError] = useState<string | null>(null);
   const [titleEditing, setTitleEditing] = useState(false);
   const [notesEditing, setNotesEditing] = useState(false);
@@ -358,9 +359,10 @@ function TaskDetailSheetContent() {
       if (!openTaskId) return null;
       const retiredSession = detailEditSessionRef.current;
       const recoveredSessionId = retiredSession?.retired ? retiredSession.sessionId : null;
+      const textConflicts = { ...textConflictsRef.current };
       try {
         const task = await api.getTask(openTaskId);
-        return { task, recoveredSessionId };
+        return { task, recoveredSessionId, textConflicts };
       } catch (cause) {
         const session = detailEditSessionRef.current;
         const sessionId = session?.sessionId;
@@ -399,6 +401,7 @@ function TaskDetailSheetContent() {
   const contentOpeningRef = useRef(0);
   useEffect(() => {
     contentOpeningRef.current += 1;
+    textConflictsRef.current = { title: null, notes: null };
     setSavingTextFields(false);
     setClassificationBusy(false);
     setCriteriaError(null);
@@ -631,6 +634,14 @@ function TaskDetailSheetContent() {
   textDirtyRef.current = (titleEditing || notesEditing) && contentDirty && !savingTextFields;
   textSavingRef.current = savingTextFields;
   classificationBusyRef.current = classificationBusy;
+  const textConflictState = (field: "title" | "notes") => {
+    if (!detailEditSession.isDraftConflicted(field)) return null;
+    const token = textConflictsRef.current[field];
+    const captured = field === "title" ? titleDraftCapturedValueRef.current : notesDraftCapturedValueRef.current;
+    if (!token || taskRead?.textConflicts[field] !== token || !task ||
+      task.revision <= (detailEditSession.revisionForDraft(field) ?? task.revision)) return "unavailable";
+    return task[field] === captured ? "compatible" : "changed";
+  };
 
   // All authored-text callbacks use the same live query comparison. A confirmed
   // write can still populate its draft if refresh failed, but can never replace
@@ -649,7 +660,10 @@ function TaskDetailSheetContent() {
     if (detailEditSession.retired) return null;
     if (checklistValue !== undefined && (readOnlyInspection || notesDraft !== task.notes)) return null;
     const owner = checklistValue !== undefined ? "checklist" : field;
-    if (detailEditSession.isDraftConflicted(owner)) return null;
+    if (detailEditSession.isDraftConflicted(owner)) {
+      if (checklistValue !== undefined || textConflictState(field) !== "compatible" ||
+        !detailEditSession.rebaseDraftToRead(owner)) return null;
+    }
     const value = field === "title" ? titleDraft.trim() : checklistValue ?? notesDraft;
     if (field === "title" && !value) return null;
     const dirty = checklistValue !== undefined || (field === "title" ? titleDirty : notesDirty);
@@ -689,6 +703,7 @@ function TaskDetailSheetContent() {
       if (field === "title") setTitleDraft(savedValue);
       else setNotesDraft(savedValue);
       detailEditSession.endDraft(owner);
+      if (checklistValue === undefined) textConflictsRef.current[field] = null;
       setTextFieldsBaseline((current) =>
         current ? { ...current, [field]: savedValue } : current,
       );
@@ -705,8 +720,12 @@ function TaskDetailSheetContent() {
         setTitleEditing(false);
         setNotesEditing(false);
       }
-      if (isStaleWriteConflict(err)) reload();
-      setSaveError(localizedErrorMessage(err, strings));
+      if (isStaleWriteConflict(err)) {
+        if (checklistValue === undefined) textConflictsRef.current[field] = Symbol("text-conflict");
+        reload();
+      }
+      setSaveError(isStaleWriteConflict(err) && checklistValue === undefined
+        ? strings.textConflictOccurred : localizedErrorMessage(err, strings));
       return null;
     } finally {
       if (detailEditSessionRef.current?.sessionId === sessionId) {
@@ -717,6 +736,7 @@ function TaskDetailSheetContent() {
   };
 
   const cancelTitleEdit = () => {
+    textConflictsRef.current.title = null;
     setTitleDraft(textFieldsBaseline?.title ?? task?.title ?? "");
     detailEditSession.endDraft("title");
     titleDraftCapturedValueRef.current = null;
@@ -724,6 +744,7 @@ function TaskDetailSheetContent() {
   };
 
   const cancelNotesEdit = () => {
+    textConflictsRef.current.notes = null;
     setNotesDraft(textFieldsBaseline?.notes ?? task?.notes ?? "");
     detailEditSession.endDraft("notes");
     notesDraftCapturedValueRef.current = null;
@@ -944,7 +965,8 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={!titleIsValid || !titleDirty || savingTextFields || taskMutationPending || detailEditSession.retired}
+                disabled={!titleIsValid || !titleDirty || savingTextFields || taskMutationPending || detailEditSession.retired ||
+                  (textConflictState("title") !== null && textConflictState("title") !== "compatible")}
                 onClick={() =>
                   void saveContentField("title").then((saved) => {
                     if (saved) setTitleEditing(false);
@@ -958,7 +980,8 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={!notesDirty || savingTextFields || taskMutationPending || detailEditSession.retired}
+                disabled={!notesDirty || savingTextFields || taskMutationPending || detailEditSession.retired ||
+                  (textConflictState("notes") !== null && textConflictState("notes") !== "compatible")}
                 onClick={() =>
                   void saveContentField("notes").then((saved) => {
                     if (saved) setNotesEditing(false);
@@ -997,6 +1020,8 @@ function TaskDetailSheetContent() {
                   value={titleDraft}
                   onChange={(e) => setTitleDraft(e.target.value)}
                 />
+                {textConflictState("title") === "changed" ? <WorkItemInlineError message={strings.textConflictChanged} /> : null}
+                {textConflictState("title") === "unavailable" ? <WorkItemInlineError message={strings.textConflictReadNeeded} /> : null}
                 <div className="row">
                   <button
                     type="button"
@@ -1321,6 +1346,8 @@ function TaskDetailSheetContent() {
                   toolbarLabel={strings.markdownToolbar}
                   rows={6}
                 />
+                {textConflictState("notes") === "changed" ? <WorkItemInlineError message={strings.textConflictChanged} /> : null}
+                {textConflictState("notes") === "unavailable" ? <WorkItemInlineError message={strings.textConflictReadNeeded} /> : null}
                 <div className="row">
                   <button
                     type="button"
