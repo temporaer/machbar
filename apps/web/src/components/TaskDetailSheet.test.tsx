@@ -708,7 +708,7 @@ describe("TaskDetailSheet", () => {
     await userEvent.click(within(detail).getByRole("button", { name: strings.close }));
     const prompt = await screen.findByRole("dialog", { name: strings.discard });
     await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
-    expect(await within(prompt).findByRole("alert")).toHaveTextContent(strings.detailExitSaveFailed);
+    expect(await within(prompt).findByRole("alert")).toHaveTextContent(strings.sepaExitSaveFailed);
     await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
     expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Retain me");
     expect(screen.getByRole("heading", { name: task.title })).toBeVisible();

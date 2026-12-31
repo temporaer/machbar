@@ -152,10 +152,11 @@ function DetailExitGuard({
     }
   };
   if (!pending) return null;
+  const paymentOnly = !textDirty && !textSaving && (editor?.dirty || editor?.saving);
   return (
     <BottomSheet title={strings.discard} initialFocus="first-control" stackPriority={3} onClose={stay}>
-      <p>{strings.detailExitWarning}</p>
-      {saveFailed ? <p role="alert">{strings.detailExitSaveFailed}</p> : null}
+      <p>{paymentOnly ? strings.sepaExitWarning : strings.detailExitWarning}</p>
+      {saveFailed ? <p role="alert">{paymentOnly ? strings.sepaExitSaveFailed : strings.detailExitSaveFailed}</p> : null}
       <div className="row">
         <button type="button" className="btn" disabled={savingExit || !!editor?.saving || textSaving} onClick={stay}>{strings.cancel}</button>
         <button type="button" className="btn" disabled={savingExit || !!editor?.saving || textSaving} onClick={() => {
