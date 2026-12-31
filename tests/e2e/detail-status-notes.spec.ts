@@ -94,8 +94,10 @@ for (const role of ["task", "project"] as const) {
     await checkbox.click();
     await expect(page.getByRole("alert")).toContainText("Details konnten nicht aktualisiert werden");
     await expect(checkbox).toHaveAttribute("aria-disabled", "true");
+    const retry = page.getByRole("button", { name: "Erneut versuchen", exact: true });
+    await expect(retry).toBeEnabled();
     failRead = false;
-    await page.getByRole("button", { name: "Erneut versuchen", exact: true }).click();
+    await retry.click();
     await expect(checkbox).toBeChecked();
     await expect(checkbox).toHaveAttribute("aria-disabled", "false");
   });
