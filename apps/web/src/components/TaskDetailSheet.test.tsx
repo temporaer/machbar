@@ -1,6 +1,6 @@
 import { markdownValue, selectMarkdown, setMarkdownValue } from "../test/markdownEditor";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import type { Task } from "@machbar/shared";
@@ -8,6 +8,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { IdentityProvider } from "../lib/identity";
 import { RefreshProvider, useRefresh } from "../lib/refresh";
 import { useAsync } from "../lib/useAsync";
+import { useTaskDetailEditingSession } from "../lib/taskDetailEditingSession";
 import {
   ChildPolicyOwnerProvider,
   CompletionFeedbackOwnerProvider,
@@ -182,6 +183,24 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("rejects all draft owners until the retired session has a qualified read", () => {
+    const { result, rerender } = renderHook(
+      ({ recoveredSessionId, readRevision }: { recoveredSessionId: symbol | null; readRevision: number }) =>
+        useTaskDetailEditingSession({ taskId: 1, openingId: 1, memberId: 1, readRevision, recoveredSessionId }),
+      { initialProps: { recoveredSessionId: null as symbol | null, readRevision: 1 } },
+    );
+    const old = result.current.sessionId!;
+    act(() => result.current.retire(old));
+    for (const owner of ["title", "notes", "sepa", "attachment", "checklist", undefined]) {
+      expect(result.current.begin(owner)).toBeNull();
+    }
+    rerender({ recoveredSessionId: Symbol("older read"), readRevision: 2 });
+    expect(result.current.begin("sepa")).toBeNull();
+    rerender({ recoveredSessionId: old, readRevision: 2 });
+    expect(result.current.begin("sepa")).toMatchObject({ revision: 2 });
+    expect(result.current.sessionId).not.toBe(old);
+  });
+
   it.each([401, 403, 404])("retires only the independent detail policy attempt after a %s read denial", async status => {
     const task = makeTask({ id: 533, title: "Private detail", status: "actionable", children: [] });
     const other = makeTask({ id: 534, title: "Other owner", status: "actionable", children: [] });
@@ -649,6 +668,39 @@ describe("TaskDetailSheet", () => {
     expect(screen.getByRole("checkbox")).toHaveAttribute("aria-disabled", "true");
     await act(async () => { finishFreshRead(task); });
     await waitFor(() => expect(screen.getByRole("checkbox")).toHaveAttribute("aria-disabled", "false"));
+  });
+
+  it.each([401, 403, 404])("blocks new detail edits after a %s write until an authorized recovery read completes", async status => {
+    const task = makeTask({ id: 524, title: "Recovery pending", notes: "Original", status: "captured", revision: 1 });
+    const recovered = { ...task, notes: "Current", revision: 2 };
+    let finishRead!: (value: Task) => void;
+    mockedApi.getTask.mockResolvedValueOnce(task)
+      .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }))
+      .mockResolvedValue(recovered);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status }));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " rejected");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(finishRead).toBeDefined());
+    await waitFor(() => expect(screen.queryByLabelText(strings.title)).not.toBeInTheDocument());
+    const titleSection = screen.getByRole("heading", { name: task.title }).closest<HTMLElement>(".field")!;
+    const notesSection = screen.getByRole("heading", { name: strings.notes }).closest<HTMLElement>(".task-notes-section")!;
+    expect(within(titleSection).getByRole("button", { name: strings.edit })).toBeDisabled();
+    expect(within(notesSection).getByRole("button", { name: strings.edit })).toBeDisabled();
+    expect(screen.getByRole("button", { name: strings.classifyAsAction })).toBeDisabled();
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+    await act(async () => { finishRead(recovered); });
+    const notes = await openNotesEditor();
+    expect(markdownValue(notes)).toBe("Current");
+    setMarkdownValue(notes, "Fresh notes");
+    mockedApi.updateTask.mockResolvedValueOnce({ ...recovered, notes: "Fresh notes", revision: 3 });
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(task.id, {
+      notes: "Fresh notes", expectedRevision: recovered.revision,
+    }));
   });
 
   it("guards replacement during a pending text save and retains both drafts after failure", async () => {

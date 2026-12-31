@@ -538,13 +538,19 @@ function TaskDetailSheetContent() {
   useEffect(() => {
     if (!task || !focusField) return;
     if (focusField === "title" && !titleEditing) {
-      detailEditSession.begin("title", { title: task.title });
+      if (!detailEditSession.begin("title", { title: task.title })) {
+        clearFocusField();
+        return;
+      }
       titleDraftCapturedValueRef.current = task.title;
       setTitleEditing(true);
       return;
     }
     if (focusField === "notes" && !notesEditing) {
-      detailEditSession.begin("notes", { notes: task.notes ?? "" });
+      if (!detailEditSession.begin("notes", { notes: task.notes ?? "" })) {
+        clearFocusField();
+        return;
+      }
       notesDraftCapturedValueRef.current = task.notes ?? "";
       setNotesEditing(true);
       return;
@@ -1010,9 +1016,9 @@ function TaskDetailSheetContent() {
                   <IconActionButton
                     kind="edit"
                     label={strings.edit}
-                    disabled={readOnlyInspection}
+                    disabled={readOnlyInspection || detailEditSession.retired}
                     onClick={() => {
-                      detailEditSession.begin("title", { title: titleDraft });
+                      if (!detailEditSession.begin("title", { title: titleDraft })) return;
                       titleDraftCapturedValueRef.current = titleDraft;
                       setTitleEditing(true);
                     }}
@@ -1210,7 +1216,7 @@ function TaskDetailSheetContent() {
               revision={task.revision}
               session={detailEditSession}
               readUncertain={refreshing || !!refreshError || taskMutationPending}
-              disabled={readOnlyInspection || taskMutationPending || savingTextFields}
+              disabled={readOnlyInspection || taskMutationPending || savingTextFields || detailEditSession.retired}
               onEditorChange={onPaymentEditorChange}
               onSave={(sepaTransfer, expectedRevision) =>
                 taskActions.update({ id: task.id, revision: expectedRevision }, { sepaTransfer }, true)}
@@ -1229,7 +1235,7 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn btn-primary capture-shape-action"
-                disabled={readOnlyInspection || classificationBusy || contentDirty}
+                disabled={readOnlyInspection || classificationBusy || contentDirty || detailEditSession.retired}
                 onClick={() => requestClassification("actionable")}
               >
                 {strings.classifyAsAction}
@@ -1237,7 +1243,7 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn btn-primary capture-shape-action"
-                disabled={readOnlyInspection || classificationBusy || contentDirty}
+                disabled={readOnlyInspection || classificationBusy || contentDirty || detailEditSession.retired}
                 onClick={() => void convertTaskToProject()}
               >
                 {strings.classifyAsBacklog}
@@ -1245,7 +1251,7 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn capture-shape-action"
-                disabled={readOnlyInspection || classificationBusy || contentDirty}
+                disabled={readOnlyInspection || classificationBusy || contentDirty || detailEditSession.retired}
                 onClick={() => requestClassification("someday")}
               >
                 {strings.classifyAsSomeday}
@@ -1280,10 +1286,10 @@ function TaskDetailSheetContent() {
                 <IconActionButton
                   kind="edit"
                   label={strings.edit}
-                  disabled={readOnlyInspection || taskActions.isPending(task.id)}
+                  disabled={readOnlyInspection || taskActions.isPending(task.id) || detailEditSession.retired}
                   onClick={() => {
                     if (!readOnlyInspection) {
-                      detailEditSession.begin("notes", { notes: notesDraft });
+                      if (!detailEditSession.begin("notes", { notes: notesDraft })) return;
                       notesDraftCapturedValueRef.current = notesDraft;
                       setNotesEditing(true);
                     }

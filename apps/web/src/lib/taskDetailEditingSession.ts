@@ -80,6 +80,7 @@ export function useTaskDetailEditingSession({
   const begin = useCallback((draftOwner?: string, baseline?: unknown): { sessionId: symbol; revision: number } | null => {
     if (taskId === null || readRevision === null) return null;
     const current = sessionRef.current;
+    if (current?.retired) return null;
     if (current && !current.retired) {
       if (draftOwner) {
         const existingRevision = current.draftRevisions.get(draftOwner);
