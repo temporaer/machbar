@@ -865,11 +865,29 @@ export function TaskPlanningSheet({
         ...(externalWait !== undefined ? { externalWait } : {}),
         ...(titleChanged ? { title: cleanedTitle } : {}),
       };
-      await taskActions.update(
+      const updated = await taskActions.update(
         baselineTask,
         patch,
         true,
       );
+      if (!updated) return false;
+      setBaselineTask(updated);
+      setAvailabilityRule(updated.availabilityRule);
+      setAvailabilityEdited(false);
+      setNotBeforeDate(updated.revisitAt ? calendarDateForInstant(updated.revisitAt, householdTimezone) ?? "" : "");
+      setNotBeforeTime(taskAvailabilityClock(updated.revisitAt, householdTimezone) ?? "06:00");
+      setScheduledDate(updated.scheduledDate ?? "");
+      setDueDate(updated.dueDate ?? "");
+      setRepeatAfterDays(updated.repeatAfterDays);
+      setAllowedDeviationDays(updated.allowedDeviationDays);
+      setReminders(updated.reminders);
+      setReminderDraftPending(false);
+      setReminderEditorRevision((revision) => revision + 1);
+      setWaitingFor(updated.externalWait?.waitingFor ?? "");
+      setWaitingEnded(false);
+      setEndedWaitingSnapshot(null);
+      setWaitingOpen(updated.externalWait !== null);
+      setAcceptedHints({});
       if (afterSuccess) afterSuccess();
       else onClose();
       return true;

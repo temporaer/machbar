@@ -2627,6 +2627,61 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
   });
 
+  it.each(["exit", "edit again"])(
+    "keeps a confirmed planning save clean after staying at the text guard: %s",
+    async next => {
+      let task = makeTask({ id: 60, title: "Original", notes: "Original notes" });
+      mockedApi.getTask.mockImplementation(async () => task);
+      mockedApi.updateTask.mockImplementation(async (_id, patch) => {
+        expect(patch.expectedRevision).toBe(task.revision);
+        task = { ...task, scheduledDate: patch.scheduledDate ?? task.scheduledDate, revision: task.revision + 1 };
+        return task;
+      });
+      renderNavigationSheet(task.id);
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      const title = await openTitleEditor();
+      await userEvent.type(title, " draft");
+      const notes = await openNotesEditor();
+      setMarkdownValue(notes, "Draft notes");
+      fireEvent.click(screen.getByText("Open plan", { selector: "button" }));
+      const planning = await screen.findByRole("dialog", { name: strings.planning });
+      const date = within(planning).getByLabelText("Geplant für");
+      fireEvent.change(date, { target: { value: "10.05.2099" } });
+      fireEvent.blur(date);
+      fireEvent.click(screen.getByText("Browser Back"));
+      await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+        .getByRole("button", { name: strings.save }));
+      await waitFor(() => expect(task.revision).toBe(2));
+      const textPrompt = await screen.findByRole("dialog", { name: strings.discard });
+      await userEvent.click(within(textPrompt).getByRole("button", { name: strings.cancel }));
+      expect(screen.getByTestId("location")).toHaveTextContent("/current");
+      expect(title).toHaveValue("Original draft");
+      expect(markdownValue(notes)).toBe("Draft notes");
+      expect(date).toHaveValue("10.05.2099");
+
+      if (next === "edit again") {
+        fireEvent.change(date, { target: { value: "11.05.2099" } });
+        fireEvent.blur(date);
+        fireEvent.click(screen.getByText("Browser Back"));
+        await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+          .getByRole("button", { name: strings.save }));
+        await waitFor(() => expect(task.revision).toBe(3));
+        expect(mockedApi.updateTask).toHaveBeenLastCalledWith(task.id, {
+          scheduledDate: "2099-05-11", expectedRevision: 2,
+        });
+        await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+          .getByRole("button", { name: strings.cancel }));
+      }
+
+      fireEvent.click(screen.getByText("Browser Back"));
+      await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+        .getByRole("button", { name: strings.discard }));
+      await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/previous"));
+      expect(mockedApi.updateTask).toHaveBeenCalledTimes(next === "exit" ? 1 : 2);
+    },
+  );
+
   it("keeps Back blocked during a failed text exit save and confirms an explicit retry", async () => {
     let task = makeTask({ id: 60, title: "Original" });
     mockedApi.getTask.mockImplementation(async () => task);
