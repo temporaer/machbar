@@ -653,6 +653,8 @@ function ReviewPageContent({
         <ChildPolicyPrompt
           taskTitle={taskActions.pendingTask.title}
           action={taskActions.pendingAction}
+          busy={taskActions.pendingIds.has(taskActions.pendingTask.id)}
+          {...(taskActions.errors[taskActions.pendingTask.id] ? { error: taskActions.errors[taskActions.pendingTask.id] } : {})}
           onChoose={taskActions.resolvePolicy}
           onClose={taskActions.cancelPrompt}
         />

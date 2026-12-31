@@ -594,6 +594,29 @@ describe("ReviewPage", () => {
     expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
   });
 
+  it("locks the Review policy prompt during a write and shows a retryable failure", async () => {
+    const parent = makeTask({ ...task, revision: 7, children: [makeTask({ id: 11, parentTaskId: task.id })] });
+    mockedApi.getReviewItems.mockResolvedValue([reviewItems[2]!]);
+    mockedApi.searchTasks.mockResolvedValue([parent]);
+    let reject!: (error: Error) => void;
+    mockedApi.cancelTask.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }))
+      .mockResolvedValueOnce({ ...parent, status: "cancelled" });
+    renderWithProviders(<ReviewPage />);
+    const card = (await screen.findByText(task.title)).closest("article")!;
+    await userEvent.click(within(card).getByRole("button", { name: "Verwerfen" }));
+    const prompt = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    fireEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe verwerfen/ }));
+    await waitFor(() => expect(mockedApi.cancelTask).toHaveBeenCalledTimes(1));
+    for (const button of within(prompt).getAllByRole("button")) expect(button).toBeDisabled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(prompt).toBeInTheDocument();
+    await act(async () => reject(new Error("Review policy failed")));
+    expect(await within(prompt).findByRole("alert")).toHaveTextContent("Review policy failed");
+    fireEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe verwerfen/ }));
+    await waitFor(() => expect(mockedApi.cancelTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.cancelTask).toHaveBeenNthCalledWith(2, parent.id, "leave_open", 7);
+  });
+
   it.each([
     ["Aufgabe abschließen", "Nur diese Aufgabe erledigen", "complete"],
     ["Verwerfen", "Nur diese Aufgabe verwerfen", "cancel"],

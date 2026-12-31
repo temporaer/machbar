@@ -127,6 +127,7 @@ export function TaskOutline({
           taskTitle={taskActions.pendingTask.title}
           action={taskActions.pendingAction ?? "complete"}
           busy={taskActions.pendingIds.has(taskActions.pendingTask.id)}
+          {...(taskActions.errors[taskActions.pendingTask.id] ? { error: taskActions.errors[taskActions.pendingTask.id] } : {})}
           onChoose={taskActions.resolvePolicy}
           onClose={taskActions.cancelPrompt}
         />

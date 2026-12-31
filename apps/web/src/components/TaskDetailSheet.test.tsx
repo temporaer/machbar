@@ -2580,6 +2580,26 @@ describe("TaskDetailSheet", () => {
     );
   });
 
+  it("shows a retryable policy write failure in the detail prompt", async () => {
+    const task = makeTask({ id: 546, title: "Detail policy retry", revision: 7, children: [
+      makeTask({ id: 547, parentTaskId: 546 }),
+    ] });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.completeTask.mockRejectedValueOnce(new Error("Detail policy failed"))
+      .mockResolvedValueOnce({ ...task, revision: 8, status: "done" });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const statuses = await openStatusChoices();
+    await userEvent.click(within(statuses).getByRole("button", { name: strings.completeTaskAction }));
+    const prompt = await screen.findByRole("dialog", { name: strings.taskHasOpenChildren });
+    await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    expect(await within(prompt).findByRole("alert")).toHaveTextContent("Detail policy failed");
+    await userEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.completeTask).toHaveBeenNthCalledWith(2, task.id, "leave_open", undefined, 7);
+  });
+
   it("applies a terminal-to-non-terminal status atomically", async () => {
     const task = makeTask({
       id: 47,

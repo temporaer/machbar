@@ -279,6 +279,30 @@ describe("server-confirmed compiled task rows", () => {
     })).not.toBeInTheDocument());
   });
 
+  it("shows a transient policy failure in the mounted view and retries the captured revision", async () => {
+    const child = makeTask({ id: 9240, parentTaskId: 9239 });
+    const task = makeTask({ id: 9239, title: "Retry policy parent", revision: 7, children: [child] });
+    mockedApi.completeTask.mockRejectedValueOnce(new Error("Temporary policy failure"))
+      .mockResolvedValueOnce({ ...task, revision: 8, status: "done" });
+    renderWithProviders(
+      <InteractiveWorkItemView
+        accessResource={{ type: "view", key: "policy-retry" }}
+        enabled readUnavailable={false} visibleTasks={[task]}
+        commandTasks={new Map([[task.id, task]])}
+      >
+        <TaskOutline tasks={[task]} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>,
+    );
+    fireEvent.click(screen.getByText(task.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const dialog = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Teilaufgaben ebenfalls erledigen/ }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Temporary policy failure");
+    fireEvent.click(within(dialog).getByRole("button", { name: /Teilaufgaben ebenfalls erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.completeTask).toHaveBeenNthCalledWith(1, task.id, "complete_children", undefined, 7);
+    expect(mockedApi.completeTask).toHaveBeenNthCalledWith(2, task.id, "complete_children", undefined, 7);
+  });
+
   it("retires an in-flight conflict when the mounted view interaction is replaced", async () => {
     const task = makeTask({ id: 9241, title: "Retired parent" });
     const write = deferred<typeof task>();

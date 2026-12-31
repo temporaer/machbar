@@ -564,6 +564,8 @@ function LaterTaskDecision({ taskIds, commandTasks }: {
     <ChildPolicyPrompt
       taskTitle={actions.pendingTask.title}
       action={actions.pendingAction}
+      busy={actions.pendingIds.has(actions.pendingTask.id)}
+      {...(actions.errors[actions.pendingTask.id] ? { error: actions.errors[actions.pendingTask.id] } : {})}
       onChoose={actions.resolvePolicy}
       onClose={actions.cancelPrompt}
     />

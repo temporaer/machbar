@@ -1591,6 +1591,7 @@ function TaskDetailSheetContent() {
           taskTitle={taskActions.pendingTask.title}
           action={taskActions.pendingAction ?? "complete"}
           busy={taskActions.pendingIds.has(taskActions.pendingTask.id)}
+          {...(taskActions.errors[taskActions.pendingTask.id] ? { error: taskActions.errors[taskActions.pendingTask.id] } : {})}
           onChoose={async policy => {
             const result = await taskActions.resolvePolicy(policy);
             if (result !== undefined) reload();

@@ -138,6 +138,24 @@ describe("server-confirmed task sequence contract", () => {
       expect(other.onCommitted).not.toHaveBeenCalled();
   });
 
+  it("does not apply an old continuation failure to a replacement decision", async () => {
+    const first = makeTask({ id: 70, children: [makeTask({ id: 71 })] });
+    const replacement = makeTask({ id: 72, children: [makeTask({ id: 73 })] });
+    let reject!: (error: Error) => void;
+    mockedApi.completeTask.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper });
+    act(() => result.current.requestToggle(first));
+    let oldWrite!: Promise<unknown>;
+    act(() => { oldWrite = result.current.resolvePolicy("complete_children"); });
+    act(() => result.current.requestToggle(replacement));
+    await act(async () => {
+      reject(Object.assign(new Error("Old failure"), { name: "ApiError", status: 409, code: "stale_write_conflict" }));
+      await oldWrite;
+    });
+    expect(result.current.pendingTask).toBe(replacement);
+    expect(result.current.errors[first.id]).toBeUndefined();
+  });
+
   it("does not confirm a rejected cancellation or leak a late status commit to a retired owner", async () => {
       const task = makeTask();
       const owner = Symbol("source-view");
@@ -237,6 +255,38 @@ describe("server-confirmed task sequence contract", () => {
     await act(async () => result.current.resolvePolicy("cancel_children"));
     expect(mockedApi.completeTask).toHaveBeenCalledWith(task.id, "cancel_children", undefined, task.revision);
     expect(result.current.pendingTask).toBeNull();
+  });
+
+  it.each([
+    ["complete", 409, "stale_write_conflict"],
+    ["cancel", 403, undefined],
+    ["criteria", 404, undefined],
+  ] as const)("retires a %s policy decision after an authoritative failure", async (operation, status, code) => {
+    const task = makeTask({ revision: 7, children: [makeTask({ id: 2 })] });
+    const failure = Object.assign(new Error("Rejected"), { name: "ApiError", status, code });
+    const { result } = renderHook(() => useTaskActions(), { wrapper });
+    if (operation === "criteria") {
+      mockedApi.completeTask.mockRejectedValueOnce(Object.assign(new Error("Policy required"), {
+        status: 409, code: "descendants_policy_required",
+        details: { taskId: task.id, transition: "complete" },
+      }));
+      await act(async () => { await result.current.complete(task, undefined, [42], true); });
+    } else {
+      act(() => operation === "complete" ? result.current.requestToggle(task) : result.current.requestCancel(task));
+    }
+    expect(result.current.pendingTask).toBe(task);
+    if (operation === "cancel") mockedApi.cancelTask.mockRejectedValueOnce(failure);
+    else mockedApi.completeTask.mockRejectedValueOnce(failure);
+    await act(async () => {
+      const continuation = result.current.resolvePolicy("cancel_children");
+      if (operation === "criteria") await expect(continuation).rejects.toBe(failure);
+      else await continuation;
+    });
+    expect(result.current.pendingTask).toBeNull();
+    expect(result.current.errors[task.id]).toBeTruthy();
+    await act(async () => { await result.current.resolvePolicy("cancel_children"); });
+    expect(operation === "cancel" ? mockedApi.cancelTask : mockedApi.completeTask)
+      .toHaveBeenCalledTimes(operation === "criteria" ? 2 : 1);
   });
 
   it("shares an outline move's gate with metadata editors until the write settles", async () => {

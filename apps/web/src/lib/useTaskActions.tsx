@@ -6,6 +6,7 @@ import { hasOpenDescendants } from "./taskHelpers";
 import { ownerAssignmentPatch, updateTask } from "./taskMutations";
 import { useItemMutations, type ItemMutationRefreshOptions } from "./useItemMutations";
 import { useStrings } from "./strings";
+import { isReadAccessError, isStaleWriteConflict } from "./errorMessage";
 import type { Query } from "@tanstack/react-query";
 export { ownerAssignmentPatch, setOwnerInheritance } from "./taskMutations";
 
@@ -240,6 +241,7 @@ function useTaskActionsState() {
     commandEligibility?: TaskCommandEligibility,
     inlineCompletion = false,
     decisionOwner: symbol | null = null,
+    continuationError?: (error: unknown) => boolean,
   ) => {
     const attempt = policy === undefined
       ? beginDecisionAttempt(task, commandEligibility, decisionOwner)
@@ -260,7 +262,7 @@ function useTaskActionsState() {
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
       });
-    } : undefined;
+    } : continuationError;
     try {
       return await runLifecycle(task, "complete", () => api.completeTask(
           task.id, policy,
@@ -276,6 +278,7 @@ function useTaskActionsState() {
     completionFeedbackOwner?: CompletionFeedbackOwner,
     commandEligibility?: TaskCommandEligibility,
     decisionOwner: symbol | null = null,
+    continuationError?: (error: unknown) => boolean,
   ) => {
     const attempt = policy === undefined
       ? beginDecisionAttempt(task, commandEligibility, decisionOwner)
@@ -294,7 +297,7 @@ function useTaskActionsState() {
         ...(completionFeedbackOwner ? { completionFeedbackOwner } : {}),
         ...(commandEligibility ? { commandEligibility } : {}),
       });
-    } : undefined;
+    } : continuationError;
     try {
       return await runLifecycle(task, "cancel", () =>
         api.cancelTask(task.id, policy, task.revision),
@@ -419,6 +422,15 @@ function useTaskActionsState() {
       }
       return;
     }
+    const onError = (error: unknown) => {
+      if (!pending.attempt.active) return true;
+      if (isReadAccessError(error) || isStaleWriteConflict(error)) {
+        retireAttempt(pending.attempt);
+        if (latestPublishedAttempt.current === pending.attempt) latestPublishedAttempt.current = null;
+        setPending(current => current === pending ? null : current);
+      }
+      return false;
+    };
     const result = pending.action === "complete"
       ? await complete(
         pending.task,
@@ -429,6 +441,7 @@ function useTaskActionsState() {
         pending.commandEligibility,
         pending.inlineCompletion ?? false,
         pending.decisionOwner,
+        onError,
       )
       : await cancel(
         pending.task,
@@ -436,6 +449,7 @@ function useTaskActionsState() {
         pending.completionFeedbackOwner,
         pending.commandEligibility,
         pending.decisionOwner,
+        onError,
       );
     if (result !== undefined) {
       retireAttempt(pending.attempt);
