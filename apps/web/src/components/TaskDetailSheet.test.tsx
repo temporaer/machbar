@@ -2748,7 +2748,21 @@ describe("TaskDetailSheet", () => {
       .getByRole("button", { name: strings.save }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
     expect(screen.getByTestId("location")).toHaveTextContent("/current");
-    expect(title).toHaveValue("Original draft");
+    await waitFor(() => expect(screen.queryByLabelText(strings.title)).not.toBeInTheDocument());
+    expect(screen.getByRole("heading", { name: task.title })).toBeVisible();
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    const recoveredTitle = await openTitleEditor();
+    expect(recoveredTitle).toHaveValue(task.title);
+    await userEvent.type(recoveredTitle, " fresh draft");
+    fireEvent.click(screen.getByText("Browser Back"));
+    const nextPrompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(nextPrompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    expect(screen.getByLabelText(strings.title)).toHaveValue("Original fresh draft");
+    fireEvent.click(screen.getByText("Browser Back"));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.discard }));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/previous"));
     expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
   });
 
