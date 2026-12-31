@@ -16,13 +16,18 @@ const transfer = {
 
 type SessionBoundProps = Omit<ComponentProps<typeof SepaTransferMaterial>, "session">;
 
-function SessionBoundSepaTransferMaterial(props: SessionBoundProps) {
+function SessionBoundSepaTransferMaterial({ recoveredSessionId, onSession, ...props }: SessionBoundProps & {
+  recoveredSessionId?: symbol | null;
+  onSession?: (id: symbol | null) => void;
+}) {
   const session = useTaskDetailEditingSession({
     taskId: 1,
     openingId: 1,
     memberId: null,
     readRevision: props.revision,
+    recoveredSessionId: recoveredSessionId ?? null,
   });
+  onSession?.(session.sessionId);
   return <SepaTransferMaterial {...props} session={session} />;
 }
 
@@ -30,14 +35,21 @@ describe("SEPA material editing", () => {
   it.each([401, 403, 404])("retires a rejected draft after save returns %s even if the transfer stays readable", async status => {
     const cause = Object.assign(new Error("Access denied"), { name: "ApiError", status });
     const onSave = vi.fn().mockRejectedValue(cause);
-    render(<LocaleProvider initialLocale="en">
-      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
-    </LocaleProvider>);
+    let sessionId: symbol | null = null;
+    const material = (recoveredSessionId: symbol | null = null) => <LocaleProvider initialLocale="en">
+      <SessionBoundSepaTransferMaterial transfer={transfer} revision={1} onSave={onSave}
+        recoveredSessionId={recoveredSessionId} onSession={id => { sessionId = id; }} />
+    </LocaleProvider>;
+    const { rerender } = render(material());
+    const retiredSessionId = sessionId!;
     fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
     fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Rejected draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
     await waitFor(() => expect(screen.queryByLabelText("Remittance information")).not.toBeInTheDocument());
     expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Edit payment details" })).toBeDisabled();
+    expect(onSave).toHaveBeenCalledOnce();
+    rerender(material(retiredSessionId));
     fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
     expect(screen.getByLabelText("Remittance information")).toHaveValue("Initial");
   });

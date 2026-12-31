@@ -321,7 +321,7 @@ export function SepaTransferMaterial({
       <div className="row-between">
         <h2 className="section-title">{strings.sepaTransferTitle}</h2>
         {!editing && !readUncertain ? (
-          <button type="button" className="btn btn-sm" disabled={disabled} onClick={beginEdit}>
+          <button type="button" className="btn btn-sm" disabled={disabled || sessionRetired} onClick={beginEdit}>
             {transfer != null ? strings.sepaEdit : strings.sepaTransferAdd}
           </button>
         ) : null}
