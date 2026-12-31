@@ -1128,9 +1128,17 @@ test("detail documents retain heading actions, ownership and breadcrumb navigati
       }
       for (const section of await page.locator(".detail-disclosure-with-actions").all()) {
         const actionGroup = section.locator(".detail-disclosure-actions");
-        const actionBounds = await actionGroup.boundingBox();
-        const headingBounds = await section.locator(".task-detail-disclosure-heading").boundingBox();
-        const summaryBounds = await section.locator("summary").boundingBox();
+        const { actionBounds, headingBounds, summaryBounds } = await section.evaluate(node => {
+          const bounds = (selector: string) => {
+            const rect = node.querySelector(selector)!.getBoundingClientRect();
+            return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+          };
+          return {
+            actionBounds: bounds(".detail-disclosure-actions"),
+            headingBounds: bounds(".task-detail-disclosure-heading"),
+            summaryBounds: bounds("summary"),
+          };
+        });
         expect(actionBounds!.height).toBeGreaterThanOrEqual(44);
         expect(actionBounds!.width).toBeGreaterThanOrEqual(44);
         expect(headingBounds!.x + headingBounds!.width).toBeLessThanOrEqual(actionBounds!.x);
