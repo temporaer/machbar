@@ -180,6 +180,79 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("uses the loaded focus-field baseline when a payment save advances a title draft", async () => {
+    const task = makeTask({ id: 526, title: "Nonempty title", revision: 1, sepaTransfer: {
+      recipient: "Example", iban: "DE36000000000000000000", amountCents: 123,
+    } });
+    const saved = { ...task, revision: 2, sepaTransfer: { ...task.sepaTransfer!, recipient: "Saved" } };
+    mockedApi.getTask.mockResolvedValueOnce(task).mockRejectedValue(new Error("Offline"));
+    mockedApi.updateTask.mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, revision: 3, title: "Draft title" });
+    renderSheet(task.id, "title");
+    await userEvent.click(screen.getByText("open"));
+    const title = await screen.findByLabelText(strings.title);
+    await userEvent.clear(title);
+    await userEvent.type(title, "Draft title");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Saved" } });
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaSave }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByLabelText(strings.sepaRecipient)).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      title: "Draft title", expectedRevision: saved.revision,
+    }));
+  });
+
+  it("updates clean open title provenance when accepting a newer read", async () => {
+    const task = makeTask({ id: 527, title: "First title", revision: 1 });
+    const latest = { ...task, title: "Remote title", revision: 2 };
+    let server = task;
+    mockedApi.getTask.mockImplementation(async () => server);
+    mockedApi.updateTask.mockResolvedValue({ ...latest, title: "Edited remote title", revision: 3 });
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    server = latest;
+    await act(async () => { await refresh(); });
+    await waitFor(() => expect(title).toHaveValue(latest.title));
+    await userEvent.clear(title);
+    await userEvent.type(title, "Edited remote title");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+      title: "Edited remote title", expectedRevision: latest.revision,
+    }));
+  });
+
+  it("updates clean open notes provenance without advancing a dirty title", async () => {
+    const task = makeTask({ id: 528, title: "Original", notes: "First notes", revision: 1 });
+    const latest = { ...task, notes: "Remote notes", title: "Remote title", revision: 2 };
+    let server = task;
+    mockedApi.getTask.mockImplementation(async () => server);
+    mockedApi.updateTask.mockResolvedValue({ ...latest, notes: "Edited notes", revision: 3 });
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    const notes = await openNotesEditor();
+    server = latest;
+    await act(async () => { await refresh(); });
+    await waitFor(() => expect(markdownValue(notes)).toBe(latest.notes));
+    setMarkdownValue(notes, "Edited notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+      notes: "Edited notes", expectedRevision: latest.revision,
+    }));
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      title: "Original draft", expectedRevision: task.revision,
+    }));
+  });
+
   it("closes a successfully exit-saved title when the sibling notes save fails", async () => {
     const task = makeTask({ id: 522, title: "Original title", notes: "Original notes", revision: 1 });
     const saved = { ...task, title: "Saved title", revision: 2 };

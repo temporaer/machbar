@@ -457,6 +457,21 @@ function TaskDetailSheetContent() {
       (titleDraft !== textFieldsBaseline.title ||
         notesDraft !== textFieldsBaseline.notes);
 
+    if (!isNewTask && textFieldsBaseline !== null) {
+      if (titleEditing && titleDraft === textFieldsBaseline.title &&
+        titleDraftCapturedValueRef.current === textFieldsBaseline.title &&
+        !detailEditSession.isDraftConflicted("title") &&
+        detailEditSession.rebaseDraftToRead("title", { title: nextBaseline.title })) {
+        titleDraftCapturedValueRef.current = nextBaseline.title;
+      }
+      if (notesEditing && notesDraft === textFieldsBaseline.notes &&
+        notesDraftCapturedValueRef.current === textFieldsBaseline.notes &&
+        !detailEditSession.isDraftConflicted("notes") &&
+        detailEditSession.rebaseDraftToRead("notes", { notes: nextBaseline.notes })) {
+        notesDraftCapturedValueRef.current = nextBaseline.notes;
+      }
+    }
+
     if (hasUnsavedEdits && textFieldsBaseline !== null) {
       const previousBaseline = textFieldsBaseline;
       setTitleDraft((current) =>
@@ -508,14 +523,14 @@ function TaskDetailSheetContent() {
   useEffect(() => {
     if (!task || !focusField) return;
     if (focusField === "title" && !titleEditing) {
-      detailEditSession.begin("title", { title: titleDraft });
-      titleDraftCapturedValueRef.current = titleDraft;
+      detailEditSession.begin("title", { title: task.title });
+      titleDraftCapturedValueRef.current = task.title;
       setTitleEditing(true);
       return;
     }
     if (focusField === "notes" && !notesEditing) {
-      detailEditSession.begin("notes", { notes: notesDraft });
-      notesDraftCapturedValueRef.current = notesDraft;
+      detailEditSession.begin("notes", { notes: task.notes ?? "" });
+      notesDraftCapturedValueRef.current = task.notes ?? "";
       setNotesEditing(true);
       return;
     }
