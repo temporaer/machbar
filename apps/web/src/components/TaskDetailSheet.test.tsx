@@ -180,6 +180,39 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it.each([401, 403, 404])("does not revive a held text save after a denied read and recovery (%s)", async status => {
+    const task = makeTask({ id: 520, title: "Readable task" });
+    let denied = false;
+    mockedApi.getTask.mockImplementation(async () => {
+      if (denied) throw Object.assign(new Error("Denied"), { name: "ApiError", status });
+      return task;
+    });
+    let finishSave!: (value: Task) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+    function RefreshControl() {
+      const { bump } = useRefresh();
+      return <button onClick={bump}>Refresh task</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Held title");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    denied = true;
+    fireEvent.click(screen.getByText("Refresh task"));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: task.title })).not.toBeInTheDocument());
+    denied = false;
+    fireEvent.click(screen.getByText("Refresh task"));
+    await waitForTaskTitle(task.title);
+    await act(async () => { finishSave({ ...task, title: "Held title", revision: task.revision + 1 }); });
+    expect(screen.queryByRole("heading", { name: "Held title" })).not.toBeInTheDocument();
+    const freshTitle = await openTitleEditor();
+    expect(freshTitle).toHaveValue(task.title);
+  });
+
   it("guards replacement during a pending text save and retains both drafts after failure", async () => {
     const first = makeTask({ id: 518, title: "First task", notes: "Original notes" });
     const second = makeTask({ id: 519, title: "Second task" });

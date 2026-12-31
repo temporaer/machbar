@@ -42,13 +42,11 @@ export function useTaskDetailEditingSession({
   openingId,
   memberId,
   readRevision,
-  readAccessRetired = false,
 }: {
   taskId: number | null;
   openingId: number;
   memberId: number | null;
   readRevision: number | null;
-  readAccessRetired?: boolean;
 }) {
   const sessionRef = useRef<Session | null>(null);
   const [, setVersion] = useState(0);
@@ -66,9 +64,6 @@ export function useTaskDetailEditingSession({
       conflictedDrafts: new Set(), savingDrafts: new Set(),
       lastReceipts: new Map() };
     sessionRef.current = session;
-  }
-  if (identity && session && readAccessRetired) {
-    session.retired = true;
   }
   if (identity && session && readRevision !== null && session.draftRevisions.size === 0 &&
     !session.retired && session.conflictedDrafts.size === 0 && session.savingDrafts.size === 0 &&
@@ -115,6 +110,12 @@ export function useTaskDetailEditingSession({
     }
     update();
   }, [readRevision, update]);
+  const retire = useCallback((sessionId: symbol): void => {
+    const current = sessionRef.current;
+    if (!current || current.id !== sessionId || current.retired) return;
+    current.retired = true;
+    update();
+  }, [update]);
   const rebaseDraftToRead = useCallback((draftOwner: string, baseline?: unknown): boolean => {
     const current = sessionRef.current;
     if (!current || current.retired || readRevision === null || current.savingDrafts.has(draftOwner) ||
@@ -210,6 +211,7 @@ export function useTaskDetailEditingSession({
       sessionRef.current?.lastReceipts.get(draftOwner),
     begin,
     commit,
+    retire,
     rebaseDraftToRead,
     endDraft,
   };

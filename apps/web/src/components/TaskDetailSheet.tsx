@@ -340,7 +340,17 @@ function TaskDetailSheetContent() {
     refreshError,
     reload,
   } = useAsync(
-    () => (openTaskId ? api.getTask(openTaskId) : Promise.resolve(null)),
+    async (signal) => {
+      if (!openTaskId) return null;
+      const session = detailEditSessionRef.current;
+      const sessionId = session?.sessionId;
+      try {
+        return await api.getTask(openTaskId);
+      } catch (cause) {
+        if (!signal.aborted && sessionId && isReadAccessError(cause)) session?.retire(sessionId);
+        throw cause;
+      }
+    },
     [openTaskId],
     openTaskId !== null ? { type: "task", taskId: openTaskId } : undefined,
   );
@@ -353,7 +363,6 @@ function TaskDetailSheetContent() {
     openingId: taskWorkflow.detailOpeningId ?? 0,
     memberId: currentMemberId,
     readRevision: task?.id === openTaskId ? task.revision : null,
-    readAccessRetired: task === null && error !== null && isReadAccessError(error),
   });
   detailEditSessionRef.current = detailEditSession;
   const currentTaskRef = useRef(task);
