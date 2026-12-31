@@ -108,6 +108,31 @@ describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
     },
   );
 
+  it.each(["work", "private"] as const)("only exposes newly executable %s descendant IDs to viewers who can see them", async (visibility) => {
+    const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+    const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#654321" }).returning().get();
+    const parent = insertTestTask(ctx.handle.db, { title: "Shared", taskKind: "action" });
+    const hidden = insertTestTask(ctx.handle.db, {
+      title: "Private work", taskKind: "action", parentTaskId: parent.id,
+      ...(visibility === "work"
+        ? { scope: "work" as const, ownerMemberId: other.id, ownerInheritanceMode: "explicit" as const }
+        : { privacyOwnerMemberId: other.id }),
+    });
+    ctx.handle.db.insert(schema.taskDependencies).values({ taskId: hidden.id, dependsOnTaskId: parent.id }).run();
+    const completed = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${parent.id}/complete`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+      payload: { expectedRevision: parent.revision },
+    });
+    expect(completed.statusCode, completed.body).toBe(200);
+    for (const [memberId, expected] of [[owner.id, []], [other.id, [hidden.id]], [null, []]] as const) {
+      const activity = await ctx.app.inject({ method: "GET", url: memberId === null ? "/api/activity" : `/api/activity?memberId=${memberId}` });
+      expect(activity.statusCode).toBe(200);
+      const event = activity.json().items.find((item: { entity: { taskId: number } }) => item.entity.taskId === parent.id);
+      expect(event.metadata.newlyExecutableTaskIds ?? []).toEqual(expected);
+    }
+  });
+
   it.each(["complete", "cancel"] as const)(
     "keeps the visible project guard without exposing a hidden legacy project on %s",
     async (command) => {

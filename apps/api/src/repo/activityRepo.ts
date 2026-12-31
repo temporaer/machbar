@@ -10,6 +10,7 @@ import { and, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { workItemVisibleToViewer } from "../domain/workItemVisibility.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
 import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, isProtectedHandoffActivity, loadHandoffAcceptanceParticipants } from "./handoffActivity.js";
 
@@ -44,6 +45,7 @@ function loadVisibilityRows(
     if (metadata.affectedWorkItemId !== undefined) {
       ids.add(metadata.affectedWorkItemId);
     }
+    for (const id of metadata.newlyExecutableTaskIds ?? []) ids.add(id);
   }
   if (ids.size === 0) return new Map();
   const effectiveOwners = getEffectiveOwners(db);
@@ -364,6 +366,21 @@ export function getActivityPage(
 
   const hasMore = visibleRows.length > filters.limit;
   const pageRows = hasMore ? visibleRows.slice(0, filters.limit) : visibleRows;
+  const referencedItems = filters.viewerMemberId === undefined
+    ? new Map<number, VisibilityRow>()
+    : loadVisibilityRows(db, pageRows);
+  const visibleMetadata = (metadata: ActivityEventMetadata): ActivityEventMetadata => {
+    if (filters.viewerMemberId === undefined || !metadata?.newlyExecutableTaskIds) return metadata;
+    return {
+      ...metadata,
+      newlyExecutableTaskIds: metadata.newlyExecutableTaskIds.filter((id) => {
+        const item = referencedItems.get(id);
+        return item !== undefined && workItemVisibleToViewer(
+          { role: "task", ...item }, filters.viewerMemberId ?? undefined, item.ownerMemberId,
+        );
+      }),
+    };
+  };
   const items: ActivityEvent[] = pageRows.map((row) => ({
     id: row.id,
     createdAt: row.createdAt,
@@ -392,7 +409,7 @@ export function getActivityPage(
     },
     metadata: isWorkHandoffAcceptance(row)
       ? { changedFields: ["responsibility_handoff_accepted"], responsibilityHandoffId: (row.metadata as ActivityEventMetadata).responsibilityHandoffId }
-      : row.metadata as ActivityEventMetadata,
+      : visibleMetadata(row.metadata as ActivityEventMetadata),
   }));
   const last = pageRows.at(-1);
 
