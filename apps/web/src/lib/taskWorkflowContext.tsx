@@ -206,7 +206,7 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
             : {}),
         },
       }), state.detail?.taskId === taskId && originDetail?.openingId === state.detailOpeningId &&
-        ["plan", "availability", "assignOwner", "changeProject", "priority", "tags", "contexts"].includes(kind)),
+        ["plan", "availability", "priority", "tags", "contexts"].includes(kind)),
       close: () => dispatch({ type: "CLOSE" }),
       closeDetail: () => requestDetailExit(() => dispatch({ type: "CLOSE_DETAIL" })),
       openDetail: (handoff) => requestDetailExit(() => dispatch({ type: "DETAIL_OPEN", handoff, mode: "normal" })),

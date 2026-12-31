@@ -2952,6 +2952,38 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
   });
 
+  it.each(["assignOwner", "changeProject"] as const)(
+    "guards dirty text before the access-sensitive %s workflow",
+    async (kind) => {
+      const task = makeTask({ id: 60, title: "Original" });
+      mockedApi.getTask.mockResolvedValue(task);
+      function OpenWorkflow() {
+        const detail = useTaskDetail();
+        const workflow = useTaskWorkflow();
+        return <button onClick={() => workflow.open(kind, task.id, undefined, detail.getHandoff())}>
+          Open access-sensitive workflow
+        </button>;
+      }
+      renderWithProviders(
+        <OpenerHarness taskId={task.id}>
+          <OpenWorkflow />
+          <TaskDetailSheet />
+          <TaskWorkflowHost />
+        </OpenerHarness>,
+      );
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      const title = await openTitleEditor();
+      await userEvent.type(title, " draft");
+      fireEvent.click(screen.getByText("Open access-sensitive workflow"));
+
+      const confirmation = await screen.findByRole("dialog", { name: strings.discard });
+      await userEvent.click(within(confirmation).getByRole("button", { name: strings.cancel }));
+      expect(title).toHaveValue("Original draft");
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps authored drafts when discarding payment before a priority workflow", async () => {
     const task = makeTask({
       id: 60, title: "Original", notes: "Original notes", priority: 3,
@@ -3828,8 +3860,13 @@ describe("TaskDetailSheet", () => {
     const task = makeTask({ id: 49, title: "Garten pflegen", notes: "alt" });
     let current = task;
     mockedApi.getTask.mockImplementation(async () => current);
-    mockedApi.updateTask.mockImplementation(async () => {
-      current = { ...task, priority: 2, revision: 2 };
+    mockedApi.updateTask.mockImplementation(async (_id, patch) => {
+      current = {
+        ...current,
+        ...(typeof patch.priority === "number" ? { priority: patch.priority } : {}),
+        ...(typeof patch.notes === "string" ? { notes: patch.notes } : {}),
+        revision: current.revision + 1,
+      };
       return current;
     });
 
@@ -3856,6 +3893,12 @@ describe("TaskDetailSheet", () => {
     expect(notesField).toBeInTheDocument();
     expect(markdownValue(notesField)).toBe("alt neu");
     expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(49, {
+      notes: "alt neu",
+      expectedRevision: 2,
+    }));
+    expect(current).toMatchObject({ notes: "alt neu", priority: 2, revision: 3 });
   });
 
   it("klassifiziert eine Erfassung explizit als machbar und öffnet erst nach Erfolg die nächste", async () => {
