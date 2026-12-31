@@ -3393,6 +3393,9 @@ test("dirty planning navigation keeps the portaled choice explicit after a faile
   await prompt.getByRole("button", { name: "Speichern", exact: true }).click();
   await expect(prompt).toBeVisible();
   await expect(planning.last().locator(`#planning-availability-date-${item.id}`)).toHaveValue("10.05.2099");
+  await expect(prompt.getByRole("alert")).toBeVisible();
+  await expect(prompt.getByRole("button", { name: "Abbrechen", exact: true })).toBeEnabled();
+  await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
 
   await page.keyboard.press("Escape");
   await expect(prompt).toHaveCount(0);
