@@ -52,7 +52,10 @@ export function MarkdownAttachmentSheet({
     setError(null);
     try {
       const outcome = await onInsert(markdown);
-      if (mounted.current && outcome !== false) onClose();
+      if (mounted.current) {
+        if (outcome === false) setError(strings.markdownAttachmentDeliveryFailed);
+        else onClose();
+      }
     } catch (cause) {
       if (mounted.current) setError(localizedErrorMessage(cause, strings));
     } finally {

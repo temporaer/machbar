@@ -1027,6 +1027,75 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.updateTask).toHaveBeenCalledTimes(mode === "attachment" ? 1 : 0);
   });
 
+  it("does not append stale notes after a saved edit and failed refresh, and retries the uploaded reference", async () => {
+    const task = makeTask({ id: 142, title: "Offline notes", notes: "Original", revision: 1 });
+    const saved = { ...task, notes: "Saved notes", revision: 2 };
+    const attached = { ...saved, notes: `${saved.notes}\n\n[receipt.pdf](paperless:91)`, revision: 3 };
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce(saved).mockResolvedValueOnce(attached);
+    let bump!: () => Promise<void>;
+    function RefreshControl() { bump = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    mockedApi.getTask.mockRejectedValue(new Error("Read offline"));
+    setMarkdownValue(await openNotesEditor(), saved.notes);
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(strings.detailRefreshError);
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    const dialog = await screen.findByRole("dialog", { name: "Anhang" });
+    expect(await within(dialog).findByRole("alert")).toBeVisible();
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    mockedApi.getTask.mockResolvedValue(saved);
+    await act(async () => { await bump(); });
+    await userEvent.click(within(dialog).getByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      notes: attached.notes, expectedRevision: saved.revision,
+    }));
+    expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it("appends to the latest authorized notes when an upload completes after a newer read", async () => {
+    const task = makeTask({ id: 143, title: "Delayed upload", notes: "Original", revision: 1 });
+    const latest = { ...task, notes: "Remote addition", revision: 2 };
+    const attached = { ...latest, notes: `${latest.notes}\n\n[receipt.pdf](paperless:91)`, revision: 3 };
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValue(attached);
+    let finishUpload!: (value: Awaited<ReturnType<typeof api.uploadPaperlessDocument>>) => void;
+    mockedApi.uploadPaperlessDocument.mockReturnValueOnce(new Promise(resolve => { finishUpload = resolve; }));
+    let bump!: () => Promise<void>;
+    function RefreshControl() { bump = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    mockedApi.getTask.mockResolvedValue(latest);
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    const readsBeforeRefresh = mockedApi.getTask.mock.calls.length;
+    await act(async () => { await bump(); });
+    expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(readsBeforeRefresh);
+    await act(async () => finishUpload({ id: 91, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+      notes: attached.notes, expectedRevision: latest.revision,
+    }));
+  });
+
+  it("closes without a write when the current notes already contain the selected attachment", async () => {
+    const task = makeTask({ id: 144, title: "Existing attachment", notes: "Notes\n\n[receipt.pdf](paperless:91)", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Anhang" })).not.toBeInTheDocument());
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+  });
+
   it("keeps the attachment dialog open when an attachment write has no confirmed receipt", async () => {
     const task = makeTask({ id: 43, title: "Beleg prüfen", notes: "Vorhanden" });
     mockedApi.getTask.mockResolvedValue(task);
@@ -1129,6 +1198,35 @@ describe("TaskDetailSheet", () => {
     await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(3, task.id, {
       notes: checked.notes, expectedRevision: attached.revision,
     }));
+  });
+
+  it("retries a conflicted attachment only after a newer read without reuploading", async () => {
+    const task = makeTask({ id: 145, title: "Retry attachment", notes: "Original", revision: 1 });
+    const remote = { ...task, notes: "Remote notes", revision: 2 };
+    const attached = { ...remote, notes: `${remote.notes}\n\n[receipt.pdf](paperless:91)`, revision: 3 };
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("stale"), {
+      name: "ApiError", code: "stale_write_conflict",
+    })).mockResolvedValueOnce(attached);
+    let bump!: () => Promise<void>;
+    function RefreshControl() { bump = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    const dialog = await screen.findByRole("dialog", { name: "Anhang" });
+    await within(dialog).findByRole("alert");
+    await userEvent.click(within(dialog).getByRole("button", { name: strings.retry }));
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    mockedApi.getTask.mockResolvedValue(remote);
+    await act(async () => { await bump(); });
+    await userEvent.click(within(dialog).getByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      notes: attached.notes, expectedRevision: remote.revision,
+    }));
+    expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledTimes(1);
   });
 
   it("appends a direct attachment through the revision-safe task action", async () => {

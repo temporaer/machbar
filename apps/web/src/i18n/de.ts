@@ -1551,6 +1551,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
   markdownBold: "Fett",
   markdownLink: "Link einfügen",
   markdownAttachment: "Anhang einfügen",
+  markdownAttachmentDeliveryFailed: "Der Anhang wurde nicht eingefügt. Aktualisiere die Aufgabe und versuche es erneut.",
   paperlessAttachmentTitle: "Anhang",
   takePhoto: "Foto aufnehmen",
   chooseImage: "Bild auswählen",

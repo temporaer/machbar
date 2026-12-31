@@ -1606,6 +1606,7 @@ When the person ends the reflection, provide a concise human-readable summary an
   markdownBold: "Bold",
   markdownLink: "Insert link",
   markdownAttachment: "Insert attachment",
+  markdownAttachmentDeliveryFailed: "The attachment was not added. Refresh the task and try again.",
   paperlessAttachmentTitle: "Attachment",
   takePhoto: "Take photo",
   chooseImage: "Choose image",

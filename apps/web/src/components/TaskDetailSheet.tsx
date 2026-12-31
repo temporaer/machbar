@@ -1569,14 +1569,24 @@ function TaskDetailSheetContent() {
             notesRef.current?.insertMarkdown(markdown);
             return true;
           }
-          if (detailEditSession.retired) return false;
-          if (containsPaperlessReference(task.notes, markdown)) return false;
-          if (!detailEditSession.begin("attachment", { notes: task.notes })) return false;
-          const nextNotes = appendTextBlock(task.notes, markdown);
+          const session = detailEditSessionRef.current;
+          const source = currentTaskRef.current;
+          if (!session || session.retired || !source || source.id !== task.id ||
+            session.revision === null || source.revision < session.revision) return false;
+          if (containsPaperlessReference(source.notes, markdown)) return true;
+          const previousRevision = session.revisionForDraft("attachment");
+          if (session.isDraftConflicted("attachment") &&
+            (previousRevision === null || source.revision <= previousRevision)) return false;
+          if (previousRevision !== null && source.revision > previousRevision) {
+            session.endDraft("attachment");
+          }
+          const draft = session.begin("attachment", { notes: source.notes });
+          if (!draft || draft.revision !== source.revision) return false;
+          const nextNotes = appendTextBlock(source.notes, markdown);
           setSaveError(null);
           try {
-            const result = await detailEditSession.commit("attachment", (expectedRevision) =>
-              taskActions.update({ ...task, revision: expectedRevision }, { notes: nextNotes }, true),
+            const result = await session.commit("attachment", (expectedRevision) =>
+              taskActions.update({ ...source, revision: expectedRevision }, { notes: nextNotes }, true),
               (updated) => updated.notes === nextNotes,
               undefined,
               (owner, baseline, updated) => {
@@ -1588,7 +1598,7 @@ function TaskDetailSheetContent() {
               },
             );
             if ((result.kind === "committed" || result.kind === "unchanged") && opening === contentOpeningRef.current) {
-              detailEditSession.endDraft("attachment");
+              session.endDraft("attachment");
               const updated = result.value;
               const text = newerQueryText(updated) ?? textFieldsSnapshot(updated);
               setNotesDraft(text.notes);
