@@ -1371,7 +1371,7 @@ export function createMachbarMcpServer({
         db,
         taskId,
         descendantsPolicy,
-        mutationContext,
+        { ...mutationContext, viewerMemberId: memberId, viewerScope: agentScope },
         completedOn,
         expectedRevision,
         criteriaToCheck,
@@ -1400,7 +1400,7 @@ export function createMachbarMcpServer({
         db,
         taskId,
         descendantsPolicy,
-        mutationContext,
+        { ...mutationContext, viewerMemberId: memberId, viewerScope: agentScope },
         expectedRevision,
       );
       return result(compactTaskMutation(scopedTaskOrThrow(taskId)));

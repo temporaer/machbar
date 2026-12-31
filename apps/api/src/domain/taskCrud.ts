@@ -72,13 +72,23 @@ export function getTaskOrThrow(db: Db, id: number) {
 }
 
 /** Lifecycle task descendants, excluding historical project subtrees. */
-export function listDescendants(db: Db, rootId: number) {
+export function listDescendants(db: Db, rootId: number, context?: MutationContext) {
   const ids = repoGetDescendantIds(db, rootId, true);
-  const graph = Graph.load(db);
-  if (graph.taskContainsOpenProject(rootId)) {
+  const graph = context && "viewerMemberId" in context
+    ? Graph.load(db, undefined, context.viewerMemberId ?? undefined)
+    : Graph.load(db);
+  const inScope = (item: { scope: WorkItemScope }) =>
+    context?.viewerScope === undefined || item.scope === context.viewerScope;
+  if (ids.some((id) => {
+    const project = graph.projectsById.get(id);
+    return project !== undefined && inScope(project);
+  })) {
     throw AppError.conflict("task_transition_invalid", "Move this task's open child projects out before completing or cancelling its outline.", { taskId: rootId, reason: "project_descendants" });
   }
-  return ids.map((id) => graph.tasksById.get(id)!);
+  return ids.flatMap((id) => {
+    const task = graph.tasksById.get(id);
+    return task && inScope(task) ? [task] : [];
+  });
 }
 
 // ---------------------------------------------------------------------------

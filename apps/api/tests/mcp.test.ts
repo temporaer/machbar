@@ -228,6 +228,40 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it.each([
+    ["complete", false],
+    ["cancel", false],
+    ["complete", true],
+    ["cancel", true],
+  ] as const)(
+    "keeps %s cascades within the MCP member and scope for legacy trees (machine=%s)",
+    async (command, machine) => {
+      const owner = await createMember("Owner");
+      const other = await createMember("Other");
+      const parent = insertTestTask(ctx.handle.db, { title: "Work parent", taskKind: "action", scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit" });
+      const visible = insertTestTask(ctx.handle.db, { title: "Visible child", taskKind: "action", parentTaskId: parent.id, scope: "work", ownerInheritanceMode: "inherit" });
+      const hidden = insertTestTask(ctx.handle.db, { title: "Other work", taskKind: "action", parentTaskId: parent.id, scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+      const otherScope = insertTestTask(ctx.handle.db, { title: "Household", taskKind: "action", parentTaskId: parent.id, scope: "household" });
+      const before = ctx.handle.db.select().from(schema.workItems).all();
+      const { client, server } = await connectMcp(owner.id, "work", machine ? { canRead: true, canWrite: true } : undefined);
+      try {
+        const response = await client.callTool({
+          name: `machbar_${command}_task`,
+          arguments: { taskId: parent.id, expectedRevision: parent.revision, descendantsPolicy: "cancel_children" },
+        });
+        expect(response.isError, JSON.stringify(response)).not.toBe(true);
+        const after = ctx.handle.db.select().from(schema.workItems).all();
+        expect(after.find((item) => item.id === visible.id)?.status).toBe("cancelled");
+        for (const id of [hidden.id, otherScope.id]) {
+          expect(after.find((item) => item.id === id)).toEqual(before.find((item) => item.id === id));
+        }
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    },
+  );
+
   it("creates and edits SEPA details via task MCP tools and only exposes them in authorized task reads", async () => {
     const member = await createMember();
     const workOwner = await createMember("Work owner");

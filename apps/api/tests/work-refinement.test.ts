@@ -16,7 +16,7 @@ import {
 } from "@machbar/shared";
 import type { IntakeDraft, WorkRefinementProposal } from "@machbar/shared";
 
-import { closeTestContext, createTestContext, insertTestProject, type TestContext } from "./helpers.js";
+import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
 describe("AI work refinement proposals", () => {
   let ctx: TestContext;
@@ -567,6 +567,21 @@ describe("AI work refinement proposals", () => {
     ctx.handle.db.insert(schema.intakeJobs).values({ id, createdByMemberId: null, actorMemberId: null, scope: "household", status: "ready", revision: 1, text: snapshot, refinementTargetType: "task", refinementTargetId: task.id, refinementIntent: "improve", refinementSnapshotJson: snapshot, refinementJson: JSON.stringify(proposal), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86400000).toISOString() }).run();
     applyWorkRefinement(ctx.handle.db, id, null, 1, {});
     expect(getTaskOrThrow(ctx.handle.db, child.id).status).toBe(childStatus);
+  });
+
+  it("does not cancel hidden legacy descendants outside the reviewed refinement", () => {
+    const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    const task = createTask(ctx.handle.db, { title: "Obsolete", status: "actionable" });
+    const visible = createChildTask(ctx.handle.db, task.id, { title: "Visible" });
+    const hidden = insertTestTask(ctx.handle.db, { title: "Private", taskKind: "action", parentTaskId: task.id, privacyOwnerMemberId: other.id });
+    const snapshot = buildRefinementSnapshot(ctx.handle.db, "task", task.id, null).snapshot;
+    const id = randomUUID();
+    const proposal = { intent: "improve", summary: "Cancel", disposition: "changes", question: null, changes: [{ kind: "cancel_task", targetId: task.id, descendantsPolicy: "cancel_children", rationale: "Obsolete.", accepted: true }] };
+    ctx.handle.db.insert(schema.intakeJobs).values({ id, createdByMemberId: null, actorMemberId: null, scope: "household", status: "ready", revision: 1, text: snapshot, refinementTargetType: "task", refinementTargetId: task.id, refinementIntent: "improve", refinementSnapshotJson: snapshot, refinementJson: JSON.stringify(proposal), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86400000).toISOString() }).run();
+    const before = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, hidden.id)).get();
+    applyWorkRefinement(ctx.handle.db, id, null, 1, {});
+    expect(getTaskOrThrow(ctx.handle.db, visible.id).status).toBe("cancelled");
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, hidden.id)).get()).toEqual(before);
   });
 
   it("rejects a cancellation when a descendant changed after the reviewed snapshot", () => {

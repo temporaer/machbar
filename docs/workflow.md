@@ -632,6 +632,11 @@ and the existing incompatible recurrence/wait mappings remain guarded. Nested
 conversion and project moves do not activate ancestors. No merge or compound undo is
 included in this slice (issue #167 phase 6a, original cases 59–61 and 63).
 
+For legacy mixed-visibility trees, direct task completion and cancellation
+and refinement cancellation consider only descendants authorized for the
+caller. MCP task commands also respect the credential's scope. An accessible
+open child project still blocks the containing task's transition.
+
 Mixed task/project sibling groups share one direct-parent order. Creation,
 successor insertion and moves count both roles. Reindexing touches only changed
 positions and increments those siblings' revisions, so pending edits or

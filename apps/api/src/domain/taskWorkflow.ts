@@ -73,14 +73,14 @@ export type DescendantsPolicy =
 export type CompleteDescendantsPolicy = DescendantsPolicy;
 export type CancelDescendantsPolicy = DescendantsPolicy;
 
-function openDescendants(db: Db, id: number) {
+function openDescendants(db: Db, id: number, context?: MutationContext) {
   // References are transparent containers for this check: an action's
   // completion/cancellation prompt (and its cascade) only ever considers
   // open *actionable* descendants. A reference itself is never included
   // here and must never be mutated by a completion/cancellation cascade,
   // even when it sits between the ancestor action and an open descendant
   // action.
-  return listDescendants(db, id).filter(
+  return listDescendants(db, id, context).filter(
     (t) => t.kind === "action" && t.status !== "done" && t.status !== "cancelled",
   );
 }
@@ -117,7 +117,7 @@ export function completeTask(
       .where(eq(schema.taskDependencies.dependsOnTaskId, id))
       .all()
       .map((row) => row.taskId);
-    const openChildren = openDescendants(txDb, id);
+    const openChildren = openDescendants(txDb, id, context);
     const descendantsOnly =
       task.status === "done" &&
       descendantsPolicy !== undefined &&
@@ -277,7 +277,7 @@ export function cancelTask(
       task.projectId === null ? true : projectHasNextAction(txDb, task.projectId);
     const projectHadTaskPlan =
       task.projectId === null ? true : projectHasTaskPlan(txDb, task.projectId);
-    const openChildren = openDescendants(txDb, id);
+    const openChildren = openDescendants(txDb, id, context);
     const descendantsOnly =
       task.status === "cancelled" &&
       descendantsPolicy !== undefined &&

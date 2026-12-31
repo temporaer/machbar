@@ -429,7 +429,7 @@ export function applyWorkRefinement(
           ensure(change.targetId);
           const task = txDb.select().from(schema.workItems).where(eq(schema.workItems.id, change.targetId)).get();
           if (!task || task.role !== "task") throw AppError.badRequest("intake_draft_invalid", "Invalid cancellation target.");
-          cancelTask(txDb, task.id, change.descendantsPolicy, context, task.revision);
+          cancelTask(txDb, task.id, change.descendantsPolicy, { ...context, viewerMemberId: viewerId }, task.revision);
           break;
         }
         case "update_project_outcome": {
