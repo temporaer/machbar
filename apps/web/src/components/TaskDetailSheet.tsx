@@ -336,6 +336,12 @@ function TaskDetailSheetContent() {
   const dependenciesFieldRef = useRef<HTMLDivElement>(null);
   const lastLoadedTaskIdRef = useRef<number | null>(null);
   const previousWorkflowKindRef = useRef(workflowKind);
+  const currentDetailOpeningRef = useRef(taskWorkflow.detailOpeningId);
+  currentDetailOpeningRef.current = taskWorkflow.detailOpeningId;
+  const currentMemberIdRef = useRef(currentMemberId);
+  currentMemberIdRef.current = currentMemberId;
+  const currentTaskIdRef = useRef(openTaskId);
+  currentTaskIdRef.current = openTaskId;
 
   const {
     data: loadedTask,
@@ -347,16 +353,19 @@ function TaskDetailSheetContent() {
   } = useAsync(
     async (signal) => {
       if (!openTaskId) return null;
-      const session = detailEditSessionRef.current;
-      const sessionId = session?.sessionId;
       try {
         return await api.getTask(openTaskId);
       } catch (cause) {
-        if (!signal.aborted && sessionId && isReadAccessError(cause)) session?.retire(sessionId);
+        const session = detailEditSessionRef.current;
+        const sessionId = session?.sessionId;
+        if (!signal.aborted && sessionId && isReadAccessError(cause) &&
+          currentTaskIdRef.current === openTaskId &&
+          currentDetailOpeningRef.current === taskWorkflow.detailOpeningId &&
+          currentMemberIdRef.current === currentMemberId) session?.retire(sessionId);
         throw cause;
       }
     },
-    [openTaskId],
+    [openTaskId, taskWorkflow.detailOpeningId, currentMemberId],
     openTaskId !== null ? { type: "task", taskId: openTaskId } : undefined,
   );
   const taskActions = useTaskActions();
@@ -379,10 +388,6 @@ function TaskDetailSheetContent() {
     classificationIntentRef.current = null;
     setPendingPaymentExit(null);
   }, [task, setPendingPaymentExit]);
-  const currentDetailOpeningRef = useRef(taskWorkflow.detailOpeningId);
-  currentDetailOpeningRef.current = taskWorkflow.detailOpeningId;
-  const currentMemberIdRef = useRef(currentMemberId);
-  currentMemberIdRef.current = currentMemberId;
   const contentOpeningRef = useRef(0);
   useEffect(() => {
     contentOpeningRef.current += 1;

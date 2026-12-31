@@ -180,6 +180,56 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("retires a fresh edit when an earlier read of the same opening is denied", async () => {
+    const task = makeTask({ id: 531, title: "Recovered opening", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 }));
+    let finishSave!: (value: Task) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " denied");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.queryByLabelText(strings.title)).not.toBeInTheDocument());
+    let denyRead!: (cause: unknown) => void;
+    mockedApi.getTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { denyRead = reject; }));
+    act(() => { void refresh(); });
+    await waitFor(() => expect(denyRead).toBeDefined());
+    await userEvent.type(await openTitleEditor(), " late");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(2));
+    await act(async () => { denyRead(Object.assign(new Error("Denied read"), { name: "ApiError", status: 403 })); });
+    await waitFor(() => expect(screen.queryByRole("heading", { name: task.title })).not.toBeInTheDocument());
+    await act(async () => { await refresh(); });
+    await waitForTaskTitle(task.title);
+    await act(async () => { finishSave({ ...task, title: "Recovered opening late", revision: 2 }); });
+    expect(await openTitleEditor()).toHaveValue(task.title);
+  });
+
+  it("ignores an obsolete denied read after reopening the same task", async () => {
+    const task = makeTask({ id: 532, title: "Replacement opening", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    let denyRead!: (cause: unknown) => void;
+    mockedApi.getTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { denyRead = reject; }));
+    act(() => { void refresh(); });
+    await waitFor(() => expect(denyRead).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "open", hidden: true }));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " new draft");
+    await act(async () => { denyRead(Object.assign(new Error("Old denial"), { name: "ApiError", status: 403 })); });
+    expect(title).toHaveValue(`${task.title} new draft`);
+    expect(screen.getByLabelText(strings.title)).toBe(title);
+  });
+
   it("classifies from a fresh read while two unchanged editors remain open", async () => {
     const task = makeTask({ id: 530, title: "Clean editors", notes: "Notes", status: "captured", revision: 1 });
     const latest = { ...task, revision: 2 };
@@ -975,11 +1025,10 @@ describe("TaskDetailSheet", () => {
     expect(historyCalls).toBeLessThanOrEqual(2);
     expect(mockedApi.getTask).toHaveBeenCalledOnce();
     expect(screen.getByLabelText("refresh version")).toHaveTextContent("0");
-    // Reopening the same task changes context callbacks and rerenders the sheet.
+    // A replacement opening gets its own read without a global refresh.
     fireEvent.click(screen.getByRole("button", { name: "open", hidden: true }));
-    await act(async () => Promise.resolve());
-    expect(mockedApi.getTask).toHaveBeenCalledOnce();
-    expect(mockedApi.getTaskRecurrenceHistory).toHaveBeenCalledTimes(historyCalls);
+    await waitFor(() => expect(mockedApi.getTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.getTaskRecurrenceHistory.mock.calls.length).toBeLessThanOrEqual(historyCalls + 2);
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
     expect(screen.getByLabelText("refresh version")).toHaveTextContent("0");
     rendered.unmount();
