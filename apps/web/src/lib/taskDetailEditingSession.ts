@@ -49,6 +49,7 @@ export function useTaskDetailEditingSession({
   readRevision: number | null;
 }) {
   const sessionRef = useRef<Session | null>(null);
+  const missingRetiredReadRef = useRef(false);
   const [, setVersion] = useState(0);
   const update = useCallback(() => setVersion((version) => version + 1), []);
   const identity = taskId === null ? null : { taskId, openingId, memberId };
@@ -57,6 +58,14 @@ export function useTaskDetailEditingSession({
     if (session) session.retired = true;
     sessionRef.current = null;
     session = null;
+    missingRetiredReadRef.current = false;
+  }
+  if (session?.retired && readRevision === null) {
+    missingRetiredReadRef.current = true;
+  } else if (session?.retired && missingRetiredReadRef.current && readRevision !== null) {
+    sessionRef.current = null;
+    session = null;
+    missingRetiredReadRef.current = false;
   }
   if (identity && session === null && readRevision !== null) {
     session = { ...identity, id: Symbol("task-detail-edit-session"), revision: readRevision,

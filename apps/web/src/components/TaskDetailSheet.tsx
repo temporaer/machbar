@@ -501,6 +501,7 @@ function TaskDetailSheetContent() {
 
   useEffect(() => {
     if (!detailEditSession.retired) return;
+    setSavingTextFields(false);
     setTitleDraft(currentTaskRef.current?.title ?? "");
     setNotesDraft(currentTaskRef.current?.notes ?? "");
     titleDraftCapturedValueRef.current = null;

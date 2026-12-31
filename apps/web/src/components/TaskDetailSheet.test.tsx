@@ -547,6 +547,51 @@ describe("TaskDetailSheet", () => {
     expect(screen.queryByRole("heading", { name: "Held title" })).not.toBeInTheDocument();
     const freshTitle = await openTitleEditor();
     expect(freshTitle).toHaveValue(task.title);
+    expect(freshTitle).toBeEnabled();
+    await userEvent.clear(freshTitle);
+    await userEvent.type(freshTitle, "Fresh title");
+    const saved = { ...task, title: "Fresh title", revision: task.revision + 1 };
+    mockedApi.updateTask.mockResolvedValueOnce(saved);
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(task.id, {
+      title: "Fresh title", expectedRevision: task.revision,
+    }));
+  });
+
+  it.each(["checklist", "attachment"] as const)("starts a fresh %s after an authorized reread", async mode => {
+    const original = makeTask({ id: 521, title: "Recovered task", notes: "- [ ] Old", revision: 1 });
+    const recovered = { ...original, notes: "- [ ] Current", revision: 2 };
+    let response: Task | "denied" = original;
+    mockedApi.getTask.mockImplementation(async () => {
+      if (response === "denied") throw Object.assign(new Error("Denied"), { name: "ApiError", status: 403 });
+      return response;
+    });
+    function RefreshControl() {
+      const { bump } = useRefresh();
+      return <button onClick={bump}>Refresh task</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={original.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(original.title);
+    await openTitleEditor();
+    response = "denied";
+    fireEvent.click(screen.getByText("Refresh task"));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: original.title })).not.toBeInTheDocument());
+    response = recovered;
+    fireEvent.click(screen.getByText("Refresh task"));
+    await screen.findByText("Current");
+    const notes = mode === "checklist" ? "- [x] Current" : `${recovered.notes}\n\n[receipt.pdf](paperless:91)`;
+    mockedApi.updateTask.mockResolvedValueOnce({ ...recovered, notes, revision: 3 });
+    if (mode === "checklist") {
+      await userEvent.click(screen.getByRole("checkbox"));
+    } else {
+      await openDetailActions();
+      await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+      await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    }
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(original.id, {
+      notes, expectedRevision: recovered.revision,
+    }));
   });
 
   it("guards replacement during a pending text save and retains both drafts after failure", async () => {
