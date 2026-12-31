@@ -79,6 +79,7 @@ type PaymentExit = {
   kind: "action";
   run: (receipt?: TaskDetailEditReceipt) => void;
   requiresReceipt?: boolean;
+  preserveText?: boolean;
   cancel?: () => void;
 } | { kind: "navigation" };
 
@@ -152,7 +153,8 @@ function DetailExitGuard({
     }
   };
   if (!pending) return null;
-  const paymentOnly = !textDirty && !textSaving && (editor?.dirty || editor?.saving);
+  const preserveText = pending.kind === "action" && pending.preserveText;
+  const paymentOnly = (preserveText || (!textDirty && !textSaving)) && (editor?.dirty || editor?.saving);
   return (
     <BottomSheet title={strings.discard} initialFocus="first-control" stackPriority={3} onClose={stay}>
       <p>{paymentOnly ? strings.sepaExitWarning : strings.detailExitWarning}</p>
@@ -160,7 +162,7 @@ function DetailExitGuard({
       <div className="row">
         <button type="button" className="btn" disabled={savingExit || !!editor?.saving || textSaving} onClick={stay}>{strings.cancel}</button>
         <button type="button" className="btn" disabled={savingExit || !!editor?.saving || textSaving} onClick={() => {
-          discardText();
+          if (!preserveText) discardText();
           editor?.discard();
           proceed();
         }}>{strings.discard}</button>
@@ -169,7 +171,7 @@ function DetailExitGuard({
           setSaveFailed(false);
           const saveTextAndPayment = async (): Promise<{ saved: boolean; receipt?: TaskDetailEditReceipt }> => {
             let latest: TaskDetailEditReceipt | undefined;
-            if (textDirty) {
+            if (textDirty && !preserveText) {
               const textResult = await saveText();
               if (!textResult.saved) return { saved: false };
               latest = textResult.receipt;
@@ -264,13 +266,14 @@ function TaskDetailSheetContent() {
     paymentEditorRef.current = editor;
     setPaymentEditor(editor);
   }, []);
-  useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation) => {
+  useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation, preserveText) => {
     if (paymentExitRef.current) return;
     if (paymentEditorRef.current?.dirty || paymentEditorRef.current?.saving ||
-      textDirtyRef.current || textSavingRef.current) {
+      (textDirtyRef.current && !preserveText) || textSavingRef.current) {
       const intent = classificationIntentRef.current;
       setPendingPaymentExit({
         kind: "action",
+        preserveText: !!preserveText,
         requiresReceipt: intent !== null,
         run: (receipt) => {
           if (intent && receipt) {

@@ -154,7 +154,7 @@ interface TaskWorkflowContextValue {
   detailVisible: boolean;
   navigateProject: () => void;
   historyChanged: () => void;
-  registerDetailExitGuard: (guard: (continuation: () => void) => void) => () => void;
+  registerDetailExitGuard: (guard: (continuation: () => void, preserveText?: boolean) => void) => () => void;
   requestDetailExit: (continuation: () => void) => void;
 }
 
@@ -171,15 +171,15 @@ const TaskWorkflowContext = createContext<TaskWorkflowContextValue | null>(null)
 
 export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(workflowReducer, initialState);
-  const detailExitGuard = useRef<((continuation: () => void) => void) | null>(null);
-  const registerDetailExitGuard = useCallback((guard: (continuation: () => void) => void) => {
+  const detailExitGuard = useRef<((continuation: () => void, preserveText?: boolean) => void) | null>(null);
+  const registerDetailExitGuard = useCallback((guard: (continuation: () => void, preserveText?: boolean) => void) => {
     detailExitGuard.current = guard;
     return () => {
       if (detailExitGuard.current === guard) detailExitGuard.current = null;
     };
   }, []);
-  const requestDetailExit = useCallback((continuation: () => void) => {
-    if (detailExitGuard.current) detailExitGuard.current(continuation);
+  const requestDetailExit = useCallback((continuation: () => void, preserveText = false) => {
+    if (detailExitGuard.current) detailExitGuard.current(continuation, preserveText);
     else continuation();
   }, []);
   const detailVisible = state.detail !== null;
@@ -205,7 +205,8 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
             ? { commandEligibility: origin.commandEligibility }
             : {}),
         },
-      })),
+      }), state.detail?.taskId === taskId && originDetail?.openingId === state.detailOpeningId &&
+        ["plan", "availability", "assignOwner", "changeProject", "priority", "tags", "contexts"].includes(kind)),
       close: () => dispatch({ type: "CLOSE" }),
       closeDetail: () => requestDetailExit(() => dispatch({ type: "CLOSE_DETAIL" })),
       openDetail: (handoff) => requestDetailExit(() => dispatch({ type: "DETAIL_OPEN", handoff, mode: "normal" })),

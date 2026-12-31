@@ -2930,6 +2930,95 @@ describe("TaskDetailSheet", () => {
     );
   });
 
+  it("keeps authored drafts while opening a same-task priority workflow", async () => {
+    const task = makeTask({ id: 60, title: "Original", notes: "Original notes", priority: 3 });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Draft title");
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Draft notes");
+
+    await userEvent.click(screen.getByRole("button", { name: /Priorität.*Normal/ }));
+
+    expect(await screen.findByRole("group", { name: "Priorität" })).toBeInTheDocument();
+    expect(title).toBeInTheDocument();
+    expect(notes).toBeInTheDocument();
+    expect(title).toHaveValue("Draft title");
+    expect(markdownValue(notes)).toBe("Draft notes");
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps authored drafts when discarding payment before a priority workflow", async () => {
+    const task = makeTask({
+      id: 60, title: "Original", notes: "Original notes", priority: 3,
+      sepaTransfer: { recipient: "Original recipient", iban: "DE36000000000000000000", amountCents: 123, remittance: "" },
+    });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Draft title");
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Draft notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Draft recipient");
+
+    await userEvent.click(screen.getByRole("button", { name: /Priorität.*Normal/ }));
+    const confirmation = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(confirmation).getByRole("button", { name: strings.discard }));
+
+    expect(await screen.findByRole("group", { name: "Priorität" })).toBeInTheDocument();
+    expect(title).toBeInTheDocument();
+    expect(notes).toBeInTheDocument();
+    expect(title).toHaveValue("Draft title");
+    expect(markdownValue(notes)).toBe("Draft notes");
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps authored drafts when saving payment before a priority workflow", async () => {
+    const task = makeTask({
+      id: 60, title: "Original", notes: "Original notes", priority: 3,
+      sepaTransfer: { recipient: "Original recipient", iban: "DE36000000000000000000", amountCents: 123, remittance: "" },
+    });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValue({
+      ...task, revision: 2, sepaTransfer: { ...task.sepaTransfer!, recipient: "Draft recipient" },
+    });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, "Draft title");
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Draft notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    await userEvent.clear(screen.getByLabelText(strings.sepaRecipient));
+    await userEvent.type(screen.getByLabelText(strings.sepaRecipient), "Draft recipient");
+
+    await userEvent.click(screen.getByRole("button", { name: /Priorität.*Normal/ }));
+    const confirmation = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(confirmation).getByRole("button", { name: strings.save }));
+
+    expect(await screen.findByRole("group", { name: "Priorität" })).toBeInTheDocument();
+    expect(title).toBeInTheDocument();
+    expect(notes).toBeInTheDocument();
+    expect(title).toHaveValue("Draft title");
+    expect(markdownValue(notes)).toBe("Draft notes");
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, {
+      sepaTransfer: { iban: task.sepaTransfer!.iban, amountCents: 123, recipient: "Draft recipient" },
+      expectedRevision: 1,
+    });
+  });
+
   it("opens an unset priority from More options through the canonical command", async () => {
     mockedApi.getTask.mockResolvedValue(
       makeTask({ id: 62, title: "Schlichte Aufgabe" }),
@@ -3735,12 +3824,14 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
   });
 
-  it("behält gespeicherte Notizen bei einem Reload durch einen anderen Patch auf derselben Aufgabe", async () => {
+  it("behält den Notizentwurf bei einem Reload durch einen anderen Patch auf derselben Aufgabe", async () => {
     const task = makeTask({ id: 49, title: "Garten pflegen", notes: "alt" });
-    mockedApi.getTask.mockResolvedValue(task);
-    mockedApi.updateTask
-      .mockResolvedValueOnce({ ...task, notes: "alt neu", revision: 1 })
-      .mockResolvedValueOnce({ ...task, priority: 2, revision: 2 });
+    let current = task;
+    mockedApi.getTask.mockImplementation(async () => current);
+    mockedApi.updateTask.mockImplementation(async () => {
+      current = { ...task, priority: 2, revision: 2 };
+      return current;
+    });
 
     renderSheet(49);
     await userEvent.click(screen.getByText("open"));
@@ -3754,8 +3845,6 @@ describe("TaskDetailSheet", () => {
       screen.getByRole("button", { name: strings.detailMoreOptions }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Priorität setzen …" }));
-    const exit = await screen.findByRole("dialog", { name: strings.discard });
-    await userEvent.click(within(exit).getByRole("button", { name: strings.save }));
     const choices = await screen.findByRole("group", { name: "Priorität" });
     await userEvent.click(within(choices).getByRole("button", { name: "2" }));
     await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(49, {
@@ -3763,8 +3852,10 @@ describe("TaskDetailSheet", () => {
       expectedRevision: 1,
     }));
 
-    // The exit-saved notes must survive the reload and remain available to edit.
-    expect(markdownValue(await openNotesEditor())).toBe("alt neu");
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Priorität" })).not.toBeInTheDocument());
+    expect(notesField).toBeInTheDocument();
+    expect(markdownValue(notesField)).toBe("alt neu");
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
   });
 
   it("klassifiziert eine Erfassung explizit als machbar und öffnet erst nach Erfolg die nächste", async () => {
