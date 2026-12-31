@@ -758,6 +758,8 @@ const en = {
   sepaReadUncertain: "Payment details are unavailable until the task refresh succeeds.",
   sepaExitWarning: "Payment details have unsaved changes. Save or discard them?",
   sepaExitSaveFailed: "The payment details could not be saved safely. Stay here to check the draft.",
+  detailExitWarning: "There are unsaved changes. Save or discard them?",
+  detailExitSaveFailed: "The changes could not be saved safely. Stay here to check the drafts.",
   sepaReloadDraft: "Discard draft and reload payment",
   sepaCancel: "Cancel",
   sepaShowDetails: "Show payment details",

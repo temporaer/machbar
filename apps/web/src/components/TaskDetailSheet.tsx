@@ -154,8 +154,8 @@ function DetailExitGuard({
   if (!pending) return null;
   return (
     <BottomSheet title={strings.discard} initialFocus="first-control" stackPriority={3} onClose={stay}>
-      <p>{strings.sepaExitWarning}</p>
-      {saveFailed ? <p role="alert">{strings.sepaExitSaveFailed}</p> : null}
+      <p>{strings.detailExitWarning}</p>
+      {saveFailed ? <p role="alert">{strings.detailExitSaveFailed}</p> : null}
       <div className="row">
         <button type="button" className="btn" disabled={savingExit || !!editor?.saving || textSaving} onClick={stay}>{strings.cancel}</button>
         <button type="button" className="btn" disabled={savingExit || !!editor?.saving || textSaving} onClick={() => {

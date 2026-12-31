@@ -693,6 +693,8 @@ const extra = {
   sepaReadUncertain: "Zahlungsdaten sind erst nach erfolgreicher Aktualisierung der Aufgabe verfügbar.",
   sepaExitWarning: "Die Zahlungsdaten enthalten ungespeicherte Änderungen. Speichern oder verwerfen?",
   sepaExitSaveFailed: "Die Zahlungsdaten konnten nicht sicher gespeichert werden. Bleibe hier, um den Entwurf zu prüfen.",
+  detailExitWarning: "Es gibt ungespeicherte Änderungen. Speichern oder verwerfen?",
+  detailExitSaveFailed: "Die Änderungen konnten nicht sicher gespeichert werden. Bleibe hier, um die Entwürfe zu prüfen.",
   sepaReloadDraft: "Entwurf verwerfen und Zahlungsdaten neu laden",
   sepaCancel: "Abbrechen",
   sepaShowDetails: "Zahlungsdetails anzeigen",

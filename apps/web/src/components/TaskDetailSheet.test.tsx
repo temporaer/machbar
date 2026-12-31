@@ -180,6 +180,22 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("uses neutral authored-change exit feedback for a notes-only draft", async () => {
+    const task = makeTask({ id: 529, title: "Notes only", notes: "Original" });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(new Error("Offline"));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    setMarkdownValue(await openNotesEditor(), "Draft notes");
+    const detail = screen.getByRole("dialog", { name: strings.taskDetails });
+    fireEvent.click(within(detail).getByRole("button", { name: strings.close }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    expect(prompt).toHaveTextContent(strings.detailExitWarning);
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    expect(await within(prompt).findByRole("alert")).toHaveTextContent(strings.detailExitSaveFailed);
+  });
+
   it("uses the loaded focus-field baseline when a payment save advances a title draft", async () => {
     const task = makeTask({ id: 526, title: "Nonempty title", revision: 1, sepaTransfer: {
       recipient: "Example", iban: "DE36000000000000000000", amountCents: 123,
@@ -673,7 +689,7 @@ describe("TaskDetailSheet", () => {
     await userEvent.click(within(detail).getByRole("button", { name: strings.close }));
     const prompt = await screen.findByRole("dialog", { name: strings.discard });
     await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
-    expect(await within(prompt).findByRole("alert")).toHaveTextContent(strings.sepaExitSaveFailed);
+    expect(await within(prompt).findByRole("alert")).toHaveTextContent(strings.detailExitSaveFailed);
     await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
     expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Retain me");
     expect(screen.getByRole("heading", { name: task.title })).toBeVisible();
