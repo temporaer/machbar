@@ -180,6 +180,25 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("classifies from a fresh read while two unchanged editors remain open", async () => {
+    const task = makeTask({ id: 530, title: "Clean editors", notes: "Notes", status: "captured", revision: 1 });
+    const latest = { ...task, revision: 2 };
+    let server = task;
+    mockedApi.getTask.mockImplementation(async () => server);
+    mockedApi.clarifyTask.mockResolvedValue({ ...latest, status: "actionable", revision: 3 });
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await openTitleEditor();
+    await openNotesEditor();
+    server = latest;
+    await act(async () => { await refresh(); });
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+    await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, latest.revision));
+  });
+
   it("uses neutral authored-change exit feedback for a notes-only draft", async () => {
     const task = makeTask({ id: 529, title: "Notes only", notes: "Original" });
     mockedApi.getTask.mockResolvedValue(task);

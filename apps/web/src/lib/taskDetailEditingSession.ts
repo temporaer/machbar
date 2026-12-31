@@ -86,7 +86,7 @@ export function useTaskDetailEditingSession({
         if (baseline !== undefined) current.draftBaselines.set(draftOwner, baseline);
       }
       update();
-      return { sessionId: current.id, revision: current.revision };
+      return { sessionId: current.id, revision: Math.max(current.revision, readRevision) };
     }
     const next: Session = { taskId, openingId, memberId, id: Symbol("task-detail-edit-session"),
       revision: readRevision, retired: false,
