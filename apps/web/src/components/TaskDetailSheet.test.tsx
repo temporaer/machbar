@@ -269,6 +269,37 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
+  it.each(["held", "published"])("retires a %s detail decision after an observed child change and return", async phase => {
+    const child = makeTask({ id: 539, title: "Step", status: "actionable" });
+    const task = makeTask({ id: 537, title: "Changing detail", status: "actionable",
+      children: phase === "held" ? [] : [child] });
+    let rejectPolicy!: (cause: unknown) => void;
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.completeTask.mockImplementation(() => new Promise((_resolve, reject) => { rejectPolicy = reject; }));
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const statuses = await openStatusChoices();
+    await userEvent.click(within(statuses).getByRole("button", { name: strings.completeTaskAction }));
+    if (phase === "held") await waitFor(() => expect(rejectPolicy).toBeDefined());
+    else expect(await screen.findByText(strings.taskHasOpenChildren)).toBeInTheDocument();
+    mockedApi.getTask.mockResolvedValue({ ...task, children: [{ ...child, revision: child.revision + 1, title: "Changed step" }] });
+    await act(async () => { await refresh(); });
+    expect(await screen.findByText("Changed step")).toBeInTheDocument();
+    mockedApi.getTask.mockResolvedValue(task);
+    await act(async () => { await refresh(); });
+    await waitFor(() => expect(screen.queryByText("Changed step")).not.toBeInTheDocument());
+    if (phase === "held") await act(async () => {
+      rejectPolicy(Object.assign(new Error("Policy required"), {
+        status: 409, code: "descendants_policy_required", details: { taskId: task.id, transition: "complete" },
+      }));
+    });
+    expect(screen.queryByText(strings.taskHasOpenChildren)).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).toHaveBeenCalledTimes(phase === "held" ? 1 : 0);
+  });
+
   it("keeps a held detail policy attempt after a transient read failure", async () => {
     const task = makeTask({ id: 537, title: "Offline detail", status: "actionable", children: [] });
     let rejectPolicy!: (cause: unknown) => void;
