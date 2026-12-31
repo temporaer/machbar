@@ -1,7 +1,7 @@
 {
   "name": "machbar",
   "private": true,
-  "version": "0.57.20",
+  "version": "0.57.21",
   "type": "module",
   "workspaces": [
     "apps/*",

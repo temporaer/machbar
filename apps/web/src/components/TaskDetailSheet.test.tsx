@@ -587,6 +587,32 @@ describe("TaskDetailSheet", () => {
     }));
   });
 
+  it("keeps authorized payment output available after a denied text write", async () => {
+    const task = makeTask({
+      id: 525,
+      title: "Payment and text",
+      sepaTransfer: {
+        recipient: "Synthetic Example",
+        iban: "DE36000000000000000000",
+        amountCents: 12345,
+        remittance: "Invoice",
+      },
+    });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 }));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " rejected");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await screen.findByRole("alert");
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: strings.sepaShowCode })).toBeEnabled());
+    expect(screen.getByRole("button", { name: strings.sepaDownloadPng })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaShowCode }));
+    expect(await screen.findByRole("dialog", { name: strings.sepaShowCode })).toBeVisible();
+  });
+
   it("does not recover a denied session from a read started before the denial", async () => {
     const task = makeTask({ id: 523, title: "Pending read", notes: "- [ ] Current", revision: 1 });
     let finishOldRead!: (value: Task) => void;

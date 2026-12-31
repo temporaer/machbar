@@ -1212,7 +1212,7 @@ function TaskDetailSheetContent() {
               key={`${taskWorkflow.detailOpeningId}:${task.id}:${currentMemberId}:${readOnlyInspection}`}
               transfer={task.sepaTransfer}
               readUncertain={refreshing || !!refreshError || taskMutationPending}
-              disabled={readOnlyInspection || taskMutationPending || savingTextFields || detailEditSession.retired}
+              disabled={readOnlyInspection || taskMutationPending}
             />
           ) : null}
 

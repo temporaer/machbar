@@ -2409,8 +2409,22 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     }
 
     await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
-    const codeDialog = page.getByRole("dialog").last();
+    const codeDialog = page.getByRole("dialog", { name: "GiroCode anzeigen" });
     await expect(codeDialog.getByRole("img")).toBeVisible();
+    let releaseRead!: () => void;
+    const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
+    const holdPaymentRead = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "GET") await heldRead;
+      await route.continue();
+    };
+    await page.route(`**/api/tasks/${created.id}`, holdPaymentRead);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(codeDialog).toHaveCount(0);
+    await expect(payment).not.toContainText("Synthetic Example");
+    releaseRead();
+    await expect(codeDialog.getByRole("img")).toBeVisible();
+    await expect(page.locator(".sepa-transfer-details")).toHaveAttribute("open", "");
+    await page.unroute(`**/api/tasks/${created.id}`, holdPaymentRead);
     await codeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
 
     const downloadPromise = page.waitForEvent("download");
@@ -2418,6 +2432,47 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     const image = PNG.sync.read(await readFile((await (await downloadPromise).path())!));
     const decoded = jsQR(new Uint8ClampedArray(image.data), image.width, image.height);
     expect(decoded?.data).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
+
+    let failReads = false;
+    const failPaymentRead = async (route: import("@playwright/test").Route) => {
+      if (failReads && route.request().method() === "GET") {
+        await route.fulfill({ status: 503, json: { error: { code: "service_unavailable", message: "Synthetic read failure" } } });
+      } else {
+        await route.continue();
+      }
+    };
+    await page.route(`**/api/tasks/${created.id}`, failPaymentRead);
+    await page.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.toBlob;
+      const state = window as typeof window & { releasePaymentExport?: () => void };
+      HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+        original.call(this, blob => {
+          state.releasePaymentExport = () => callback(blob);
+        }, ...args);
+      };
+    });
+    const unexpectedDownloads: string[] = [];
+    page.on("download", download => unexpectedDownloads.push(download.suggestedFilename()));
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    await expect.poll(() => page.evaluate(() =>
+      typeof (window as typeof window & { releasePaymentExport?: () => void }).releasePaymentExport,
+    )).toBe("function");
+    failReads = true;
+    const failedRead = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
+      response.request().method() === "GET" && response.status() === 503,
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await failedRead;
+    await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
+    await expect(payment).not.toContainText("Synthetic Example");
+    await expect(payment.getByRole("button", { name: /kopieren|GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
+    await page.evaluate(() => (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport());
+    await expect.poll(() => unexpectedDownloads.length).toBe(0);
+    failReads = false;
+    await detail.getByRole("button", { name: "Erneut versuchen" }).click();
+    await expect(payment).toContainText("123,45");
+    await page.unroute(`**/api/tasks/${created.id}`, failPaymentRead);
 
     const beforeChange = await (await page.request.get(`/api/tasks/${created.id}`)).json();
     const changed = await page.request.patch(`/api/tasks/${created.id}`, {
