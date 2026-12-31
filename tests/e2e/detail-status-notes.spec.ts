@@ -16,6 +16,60 @@ async function create(page: Page, role: "task" | "project", notes = "") {
   return { item: await response.json(), path };
 }
 
+test("task title conflict retries only explicitly after a compatible authoritative read", async ({ page }) => {
+  const { item, path } = await create(page, "task", "Original notes");
+  await page.goto(`/#/tasks/${item.id}`);
+  const titleField = page.locator(".task-detail-title-field");
+  await titleField.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+  const title = titleField.locator("#task-title");
+  const draft = `${item.title} draft`;
+  await title.fill(draft);
+
+  let releaseReads!: () => void;
+  const readsHeld = new Promise<void>(resolve => { releaseReads = resolve; });
+  let holdReads = true;
+  const writes: number[] = [];
+  await page.route(`**${path}/${item.id}`, async route => {
+    if (route.request().method() === "GET" && holdReads) await readsHeld;
+    if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON().expectedRevision);
+    await route.continue();
+  });
+  try {
+    const remoteResponse = await page.request.patch(`${path}/${item.id}`, {
+      data: { priority: 2, expectedRevision: item.revision },
+    });
+    expect(remoteResponse.ok()).toBe(true);
+    const remote = await remoteResponse.json();
+    const save = page.locator(".sheet-header").getByRole("button", { name: "Speichern", exact: true });
+    const firstWrite = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `${path}/${item.id}` &&
+      response.request().method() === "PATCH",
+    );
+    await save.click();
+    expect((await firstWrite).status()).toBe(409);
+    expect(writes).toEqual([item.revision]);
+    await expect(title).toHaveValue(draft);
+    await expect(save).toBeDisabled();
+
+    holdReads = false;
+    releaseReads();
+    await expect(save).toBeEnabled();
+    expect(writes).toEqual([item.revision]);
+    const retry = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `${path}/${item.id}` &&
+      response.request().method() === "PATCH",
+    );
+    await save.click();
+    expect((await retry).status()).toBe(200);
+    expect(writes).toEqual([item.revision, remote.revision]);
+    const final = await (await page.request.get(`${path}/${item.id}`)).json();
+    expect(final).toMatchObject({ title: draft, priority: 2, revision: remote.revision + 1 });
+  } finally {
+    holdReads = false;
+    releaseReads();
+  }
+});
+
 for (const role of ["task", "project"] as const) {
   test(`${role} checklist toggles persist only the chosen marker`, async ({ page }) => {
     const notes = "- [ ] Same\n  - [X] Same\n- [ ] Same\n\n[Reference](https://example.com/)";
