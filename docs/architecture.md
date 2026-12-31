@@ -849,7 +849,10 @@ Unrelated decisions retain their owner and capability.
 `TaskOutline` suppresses its local prompt only inside this composition, so
 multiple groups cannot mount competing dialogs. Interaction state remains
 view-local, and task-detail/workflow decisions retain their separate
-per-opening owner and eligibility handoff.
+per-opening owner and eligibility handoff. Task detail reconciles the displayed
+task and direct child commands against their own subtrees, so a sibling edit
+does not invalidate a child's decision. Split uses the outline's host rather
+than running a second reconciliation.
 Compiled task trees may omit authorized descendants for presentation; they do
 not establish that lifecycle policy is unnecessary. When a completion or
 cancellation has no known open descendants, `useTaskActions` omits the
@@ -1705,6 +1708,9 @@ revision and field baseline; an own confirmed write returns an immutable receipt
 that advances a sibling only when its captured revision equals the write's
 expected revision and its baseline field is unchanged in the confirmed result.
 SEPA material is read-only and does not participate in this session.
+Classification and conversion are unavailable while text is dirty or a write
+is pending. Classification takes the current session revision at dispatch;
+it never stores a continuation on the text exit guard.
 An external same-field change remains conflicted until explicit resolution and
 does not authorize a stale retry or reload. An unchanged field in an
 authoritative read may advance a clean continuation, but ordinary uncertainty

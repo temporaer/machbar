@@ -1,18 +1,18 @@
-import { useLayoutEffect, useState } from "react";
+import { useState } from "react";
 import type { Task } from "@machbar/shared";
 import { api, type CreateTaskStepBatchInput } from "../lib/api";
 import { localizedErrorMessage } from "../lib/errorMessage";
 import { InteractionScopeProvider } from "../lib/interactionScope";
 import { useRefresh } from "../lib/refresh";
 import { useStrings } from "../lib/strings";
-import { flattenTasks, sameDecisionTree, sortByPosition } from "../lib/taskHelpers";
+import { sortByPosition } from "../lib/taskHelpers";
 import { BottomSheet } from "./BottomSheet";
 import { TaskOutline } from "./TaskOutline";
 import { discardStepDraft, StepComposer, type StepDraft } from "./StepComposer";
 import { useNavigate } from "react-router-dom";
 import { useIdentity } from "../lib/identity";
 import { useTaskDetail } from "../lib/taskDetailContext";
-import { ChildPolicyOwnerProvider, useTaskActions } from "../lib/useTaskActions";
+import { ChildPolicyOwnerProvider } from "../lib/useTaskActions";
 
 /** The shared task-step workflow combines the existing outline organizer with
  * one atomic, revision-checked batch creation. */
@@ -45,16 +45,7 @@ export function TaskSplitSheet({
   const detail = useTaskDetail();
   const { currentMemberId } = useIdentity();
   const { bump } = useRefresh();
-  const { pendingTask, pendingDecisionOwner, retireOwnedDecision } = useTaskActions();
   const [decisionOwner] = useState(() => Symbol("split-child-policy"));
-  useLayoutEffect(() => () => retireOwnedDecision(decisionOwner), [decisionOwner, retireOwnedDecision]);
-  const currentDecisionTask = pendingTask && flattenTasks(existingChildren).find(task => task.id === pendingTask.id);
-  useLayoutEffect(() => {
-    if (pendingDecisionOwner === decisionOwner && pendingTask &&
-      (!currentDecisionTask || !sameDecisionTree(pendingTask, currentDecisionTask))) {
-      retireOwnedDecision(decisionOwner);
-    }
-  }, [currentDecisionTask, decisionOwner, pendingDecisionOwner, pendingTask, retireOwnedDecision]);
   const [draftSteps, setDraftSteps] = useState<StepDraft[]>([]);
   const [convertParent, setConvertParent] = useState(false);
   const [busy, setBusy] = useState(false);

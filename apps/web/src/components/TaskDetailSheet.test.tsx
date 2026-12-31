@@ -2375,6 +2375,28 @@ describe("TaskDetailSheet", () => {
     );
   });
 
+  it("keeps a direct child's decision across an unrelated sibling change", async () => {
+    const child = makeTask({ id: 547, title: "Child with steps", revision: 4, parentTaskId: 546,
+      children: [makeTask({ id: 548, parentTaskId: 547 })] });
+    const sibling = makeTask({ id: 549, parentTaskId: 546, title: "Sibling" });
+    const task = makeTask({ id: 546, title: "Outline", children: [child, sibling] });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.completeTask.mockResolvedValue({ ...child, status: "done", revision: 5 });
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const row = screen.getByText(child.title).closest("li")!;
+    await userEvent.click(within(row).getByRole("button", { name: strings.done }));
+    const prompt = await screen.findByRole("dialog", { name: strings.taskHasOpenChildren });
+    mockedApi.getTask.mockResolvedValue({ ...task, children: [child, { ...sibling, title: "Changed sibling", revision: 2 }] });
+    await act(async () => { await refresh(); });
+    expect(await screen.findByText("Changed sibling")).toBeInTheDocument();
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.completeChildren }));
+    expect(mockedApi.completeTask).toHaveBeenCalledWith(child.id, "complete_children", undefined, child.revision);
+  });
+
   it("shows a retryable policy write failure in the detail prompt", async () => {
     const task = makeTask({ id: 546, title: "Detail policy retry", revision: 7, children: [
       makeTask({ id: 547, parentTaskId: 546 }),
