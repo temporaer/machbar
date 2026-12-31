@@ -975,6 +975,43 @@ describe("MCP integration", () => {
     }
   });
 
+  it.each(["complete", "cancel"])("resolves a household dependency after %s in the member's work scope without exposing work details", async (command) => {
+    const owner = await createMember("Owner");
+    const other = await createMember("Other");
+    const db = ctx.handle.db;
+    const task = insertTestTask(db, { title: "Household action", taskKind: "action" });
+    const prerequisite = insertTestTask(db, {
+      title: "Work sentinel", taskKind: "action", scope: "work",
+      ownerMemberId: owner.id, ownerInheritanceMode: "explicit", scheduledDate: "2035-01-02",
+    });
+    db.insert(schema.taskDependencies).values({ taskId: task.id, dependsOnTaskId: prerequisite.id }).run();
+    const household = await connectMcp(owner.id);
+    const work = await connectMcp(owner.id, "work");
+    const outsider = await connectMcp(other.id);
+    const check = async (client: Client, blocked: boolean) => {
+      const read = await client.callTool({ name: "machbar_get_task", arguments: { taskId: task.id } });
+      expect(read.structuredContent).toMatchObject({ result: {
+        blocked, executable: !blocked, dependencies: [], blockers: [], nextBlockerAttentionDate: null,
+      } });
+      expect(JSON.stringify(read)).not.toContain(prerequisite.title);
+    };
+    try {
+      await check(household.client, true);
+      const response = await work.client.callTool({
+        name: `machbar_${command}_task`,
+        arguments: { taskId: prerequisite.id, expectedRevision: prerequisite.revision },
+      });
+      expect(response.isError, JSON.stringify(response)).not.toBe(true);
+      await check(outsider.client, true);
+      await check(household.client, false);
+    } finally {
+      for (const { client, server } of [household, work, outsider]) {
+        await client.close();
+        await server.close();
+      }
+    }
+  });
+
   it("uses domain behavior for terminal dependencies and terminal projects", async () => {
     const member = await createMember();
     const task = insertTestTask(ctx.handle.db, { title: "Action", status: "actionable" });

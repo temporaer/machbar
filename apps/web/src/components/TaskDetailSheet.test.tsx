@@ -615,9 +615,19 @@ describe("TaskDetailSheet", () => {
     await userEvent.click(screen.getByText("open"));
     await waitForTaskTitle(original.title);
     await openTitleEditor();
+    let finishUpload!: (value: Awaited<ReturnType<typeof api.uploadPaperlessDocument>>) => void;
+    if (mode === "attachment") {
+      mockedApi.uploadPaperlessDocument.mockReturnValueOnce(new Promise(resolve => { finishUpload = resolve; }));
+      await openDetailActions();
+      await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+      await userEvent.upload(screen.getByLabelText(strings.chooseFile), new File(["pdf"], "retired.pdf"));
+    }
     response = "denied";
     fireEvent.click(screen.getByText("Refresh task"));
-    await waitFor(() => expect(screen.queryByRole("heading", { name: original.title })).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: strings.paperlessAttachmentTitle })).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: original.title })).not.toBeInTheDocument();
+    });
     response = recovered;
     fireEvent.click(screen.getByText("Refresh task"));
     await screen.findByText("Current");
@@ -628,6 +638,8 @@ describe("TaskDetailSheet", () => {
     } else {
       await openDetailActions();
       await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+      await act(async () => finishUpload({ id: 90, title: "retired", originalFileName: "retired.pdf", mimeType: "application/pdf" }));
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
       await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
     }
     await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(original.id, {
@@ -1251,13 +1263,15 @@ describe("TaskDetailSheet", () => {
     mockedApi.getTask.mockResolvedValue(task);
     let finishUpload!: (value: Awaited<ReturnType<typeof api.uploadPaperlessDocument>>) => void;
     mockedApi.uploadPaperlessDocument.mockReturnValueOnce(new Promise(resolve => { finishUpload = resolve; }));
-    renderSheet(task.id);
+    renderNavigationSheet(task.id);
     await userEvent.click(screen.getByText("open"));
     await waitForTaskTitle(task.title);
     await openDetailActions();
     await userEvent.click(screen.getByRole("button", { name: strings.attach }));
     await userEvent.upload(screen.getByLabelText("Datei auswählen"), new File(["pdf"], "receipt.pdf", { type: "application/pdf" }));
+    fireEvent.click(screen.getByText("Retire navigation opening"));
     fireEvent.click(screen.getByText("open", { selector: "button" }));
+    await waitForTaskTitle(task.title);
     await act(async () => finishUpload({ id: 91, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" }));
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "Anhang" })).not.toBeInTheDocument();
@@ -2642,6 +2656,76 @@ describe("TaskDetailSheet", () => {
       { initialEntries: ["/previous", "/current"] },
     );
   }
+
+  it.each(["direct", "notes", "append"])("protects a pending %s attachment upload from Back and replacement", async mode => {
+    const task = makeTask({ id: 60, title: "Attachment upload", notes: "Original", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    const attached = { ...task, revision: 2, notes: "Original\n\n[receipt.pdf](paperless:91)" };
+    mockedApi.updateTask.mockResolvedValueOnce(attached);
+    let finishUpload!: (value: Awaited<ReturnType<typeof api.uploadPaperlessDocument>>) => void;
+    mockedApi.uploadPaperlessDocument.mockReturnValueOnce(new Promise(resolve => { finishUpload = resolve; }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    if (mode === "direct") {
+      await openDetailActions();
+      await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    } else {
+      if (mode === "notes") await openNotesEditor();
+      else await userEvent.click(screen.getByRole("button", { name: strings.appendNote }));
+      await userEvent.click(screen.getByRole("button", { name: strings.markdownAttachment }));
+    }
+    await userEvent.upload(screen.getByLabelText(strings.chooseFile), new File(["pdf"], "receipt.pdf"));
+    fireEvent.click(screen.getByText("Browser Back"));
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    fireEvent.click(screen.getByText("open", { selector: "button" }));
+    expect(screen.getByRole("dialog", { name: strings.paperlessAttachmentTitle })).toBeVisible();
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    await act(async () => finishUpload({ id: 91, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.paperlessAttachmentTitle })).toBeNull());
+    if (mode === "direct") {
+      expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, { notes: attached.notes, expectedRevision: 1 });
+      fireEvent.click(screen.getByText("Browser Back"));
+      await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/previous"));
+    } else {
+      const editor = screen.getByRole("textbox", { name: mode === "notes" ? strings.notes : strings.appendNote });
+      expect(markdownValue(editor)).toContain("[receipt.pdf](paperless:91)");
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
+      if (mode === "notes") {
+        fireEvent.click(screen.getByText("Browser Back"));
+        expect(await screen.findByRole("dialog", { name: strings.discard })).toBeVisible();
+      }
+    }
+  });
+
+  it("keeps Back from losing a pending attachment commit or its retry", async () => {
+    const task = makeTask({ id: 61, title: "Attachment commit", notes: "", revision: 1 });
+    const attached = { ...task, notes: "[receipt.pdf](paperless:91)", revision: 2 };
+    mockedApi.getTask.mockResolvedValue(task);
+    let fail!: (error: Error) => void;
+    mockedApi.updateTask.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; })).mockResolvedValueOnce(attached);
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await openDetailActions();
+    await userEvent.click(screen.getByRole("button", { name: strings.attach }));
+    await userEvent.upload(screen.getByLabelText(strings.chooseFile), new File(["pdf"], "receipt.pdf"));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("Browser Back"));
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    await act(async () => fail(new Error("offline")));
+    fireEvent.click(screen.getByText("Browser Back"));
+    const dialog = screen.getByRole("dialog", { name: strings.paperlessAttachmentTitle });
+    expect(within(dialog).getByRole("alert")).toBeVisible();
+    await userEvent.click(within(dialog).getByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, { notes: attached.notes, expectedRevision: 1 });
+    expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText("Browser Back"));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/previous"));
+  });
 
   it.each(["plan", "availability", "waitingLifecycle"])(
     "guards both text drafts on Back through a clean %s workflow",

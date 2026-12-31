@@ -695,7 +695,7 @@ const extra = {
   sepaCopyError: "Kopieren ist in diesem Browser nicht verfügbar.",
   sepaCodeInstructions: "Mit einer Banking-App scannen oder das PNG speichern und als Foto importieren.",
   sepaCodeAlt: "EPC-GiroCode für diese SEPA-Überweisung",
-  sepaInvalidStored: "Gespeicherte Zahlungsdaten sind ungültig. Kopieren und Exportieren sind nicht möglich.",
+  sepaInvalidStored: "Gespeicherte Zahlungsdaten sind ungültig. Kopieren und Exportieren sind erst wieder möglich, wenn du die Daten über den verbundenen Agenten oder die API korrigierst oder löschst.",
   taskPlanFor: "Geplant für",
   dependencySummary: (count: number) =>
     `${count} ${count === 1 ? "offene Abhängigkeit" : "offene Abhängigkeiten"}`,

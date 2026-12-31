@@ -369,7 +369,11 @@ non-root tasks always inherit their parent's scope and a non-root `scope` in
 a create/update input is ignored — only the root of a subtree can change it,
 cascading to the whole subtree). Validate the resulting hierarchy before
 commit. Shared owners may differ; work ownership must agree across every
-edge, including inherited tasks, and durable privacy must be homogeneous.
+edge, including inherited tasks, and even a singleton work root needs an
+effective owner. Durable privacy must be homogeneous. Check both sides of
+a move before SQLite propagates privacy. Authorize creation destinations
+and conversion sources with the mutation context before comparing revisions
+or classifying parents, including in step batches.
 
 `Graph.load(db, ?, viewerMemberId?)` is the single choke point for this
 filter. Its behavior depends on **how many arguments are passed**, not on

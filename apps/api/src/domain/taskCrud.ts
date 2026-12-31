@@ -391,18 +391,21 @@ export type TaskCreationFacts = Pick<
 function insertTask(
   db: Db,
   input: CreateTaskInput,
+  context: MutationContext | undefined,
   positionOverride?: number,
   options?: { parentSnapshot?: ReturnType<typeof getTaskOrThrow>; deferProjection?: false },
 ): ReturnType<typeof getTaskOrThrow>;
 function insertTask(
   db: Db,
   input: CreateTaskInput,
+  context: MutationContext | undefined,
   positionOverride: number | undefined,
   options: { parentSnapshot: ReturnType<typeof getTaskOrThrow>; deferProjection: true },
 ): TaskCreationFacts;
 function insertTask(
   db: Db,
   input: CreateTaskInput,
+  context: MutationContext | undefined,
   positionOverride?: number,
   options: { parentSnapshot?: ReturnType<typeof getTaskOrThrow>; deferProjection?: boolean } = {},
 ) {
@@ -424,12 +427,12 @@ function insertTask(
   let scope: WorkItemScope;
 
   if (parentTaskId !== null) {
-    const parent = options.parentSnapshot ?? getTaskOrThrow(db, parentTaskId);
-    assertParentAcceptsChildren(db, parentTaskId, options.parentSnapshot);
+    const parent = options.parentSnapshot ?? getTaskOrThrow(db, parentTaskId, context);
+    assertParentAcceptsChildren(db, parentTaskId, parent);
     projectId = parent.projectId;
     scope = parent.scope;
   } else if (projectId !== null) {
-    const project = getProjectOrThrow(db, projectId);
+    const project = getProjectOrThrow(db, projectId, context);
     scope = project.scope as WorkItemScope;
   } else {
     scope = input.scope ?? "household";
@@ -549,7 +552,7 @@ function insertTask(
       reminders: input.reminders ?? [],
     };
   }
-  return getTaskOrThrow(db, task.id);
+  return getTaskOrThrow(db, task.id, context);
 }
 
 export function createTask(
@@ -583,7 +586,7 @@ export function createTaskInTransaction(
       projectId !== null ? projectHasNextAction(txDb, projectId) : true;
     const hadTaskPlan =
       projectId !== null ? projectHasTaskPlan(txDb, projectId) : true;
-    const task = insertTask(txDb, input);
+    const task = insertTask(txDb, input, context);
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "task_created",
@@ -668,12 +671,12 @@ export function createChildTaskInTransaction(
   options: { batchState?: ChildTaskBatchState } = {},
 ): ReturnType<typeof getTaskOrThrow> | TaskCreationFacts {
     const batchState = options.batchState;
-    const parent = batchState?.parent ?? getTaskOrThrow(txDb, parentTaskId);
+    const parent = batchState?.parent ?? getTaskOrThrow(txDb, parentTaskId, context);
     if (input.expectedParentProjectId !== undefined &&
         (parent.kind !== "reference" || parent.projectId !== input.expectedParentProjectId)) {
       throw AppError.conflict("stale_write_conflict", "The material destination changed. Choose a destination again.");
     }
-    assertParentAcceptsChildren(txDb, parentTaskId, batchState ? parent : undefined);
+    assertParentAcceptsChildren(txDb, parentTaskId, parent);
     const actionChildAlreadyExists = batchState
       ? batchState.hasActionChild
       : txDb.select({ id: schema.workItems.id }).from(schema.workItems)
@@ -732,8 +735,8 @@ export function createChildTaskInTransaction(
       ? { ...input, parentTaskId }
       : { ...input, status: input.status ?? defaultChildStatus, parentTaskId };
     const task = batchState
-      ? insertTask(txDb, childInput, batchState.nextPosition, { parentSnapshot: parent, deferProjection: true })
-      : insertTask(txDb, childInput);
+      ? insertTask(txDb, childInput, context, batchState.nextPosition, { parentSnapshot: parent, deferProjection: true })
+      : insertTask(txDb, childInput, context, undefined, { parentSnapshot: parent });
     if (batchState) {
       batchState.nextPosition += 1;
       if (task.kind === "action") {
@@ -868,7 +871,7 @@ export function createTaskSuccessor(
       status: input.status ?? "actionable",
       projectId: predecessor.projectId,
       parentTaskId: predecessor.parentTaskId,
-    }, successorPosition);
+    }, context, successorPosition);
     tx
       .insert(schema.taskDependencies)
       .values({ taskId: successor.id, dependsOnTaskId: predecessor.id })

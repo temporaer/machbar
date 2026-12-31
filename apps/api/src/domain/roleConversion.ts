@@ -116,7 +116,7 @@ export function convertTaskToStoryInTransaction(
   input: ConvertTaskToStoryInput,
   context?: TaskToStoryContext,
 ) {
-    const task = getTaskOrThrow(txDb, taskId);
+    const task = getTaskOrThrow(txDb, taskId, context);
     assertExpectedRevision("task", taskId, task.revision, input.expectedRevision);
     assertTreePrivacy(txDb, taskId);
     const reject = (
@@ -301,7 +301,7 @@ export function convertTaskToStoryInTransaction(
     for (const physicalContext of task.effectiveContexts) {
       txDb.insert(schema.workItemPhysicalContexts).values({ workItemId: taskId, contextId: physicalContext.id }).onConflictDoNothing().run();
     }
-    const project = getProjectOrThrow(txDb, taskId);
+    const project = getProjectOrThrow(txDb, taskId, context);
     let preservedStepId: number | null = null;
     if (preserveAsStep) {
       const reminderNeedsDeadline = task.reminders.some((reminder) => reminder.kind === "deadline_relative");
@@ -495,7 +495,7 @@ export function convertStoryToTask(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, projectId);
+    const project = getProjectOrThrow(txDb, projectId, context);
     assertExpectedRevision(
       "project",
       projectId,
@@ -609,7 +609,7 @@ export function convertStoryToTask(
       )
       .run();
 
-    const task = getTaskOrThrow(txDb, projectId);
+    const task = getTaskOrThrow(txDb, projectId, context);
     recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "work_item_role_converted",
@@ -648,7 +648,7 @@ export function makeTaskAction(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, taskId);
+    const task = getTaskOrThrow(txDb, taskId, context);
     assertExpectedRevision("task", taskId, task.revision, input.expectedRevision);
     if (task.kind !== "reference") {
       throw AppError.conflict(
@@ -679,7 +679,7 @@ export function makeTaskAction(
       .where(eq(schema.workItems.id, taskId))
       .run();
 
-    const updated = getTaskOrThrow(txDb, taskId);
+    const updated = getTaskOrThrow(txDb, taskId, context);
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "task_kind_changed",

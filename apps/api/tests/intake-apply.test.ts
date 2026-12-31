@@ -26,7 +26,7 @@ function createProject(db: TestContext["handle"]["db"], input: Parameters<typeof
     (input.status ?? "backlog") === "backlog" && ownerMemberId !== null;
   const needsFixtureActivation = input.status === "active" || householdBacklogWithOwner;
   const project = createProjectMutation(db, needsFixtureActivation
-    ? { ...input, status: "backlog", ownerMemberId: null }
+    ? { ...input, status: "backlog", ownerMemberId: input.scope === "work" ? ownerMemberId : null }
     : input, context);
   if (!needsFixtureActivation) return project;
   db.update(schema.workItems).set({ status: "active", ownerMemberId }).where(eq(schema.workItems.id, project.id)).run();

@@ -251,6 +251,7 @@ describe("capture query views", () => {
       status: "actionable",
       scope: "work",
       ownerMemberId: owner.id,
+      ownerInheritanceMode: "explicit",
     });
     ctx.handle.db.update(schema.workItems)
       .set({ discussionRequested: true })

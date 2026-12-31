@@ -493,11 +493,18 @@ WorkItem(role=story) ─── WorkItem(role=task)
   viewer contract" section for the enforcement mechanism.
   `assertTreePrivacy` checks the affected tree inside structural transactions,
   including effective task owners after inheritance and durable privacy triggers.
-  Ordinary household delegation is unrestricted; nested work must have one
-  effective owner, and durable privacy cannot change across an edge. Invalid
+  Ordinary household delegation is unrestricted; work needs one effective
+  owner even for a singleton. New children inherit durable privacy, but moves
+  cannot change it in either direction. Work handoffs transfer only roots
+  whose descendants all inherit ownership. Project-only deletion advances
+  each detached child's revision once; only current offers with unchanged
+  ownership can follow the new revision. Invalid
   edits roll back rather than repairing or transferring descendants. Lifecycle
   commands use `Graph.forMutation` and stop at inaccessible edges, including
-  credential scope restrictions. They do not require an unrelated tree to pass
+  credential scope restrictions. A viewer-authorized prerequisite outside
+  credential scope contributes only its resolution state, never its details.
+  Saved breakdowns distinguish deleted children (stale on Apply) from
+  inaccessible children (unreadable). Commands do not require an unrelated tree to pass
   an integrity scan. To check an existing database from the repository root,
   run `npx tsx apps/api/scripts/check-tree-privacy.ts /path/to/machbar.sqlite`.
   The read-only check reports pass (0) or failure (1) without listing rows.
@@ -1978,7 +1985,10 @@ attachment metadata is persisted outside notes.
 cursor insertion in an authored notes draft and immediate append through
 `useTaskActions`/`useProjectActions`. Once a file upload resolves, a failed
 notes mutation retries the resolved Markdown reference rather than uploading
-the bytes again. `MarkdownNotes` maps only valid positive IDs to same-origin
+the bytes again. Task detail blocks navigation during upload, insertion and
+retry, including in the notes and append editors, until delivery or explicit
+dismissal. Retiring the opening prevents late delivery into another session.
+`MarkdownNotes` maps only valid positive IDs to same-origin
 Machbar binary routes and keeps its existing scheme allowlist for all other
 links. Thumbnail responses use a short private browser cache; previews and
 downloads remain mediated authenticated routes. `PaperlessAttachmentStrip`

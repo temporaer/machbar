@@ -44,7 +44,7 @@ function assertMoveBoundary(
   destination: { scope: string; privacyOwnerMemberId?: number | null },
 ) {
   if (source.scope !== destination.scope ||
-    (source.privacyOwnerMemberId != null && source.privacyOwnerMemberId !== destination.privacyOwnerMemberId)) {
+    (source.privacyOwnerMemberId ?? null) !== (destination.privacyOwnerMemberId ?? null)) {
     throw AppError.conflict("scope_mismatch", "A move cannot cross a privacy boundary.");
   }
 }

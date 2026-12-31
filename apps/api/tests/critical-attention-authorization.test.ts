@@ -2,7 +2,6 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../src/db/schema.js";
 import { Graph } from "../src/domain/graph.js";
-import { moveProject, moveTask } from "../src/domain/structuralMoves.js";
 import { updateProject } from "../src/domain/storyCrud.js";
 import { updateTask } from "../src/domain/taskCrud.js";
 import { enqueueCriticalAttention } from "../src/notifications/criticalAttention.js";
@@ -154,14 +153,9 @@ describe("critical attention authorization", () => {
       const parent = role === "task"
         ? insertTestTask(ctx.handle.db, { title: "Private parent", privacyOwnerMemberId: other })
         : insertTestProject(ctx.handle.db, { title: "Private parent", privacyOwnerMemberId: other });
-      if (role === "task") {
-        moveTask(ctx.handle.db, item.id, { parentTaskId: parent.id, expectedRevision: item.revision }, { actorMemberId: other });
-      } else {
-        moveProject(ctx.handle.db, item.id, {
-          parentId: parent.id, expectedRevision: item.revision,
-          expectedHierarchyRevisions: [{ id: item.id, revision: item.revision }, { id: parent.id, revision: parent.revision }],
-        }, { actorMemberId: other });
-      }
+      // Simulate delivery of a queued event after a legacy privacy-changing move.
+      ctx.handle.db.update(schema.workItems).set({ parentId: parent.id })
+        .where(eq(schema.workItems.id, item.id)).run();
       expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, item.id)).get()?.privacyOwnerMemberId).toBe(other);
     }
     expect(visible(owner)).toBe(false);

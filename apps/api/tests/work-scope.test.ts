@@ -8,7 +8,8 @@ import {
   createTask,
   updateTask,
 } from "../src/domain/taskCrud.js";
-import { moveTask } from "../src/domain/structuralMoves.js";
+import { moveProject, moveTask } from "../src/domain/structuralMoves.js";
+import { createTaskStepBatchForProject, createTaskStepBatchForTask } from "../src/domain/taskStepBatch.js";
 import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConversion.js";
 import { completeTask } from "../src/domain/taskWorkflow.js";
 import { listResponsibilityHandoffs, offerResponsibility } from "../src/domain/responsibilityHandoffs.js";
@@ -36,6 +37,73 @@ describe("work-task scope", () => {
       .returning()
       .get();
   }
+
+  // Offers persisted before work transfers were restricted to inheriting trees.
+  function legacyOffer(entityType: "task" | "project", item: { id: number; revision: number },
+    requesterMemberId: number, recipientMemberId: number) {
+    return ctx.handle.db.insert(schema.responsibilityHandoffs).values({
+      entityType, workItemId: item.id, revisionAtRequest: item.revision, requesterMemberId,
+      recipientMemberId, status: "pending", requestedAt: new Date().toISOString(),
+    }).returning().get();
+  }
+
+  it.each(["other", "unknown", "wrong-scope"] as const)("authorizes direct creation and conversion before revision checks: %s", viewer => {
+    const db = ctx.handle.db;
+    const owner = member("Owner"), other = member("Other");
+    const context = viewer === "wrong-scope" ? { viewerMemberId: owner.id, viewerScope: "household" as const }
+      : { viewerMemberId: viewer === "other" ? other.id : null };
+    const task = createTask(db, { title: "Private inbox", scope: "work", createdByMemberId: owner.id });
+    const project = createProject(db, { title: "Private project", scope: "work", ownerMemberId: owner.id });
+    const input = { title: "Step" };
+    const before = ctx.handle.sqlite.serialize();
+    const denied = (code: string, run: () => unknown) => {
+      expect(run).toThrow(expect.objectContaining({ code }));
+      expect(ctx.handle.sqlite.serialize().equals(before)).toBe(true);
+    };
+    denied("task_not_found", () => createChildTask(db, task.id, input, context));
+    denied("task_not_found", () => createTask(db, { ...input, parentTaskId: task.id }, context));
+    denied("project_not_found", () => createTask(db, { ...input, projectId: project.id }, context));
+    for (const offset of [1, 0]) {
+      const taskInput = { expectedRevision: task.revision + offset, steps: [input] };
+      const projectInput = { expectedRevision: project.revision + offset, steps: [input] };
+      denied("task_not_found", () => createTaskStepBatchForTask(db, task.id, taskInput, context));
+      denied("project_not_found", () => createTaskStepBatchForProject(db, project.id, projectInput, context));
+      denied("task_not_found", () => convertTaskToStory(db, task.id, { status: "backlog", expectedRevision: taskInput.expectedRevision }, context));
+      denied("project_not_found", () => convertStoryToTask(db, project.id, projectInput, context));
+    }
+  });
+
+  it.each(["task", "project"] as const)("rejects moving a shared %s under a durable-private parent before trigger propagation", role => {
+    const db = ctx.handle.db;
+    const owner = member("Owner");
+    const parent = role === "task"
+      ? insertTestTask(db, { title: "Private", privacyOwnerMemberId: owner.id })
+      : insertTestProject(db, { title: "Private", privacyOwnerMemberId: owner.id });
+    const root = role === "task" ? createTask(db, { title: "Shared", status: "actionable" }) : createProject(db, { title: "Shared" });
+    const child = createTask(db, { title: "Shared child", ...(role === "task" ? { parentTaskId: root.id } : { projectId: root.id }) });
+    const before = ctx.handle.sqlite.serialize();
+    const context = { viewerMemberId: owner.id };
+    expect(() => role === "task"
+      ? moveTask(db, root.id, { parentTaskId: parent.id, expectedRevision: root.revision }, context)
+      : moveProject(db, root.id, { parentId: parent.id, expectedRevision: root.revision,
+        expectedHierarchyRevisions: [parent, root, child].map(({ id, revision }) => ({ id, revision })) }, context))
+      .toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(ctx.handle.sqlite.serialize().equals(before)).toBe(true);
+  });
+
+  it.each(["task", "project"] as const)("rejects ownerless work %s roots and detects stored ones", role => {
+    const db = ctx.handle.db;
+    const owner = member("Owner");
+    const input = { title: "Ownerless", scope: "work" as const };
+    const before = ctx.handle.sqlite.serialize();
+    expect(() => role === "task"
+      ? createTask(db, { ...input, createdByMemberId: owner.id, ownerInheritanceMode: "none" })
+      : createProject(db, input)).toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(ctx.handle.sqlite.serialize().equals(before)).toBe(true);
+    if (role === "task") insertTestTask(db, input);
+    else insertTestProject(db, input);
+    expect(hasMixedPrivacy(db)).toBe(true);
+  });
 
   it("rejects mixed creation, inheritance overrides and scope changes atomically through HTTP", async () => {
     const a = member("A");
@@ -203,11 +271,8 @@ describe("work-task scope", () => {
     const project = createProject(ctx.handle.db, {
       title: "Freelance-Projekt",
       scope: "work",
-    });
-    // No acting member supplied at all (no `actorMemberId` in context) -> stays
-    // unset; the explicit-owner path is exercised via createTask above and the
-    // updateTask/updateProject cases below.
-    expect(project.ownerMemberId).toBeNull();
+    }, { actorMemberId: ben.id });
+    expect(project.ownerMemberId).toBe(ben.id);
   });
 
   it("rejects moving a task across a household/work scope boundary", () => {
@@ -215,6 +280,7 @@ describe("work-task scope", () => {
     const workProject = createProject(ctx.handle.db, {
       title: "Arbeit",
       scope: "work",
+      ownerMemberId: member("Owner").id,
     });
     const task = createTask(ctx.handle.db, {
       title: "Haushaltsaufgabe",
@@ -325,35 +391,14 @@ describe("work-task scope", () => {
       scope: "work",
       ownerInheritanceMode: "inherit",
     });
-    const nestedProjectOffer = offerResponsibility(
-      ctx.handle.db,
-      "project",
-      nested.id,
-      ben.id,
-      nested.revision,
-      { actorMemberId: anna.id },
-    );
-    const nestedTaskOffer = offerResponsibility(
-      ctx.handle.db,
-      "task",
-      nestedInheritedTask.id,
-      ben.id,
-      nestedInheritedTask.revision,
-      { actorMemberId: anna.id },
-    );
+    const nestedProjectOffer = legacyOffer("project", nested, anna.id, ben.id);
+    const nestedTaskOffer = legacyOffer("task", nestedInheritedTask, anna.id, ben.id);
     const currentRoot = ctx.handle.db
       .select()
       .from(schema.workItems)
       .where(eq(schema.workItems.id, root.id))
       .get()!;
-    const rootOffer = offerResponsibility(
-      ctx.handle.db,
-      "task",
-      root.id,
-      ben.id,
-      currentRoot.revision,
-      { actorMemberId: anna.id },
-    );
+    const rootOffer = legacyOffer("task", currentRoot, anna.id, ben.id);
 
     updateTask(
       ctx.handle.db,
@@ -553,30 +598,9 @@ describe("work-task scope", () => {
       ownerMemberId: anna.id,
       ownerInheritanceMode: "explicit",
     });
-    const nestedProjectOffer = offerResponsibility(
-      ctx.handle.db,
-      "project",
-      nested.id,
-      ben.id,
-      nested.revision,
-      { actorMemberId: anna.id },
-    );
-    const inheritedTaskOffer = offerResponsibility(
-      ctx.handle.db,
-      "task",
-      inheritedTask.id,
-      ben.id,
-      inheritedTask.revision,
-      { actorMemberId: anna.id },
-    );
-    const explicitTaskOffer = offerResponsibility(
-      ctx.handle.db,
-      "task",
-      explicitTask.id,
-      ben.id,
-      explicitTask.revision,
-      { actorMemberId: anna.id },
-    );
+    const nestedProjectOffer = legacyOffer("project", nested, anna.id, ben.id);
+    const inheritedTaskOffer = legacyOffer("task", inheritedTask, anna.id, ben.id);
+    const explicitTaskOffer = legacyOffer("task", explicitTask, anna.id, ben.id);
     updateProject(
       ctx.handle.db,
       root.id,

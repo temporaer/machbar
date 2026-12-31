@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { TaskStatus } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
@@ -11,6 +11,7 @@ import {
   type TaskCreationFacts,
 } from "./taskCrud.js";
 import { convertTaskToStoryInTransaction } from "./roleConversion.js";
+import { getProjectOrThrow } from "./storyCrud.js";
 import { projectHasNextAction, projectHasTaskPlan } from "./workItemShared.js";
 import type { MutationContext } from "./workItemShared.js";
 
@@ -59,7 +60,7 @@ function createSteps(
   let childBatchState: ChildTaskBatchState | undefined;
 
   if (destination.type === "task") {
-    const parent = getTaskOrThrow(txDb, destination.id);
+    const parent = getTaskOrThrow(txDb, destination.id, context);
     if (input.expectedRevision !== parent.revision) {
       throw AppError.conflict("stale_write_conflict", "The parent task changed. Review the preserved step draft and try again.", {
         entityType: "task", entityId: parent.id, expectedRevision: input.expectedRevision, currentRevision: parent.revision,
@@ -101,11 +102,7 @@ function createSteps(
       };
     }
   } else {
-    const project = txDb.select({ id: schema.workItems.id, revision: schema.workItems.revision })
-      .from(schema.workItems)
-      .where(and(eq(schema.workItems.id, destination.id), eq(schema.workItems.role, "story")))
-      .get();
-    if (!project) throw AppError.notFound("project_not_found", "The project was not found.", { projectId: destination.id });
+    const project = getProjectOrThrow(txDb, destination.id, context);
     if (input.expectedRevision !== project.revision) {
       throw AppError.conflict("stale_write_conflict", "The project changed. Review the preserved step draft and try again.", {
         entityType: "project", entityId: project.id, expectedRevision: input.expectedRevision, currentRevision: project.revision,

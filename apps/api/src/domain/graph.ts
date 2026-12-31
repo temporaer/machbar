@@ -395,11 +395,21 @@ export class Graph {
     // row is authoritative there.
     const allWorkItemRows = db.select().from(schema.workItems).all();
     const rowsById = new Map(allWorkItemRows.map((row) => [row.id, row]));
-    const workItemRows = allWorkItemRows.filter((row) => {
-      if (viewerScope !== undefined && row.scope !== viewerScope) return false;
-      if (!restrictToViewer) return true;
-      return workItemVisibleToViewer(row, viewerMemberId, effectiveOwners.get(row.id)?.ownerId ?? null);
-    });
+    const authorizedRows = restrictToViewer
+      ? allWorkItemRows.filter((row) =>
+          workItemVisibleToViewer(row, viewerMemberId, effectiveOwners.get(row.id)?.ownerId ?? null),
+        )
+      : allWorkItemRows;
+    // Only the resolution bit can cross credential scopes, never the member boundary.
+    const resolvedTaskIds = new Set<number>();
+    for (const row of authorizedRows) {
+      if (row.role === "task" && (row.status === "done" || row.status === "cancelled")) {
+        resolvedTaskIds.add(row.id);
+      }
+    }
+    const workItemRows = viewerScope === undefined
+      ? authorizedRows
+      : authorizedRows.filter((row) => row.scope === viewerScope);
     const visibleIds = new Set(workItemRows.map((row) => row.id));
     // A visible task behind an invisible edge is not a branch of the
     // visible project above it, even if SQL finds that project by ancestry.
@@ -665,7 +675,7 @@ export class Graph {
         taskId: row.taskId,
         dependsOnTaskId: row.dependsOnTaskId,
         title: dependent.title,
-        resolved: dependent.status === "done" || dependent.status === "cancelled",
+        resolved: resolvedTaskIds.has(dependent.id),
       });
       incomingDependenciesByTask.set(row.dependsOnTaskId, list);
     }
@@ -692,17 +702,10 @@ export class Graph {
               : null),
           externalWait: externalWaitByTask.get(task.id) ?? null,
           dependencies: (dependenciesByTask.get(task.id) ?? []).map(
-            (dependency) => {
-              const prerequisite = rawTasksById.get(
-                dependency.dependsOnTaskId,
-              );
-              return {
-                dependsOnTaskId: dependency.dependsOnTaskId,
-                resolved:
-                  prerequisite?.status === "done" ||
-                  prerequisite?.status === "cancelled",
-              };
-            },
+            ({ dependsOnTaskId }) => ({
+              dependsOnTaskId,
+              resolved: resolvedTaskIds.has(dependsOnTaskId),
+            }),
           ),
         },
       ]),
@@ -887,14 +890,12 @@ export class Graph {
         .filter((dependency) => rawTasksById.has(dependency.dependsOnTaskId))
         .map((d) => {
           const dependsOn = rawTasksById.get(d.dependsOnTaskId)!;
-          const resolved =
-            dependsOn.status === "done" || dependsOn.status === "cancelled";
           return {
             id: d.id,
             taskId: raw.id,
             dependsOnTaskId: d.dependsOnTaskId,
             title: dependsOn.title,
-            resolved,
+            resolved: resolvedTaskIds.has(dependsOn.id),
           };
         });
       const incomingDependencies = incomingDependenciesByTask.get(raw.id) ?? [];

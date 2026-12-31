@@ -760,7 +760,7 @@ const en = {
   sepaCopyError: "Copying is not available in this browser.",
   sepaCodeInstructions: "Scan with a banking app, or save the PNG and import it as a photo.",
   sepaCodeAlt: "EPC GiroCode for this SEPA transfer",
-  sepaInvalidStored: "The saved payment details are invalid and cannot be copied or exported.",
+  sepaInvalidStored: "The saved payment details are invalid. Copy and export are unavailable until you correct or remove the details through the connected agent or API.",
   taskPlanFor: "Scheduled for",
   dependencySummary: (count: number) =>
     `${count} open ${count === 1 ? "dependency" : "dependencies"}`,

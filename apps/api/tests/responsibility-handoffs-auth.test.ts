@@ -501,7 +501,10 @@ describe("authenticated responsibility handoff routes", () => {
       headers: { [ACTIVITY_ACTOR_HEADER]: String(owner) },
       payload: { parentTaskId: privateParent.id, expectedRevision: subtree.revision },
     });
-    expect(moved.statusCode, moved.body).toBe(200);
+    expect(moved.statusCode, moved.body).toBe(409);
+    expect(moved.json().error.code).toBe("scope_mismatch");
+    // Recreate an older database in which this move was permitted.
+    ctx.handle.sqlite.prepare("UPDATE work_items SET parent_id = ? WHERE id = ?").run(privateParent.id, subtree.id);
     resolveResponsibilityHandoff(ctx.handle.db, offer.id, "withdraw", { actorMemberId: owner });
 
     const events = ctx.handle.db.select().from(schema.activityEvents).all();

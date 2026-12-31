@@ -83,6 +83,6 @@ export function insertTaskRow(db: Db, input: TaskRowInput) {
     additionalNextAction: input.additionalNextAction ?? false,
     position: input.position ?? nextTaskPosition(db, input.parentId),
   }).returning().get();
-  if (input.parentId !== null || input.privacyOwnerMemberId !== undefined) assertTreePrivacy(db, row.id);
+  if (!isRoot || input.scope === "work" || input.privacyOwnerMemberId !== undefined) assertTreePrivacy(db, row.id);
   return row;
 }

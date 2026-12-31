@@ -70,6 +70,7 @@ describe("SEPA material", () => {
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
     expect(screen.getByRole("alert")).not.toHaveTextContent(/edit|clear/i);
+    expect(screen.getByRole("alert")).toHaveTextContent("connected agent or API");
     expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /copy|GiroCode|PNG/i })).not.toBeInTheDocument();
   });

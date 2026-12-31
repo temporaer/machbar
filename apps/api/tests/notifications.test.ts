@@ -364,13 +364,13 @@ describe("notification event creation", () => {
   it("does not emit project assignment pushes when assigning a project", () => {
     const hannes = addMember(ctx, "Hannes");
     const sarah = addMember(ctx, "Sarah");
-    const project = createProject(ctx.handle.db, { title: "Kinderzimmer", scope: "work" });
+    const project = createProject(ctx.handle.db, { title: "Kinderzimmer" });
     ctx.handle.db.delete(schema.notificationEvents).run();
 
     updateProject(
       ctx.handle.db,
       project.id,
-      { ownerMemberId: hannes.id },
+      { scope: "work", ownerMemberId: hannes.id },
       { actorMemberId: sarah.id },
     );
     expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([]);

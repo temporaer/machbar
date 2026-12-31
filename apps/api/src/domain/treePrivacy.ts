@@ -21,11 +21,12 @@ export function hasMixedPrivacy(db: Db, rootId?: number): boolean {
     row.role === "task" ? owners?.get(row.id)?.ownerId ?? null : row.owner;
   return rows.some(row => {
     const responsible = owner(row);
+    if (row.scope === "work" && responsible === null) return true;
     if (row.privacy !== null && responsible !== null && responsible !== row.privacy) return true;
     if (row.parentId === null) return false;
     const parent = byId.get(row.parentId);
     return !parent || parent.scope !== row.scope || parent.privacy !== row.privacy ||
-      (row.scope === "work" && (responsible === null || responsible !== owner(parent)));
+      (row.scope === "work" && responsible !== owner(parent));
   });
 }
 

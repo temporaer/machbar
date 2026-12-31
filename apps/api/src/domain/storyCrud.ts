@@ -18,6 +18,7 @@ import {
   recordContribution,
   closePendingResponsibilityHandoffs,
   closePendingResponsibilityHandoffsForOwnerChanges,
+  reconcileStalePendingResponsibilityHandoffs,
 } from "../repo/index.js";
 import {
   MutationContext,
@@ -162,7 +163,7 @@ export function createProject(
       .returning()
       .get();
 
-    if (parentId !== null) assertTreePrivacy(txDb, project.id);
+    if (parentId !== null || scope === "work") assertTreePrivacy(txDb, project.id);
     if (input.tagIds && input.tagIds.length > 0) {
       for (const tagId of input.tagIds) {
         tx.insert(schema.workItemTags)
@@ -557,6 +558,8 @@ export function deleteProject(
     assertTreePrivacy(txDb, id);
     if (!options.deleteTasks) {
       const detachedIds = repoGetDescendantIds(txDb, id);
+      const directIds = getDirectChildren(txDb, id).map(child => child.id);
+      reconcileStalePendingResponsibilityHandoffs(txDb, directIds);
       const ownersBefore = getEffectiveOwners(txDb);
       const activityEventId = recordActivity(txDb, {
         actorMemberId: actor(context),
@@ -584,6 +587,7 @@ export function deleteProject(
       tx.update(schema.workItems)
         .set({
           parentId: null,
+          revision: sql`${schema.workItems.revision} + 1`,
           updatedAt: nowIso(),
         })
         .where(eq(schema.workItems.parentId, id))
@@ -592,6 +596,13 @@ export function deleteProject(
       closePendingResponsibilityHandoffsForOwnerChanges(
         txDb, detachedIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
       );
+      // Carry only offers current before detachment whose owner did not change.
+      tx.update(schema.responsibilityHandoffs)
+        .set({ revisionAtRequest: sql`${schema.responsibilityHandoffs.revisionAtRequest} + 1` })
+        .where(and(
+          inArray(schema.responsibilityHandoffs.workItemId, directIds),
+          eq(schema.responsibilityHandoffs.status, "pending"),
+        )).run();
       tx.delete(schema.workItems).where(eq(schema.workItems.id, id)).run();
       neutralizeEntityContributions(txDb, {
         activityEventId,

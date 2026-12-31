@@ -80,6 +80,7 @@ type TextExit = {
 };
 
 function DetailExitGuard({
+  attachmentPending,
   textDirty,
   textRetired,
   textSaving,
@@ -89,6 +90,7 @@ function DetailExitGuard({
   setPending,
   finish,
 }: {
+  attachmentPending: boolean;
   textDirty: boolean;
   textRetired: boolean;
   textSaving: boolean;
@@ -106,8 +108,9 @@ function DetailExitGuard({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  useTaskWorkflowNavigationGuard("detail", !textRetired && (textDirty || textSaving), (proceed, cancel) => {
-    if (pending || textRetired) {
+  useTaskWorkflowNavigationGuard("detail", !textRetired && (attachmentPending || textDirty || textSaving), (proceed, cancel) => {
+    // Leave the attachment dialog in front for delivery or retry, not a text decision.
+    if (attachmentPending || pending || textRetired) {
       cancel();
       return;
     }
@@ -200,6 +203,7 @@ function TaskDetailSheetContent() {
   const detailEditSessionRef = useRef<ReturnType<typeof useTaskDetailEditingSession> | null>(null);
   const textDirtyRef = useRef(false);
   const textSavingRef = useRef(false);
+  const [attachmentPending, setAttachmentPending] = useState(false);
   const titleDraftCapturedValueRef = useRef<string | null>(null);
   const notesDraftCapturedValueRef = useRef<string | null>(null);
   const [textExit, setTextExit] = useState<TextExit | null>(null);
@@ -209,13 +213,13 @@ function TaskDetailSheetContent() {
     setTextExit(pending);
   }, []);
   useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation, preserveText) => {
-    if (textExitRef.current) return;
+    if (attachmentPending || textExitRef.current) return;
     if ((textDirtyRef.current && !preserveText) || textSavingRef.current) {
       setPendingTextExit({ run: continuation });
     } else {
       continuation();
     }
-  }), [taskWorkflow.registerDetailExitGuard, setPendingTextExit]);
+  }), [taskWorkflow.registerDetailExitGuard, setPendingTextExit, attachmentPending]);
   const finishTextExit = (pending: TextExit) => {
     setPendingTextExit(null);
     pending.run();
@@ -429,6 +433,7 @@ function TaskDetailSheetContent() {
 
   useEffect(() => {
     if (!detailEditSession.retired) return;
+    setAttachmentOpening(null);
     setSavingTextFields(false);
     setTitleDraft(currentTaskRef.current?.title ?? "");
     setNotesDraft(currentTaskRef.current?.notes ?? "");
@@ -815,7 +820,7 @@ function TaskDetailSheetContent() {
                   label: task.additionalNextAction ? strings.unmarkAdditionalNextAction : strings.markAdditionalNextAction,
                   onClick: () => { void dispatchCommand({ type: "task.toggleAdditionalNextAction", task }); },
                 }] : []),
-                { key: "attachment", icon: "attachment", label: strings.attach, onClick: () => setAttachmentOpening({
+                { key: "attachment", icon: "attachment", label: strings.attach, disabled: detailEditSession.retired, onClick: () => setAttachmentOpening({
                   taskId: task.id, openingId: taskWorkflow.detailOpeningId, memberId: currentMemberId,
                 }) },
                 { key: "delete", icon: "discard", label: strings.delete, danger: true,
@@ -1195,7 +1200,7 @@ function TaskDetailSheetContent() {
                 />
               ) : null}
             </div>
-            <NotesAppend key={task.id} primaryActionContainer={appendHeader} disabled={readOnlyInspection || notesEditing || savingTextFields || taskMutationPending} onAppend={async content => {
+            <NotesAppend key={task.id} onAttachmentPendingChange={setAttachmentPending} primaryActionContainer={appendHeader} disabled={readOnlyInspection || notesEditing || savingTextFields || taskMutationPending} onAppend={async content => {
               const opening = contentOpeningRef.current;
               const updated = await taskActions.appendNotes(task, content);
               if (opening !== contentOpeningRef.current) return false;
@@ -1210,6 +1215,7 @@ function TaskDetailSheetContent() {
               <>
                 <label className="sr-only" id="task-notes-label">{strings.notes}</label>
                 <MarkdownEditor
+                  onAttachmentPendingChange={setAttachmentPending}
                   disabled={savingTextFields || taskMutationPending}
                   id="task-notes"
                   aria-label={strings.notes}
@@ -1504,11 +1510,12 @@ function TaskDetailSheetContent() {
         }}
       />
     </BottomSheet>
-    {attachmentOpening && task && attachmentOpening.taskId === task.id &&
+    {attachmentOpening && task && !detailEditSession.retired && attachmentOpening.taskId === task.id &&
       attachmentOpening.openingId === taskWorkflow.detailOpeningId &&
       attachmentOpening.memberId === currentMemberId ? (
       <MarkdownAttachmentSheet
         key={`${attachmentOpening.openingId}:${task.id}:${currentMemberId}`}
+        onDeliveryPendingChange={setAttachmentPending}
         onClose={() => {
           detailEditSession.endDraft("attachment");
           setAttachmentOpening(current => current === attachmentOpening ? null : current);
@@ -1518,14 +1525,15 @@ function TaskDetailSheetContent() {
           const isCurrentOpening = () => currentDetailOpeningRef.current === attachmentOpening.openingId &&
             currentMemberIdRef.current === attachmentOpening.memberId &&
             currentTaskRef.current?.id === attachmentOpening.taskId;
-          if (!isCurrentOpening()) return false;
+          const session = detailEditSessionRef.current;
+          if (!isCurrentOpening() || !session || session.retired) return false;
           if (notesEditing) {
-            notesRef.current?.insertMarkdown(markdown);
+            if (!notesRef.current) return false;
+            notesRef.current.insertMarkdown(markdown);
             return true;
           }
-          const session = detailEditSessionRef.current;
           const source = currentTaskRef.current;
-          if (!session || session.retired || !source || source.id !== task.id ||
+          if (!source || source.id !== task.id ||
             session.revision === null || source.revision < session.revision) return false;
           if (containsPaperlessReference(source.notes, markdown)) return true;
           const previousRevision = session.revisionForDraft("attachment");
@@ -1563,8 +1571,8 @@ function TaskDetailSheetContent() {
         }}
       />
     ) : null}
-    {(contentDirty || savingTextFields || textExit) ? (
-      <DetailExitGuard textDirty={contentDirty}
+    {(attachmentPending || contentDirty || savingTextFields || textExit) ? (
+      <DetailExitGuard attachmentPending={attachmentPending} textDirty={contentDirty}
         textRetired={detailEditSession.retired}
         textSaving={savingTextFields} saveText={saveTextFieldsForExit}
         discardText={discardTextFieldsForExit} pending={textExit}

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, inArray, lte } from "drizzle-orm";
 import type {
   HomeAssistantCalendarEventRef,
   HomeAssistantRequestErrorCode,
@@ -30,7 +30,8 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { Env } from "../env.js";
 import { AppError } from "../errors.js";
-import { Graph } from "../domain/graph.js";
+import { workItemVisibleToViewer } from "../domain/workItemVisibility.js";
+import { getEffectiveOwners } from "../repo/effectiveRepo.js";
 import { activeHomeAssistantIntegration } from "../integrations/homeAssistant.js";
 import {
   enqueueHomeAssistantRequest,
@@ -399,8 +400,11 @@ export function getIntake(
     size: "S" | "M" | "L" | "XL" | null;
   }> : [];
   if (breakdownRows.length > 0) {
-    const graph = Graph.load(db, undefined, viewerMemberId ?? undefined);
-    if (breakdownRows.some(row => !graph.tasksById.has(row.id) && !graph.projectsById.has(row.id))) {
+    // Deleted rows make Apply stale; only existing rows can revoke access.
+    const existing = db.select().from(schema.workItems)
+      .where(inArray(schema.workItems.id, breakdownRows.map(row => row.id))).all();
+    const owners = existing.some(row => row.scope === "work" && row.role === "task") ? getEffectiveOwners(db) : null;
+    if (existing.some(row => !workItemVisibleToViewer(row, viewerMemberId ?? undefined, owners?.get(row.id)?.ownerId))) {
       throw AppError.notFound("intake_not_found", "The intake was not found.");
     }
   }
