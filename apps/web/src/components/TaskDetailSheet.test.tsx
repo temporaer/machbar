@@ -3309,7 +3309,7 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
   });
 
-  it("behält bearbeitete Notizen bei einem Reload durch einen anderen Patch auf derselben Aufgabe", async () => {
+  it("behält gespeicherte Notizen bei einem Reload durch einen anderen Patch auf derselben Aufgabe", async () => {
     const task = makeTask({ id: 49, title: "Garten pflegen", notes: "alt" });
     mockedApi.getTask.mockResolvedValue(task);
     mockedApi.updateTask
@@ -3337,8 +3337,8 @@ describe("TaskDetailSheet", () => {
       expectedRevision: 1,
     }));
 
-    // The in-progress notes edit must survive the reload triggered above.
-    expect(markdownValue(screen.getByLabelText("Notizen"))).toBe("alt neu");
+    // The exit-saved notes must survive the reload and remain available to edit.
+    expect(markdownValue(await openNotesEditor())).toBe("alt neu");
   });
 
   it("klassifiziert eine Erfassung explizit als machbar und öffnet erst nach Erfolg die nächste", async () => {
