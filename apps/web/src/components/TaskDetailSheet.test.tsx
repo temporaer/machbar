@@ -9,9 +9,11 @@ import { IdentityProvider } from "../lib/identity";
 import { RefreshProvider, useRefresh } from "../lib/refresh";
 import { useAsync } from "../lib/useAsync";
 import {
+  ChildPolicyOwnerProvider,
   CompletionFeedbackOwnerProvider,
   TaskActionsProvider,
   TaskCommandEligibilityProvider,
+  useTaskActions,
 } from "../lib/useTaskActions";
 import { ProjectActionsProvider } from "../lib/useProjectActions";
 import {
@@ -180,6 +182,121 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it.each([401, 403, 404])("retires only the independent detail policy attempt after a %s read denial", async status => {
+    const task = makeTask({ id: 533, title: "Private detail", status: "actionable", children: [] });
+    const other = makeTask({ id: 534, title: "Other owner", status: "actionable", children: [] });
+    let denyDetail!: (cause: unknown) => void;
+    let denyOther!: (cause: unknown) => void;
+    let refresh!: () => Promise<void>;
+    const otherOwner = Symbol("other owner");
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.completeTask.mockImplementation(id => new Promise((_resolve, reject) => {
+      if (id === task.id) denyDetail = reject;
+      else denyOther = reject;
+    }));
+    function OtherOwner() {
+      const actions = useTaskActions();
+      return <>
+        <button onClick={() => actions.requestToggle(other)}>Start other</button>
+        <output data-testid="other-policy">{actions.pendingDecisionOwner === otherOwner ? actions.pendingTask?.title : ""}</output>
+      </>;
+    }
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<>
+      <ChildPolicyOwnerProvider owner={otherOwner}><OtherOwner /></ChildPolicyOwnerProvider>
+      <OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>
+    </>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const statuses = await openStatusChoices();
+    await userEvent.click(within(statuses).getByRole("button", { name: strings.completeTaskAction }));
+    await waitFor(() => expect(denyDetail).toBeDefined());
+    fireEvent.click(screen.getByText("Start other", { selector: "button" }));
+    await waitFor(() => expect(denyOther).toBeDefined());
+    mockedApi.getTask.mockRejectedValueOnce(Object.assign(new Error("Denied read"), { name: "ApiError", status }));
+    await act(async () => { await refresh(); });
+    const required = (taskId: number) => Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required", details: { taskId, transition: "complete" },
+    });
+    await act(async () => { denyDetail(required(task.id)); });
+    mockedApi.getTask.mockResolvedValue(task);
+    await act(async () => { await refresh(); });
+    await waitForTaskTitle(task.title);
+    expect(screen.queryByText(strings.taskHasOpenChildren)).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).toHaveBeenCalledTimes(2);
+    await act(async () => { denyOther(required(other.id)); });
+    await waitFor(() => expect(screen.getByTestId("other-policy")).toHaveTextContent(other.title));
+  });
+
+  it("retires an already published detail policy on read denial", async () => {
+    const task = makeTask({ id: 535, title: "Published detail", status: "actionable", children: [
+      makeTask({ id: 536, title: "Open child", status: "actionable" }),
+    ] });
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    mockedApi.getTask.mockResolvedValue(task);
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const statuses = await openStatusChoices();
+    await userEvent.click(within(statuses).getByRole("button", { name: strings.completeTaskAction }));
+    expect(await screen.findByText(strings.taskHasOpenChildren)).toBeInTheDocument();
+    mockedApi.getTask.mockRejectedValueOnce(Object.assign(new Error("Denied read"), { name: "ApiError", status: 403 }));
+    await act(async () => { await refresh(); });
+    mockedApi.getTask.mockResolvedValue(task);
+    await act(async () => { await refresh(); });
+    await waitForTaskTitle(task.title);
+    expect(screen.queryByText(strings.taskHasOpenChildren)).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps a held detail policy attempt after a transient read failure", async () => {
+    const task = makeTask({ id: 537, title: "Offline detail", status: "actionable", children: [] });
+    let rejectPolicy!: (cause: unknown) => void;
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.completeTask.mockImplementation(() => new Promise((_resolve, reject) => { rejectPolicy = reject; }));
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const statuses = await openStatusChoices();
+    await userEvent.click(within(statuses).getByRole("button", { name: strings.completeTaskAction }));
+    await waitFor(() => expect(rejectPolicy).toBeDefined());
+    mockedApi.getTask.mockRejectedValueOnce(new Error("Offline"));
+    await act(async () => { await refresh(); });
+    await act(async () => { rejectPolicy(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required", details: { taskId: task.id, transition: "complete" },
+    })); });
+    expect(await screen.findByText(strings.taskHasOpenChildren)).toBeInTheDocument();
+  });
+
+  it("does not retire a replacement opening's policy for an obsolete denied read", async () => {
+    const task = makeTask({ id: 538, title: "Replacement decision", status: "actionable", children: [] });
+    let denyRead!: (cause: unknown) => void;
+    let rejectPolicy!: (cause: unknown) => void;
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.completeTask.mockImplementation(() => new Promise((_resolve, reject) => { rejectPolicy = reject; }));
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    mockedApi.getTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { denyRead = reject; }));
+    act(() => { void refresh(); });
+    await waitFor(() => expect(denyRead).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "open", hidden: true }));
+    await waitForTaskTitle(task.title);
+    const statuses = await openStatusChoices();
+    await userEvent.click(within(statuses).getByRole("button", { name: strings.completeTaskAction }));
+    await waitFor(() => expect(rejectPolicy).toBeDefined());
+    await act(async () => { denyRead(Object.assign(new Error("Old denial"), { name: "ApiError", status: 403 })); });
+    await act(async () => { rejectPolicy(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required", details: { taskId: task.id, transition: "complete" },
+    })); });
+    expect(await screen.findByText(strings.taskHasOpenChildren)).toBeInTheDocument();
+  });
+
   it("retires a fresh edit when an earlier read of the same opening is denied", async () => {
     const task = makeTask({ id: 531, title: "Recovered opening", revision: 1 });
     mockedApi.getTask.mockResolvedValue(task);
