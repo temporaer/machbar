@@ -66,10 +66,11 @@ function ViewChildPolicyHost({
   useLayoutEffect(() => {
     if (eligibility && ownsDecision && pendingId !== undefined &&
       (!eligibility.active || !isVisible || !isCurrent)) {
-      actions.retirePendingDecisions(eligibility, pendingId);
+      actions.retirePendingDecisions(eligibility, pendingId, decisionOwner);
     }
   }, [
     actions.retirePendingDecisions,
+    decisionOwner,
     eligibility,
     isCurrent,
     isVisible,

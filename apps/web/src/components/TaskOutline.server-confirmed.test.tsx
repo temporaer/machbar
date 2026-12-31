@@ -6,7 +6,11 @@ import { InteractiveWorkItemView } from "./InteractiveWorkItemView";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { makeTask } from "../test/fixtures";
-import { TaskCommandEligibilityProvider, useTaskCommandEligibility } from "../lib/useTaskActions";
+import {
+  ChildPolicyOwnerProvider, TaskCommandEligibilityProvider, useChildPolicyOwner,
+  useTaskActions, useTaskCommandEligibility,
+} from "../lib/useTaskActions";
+import type { Task } from "@machbar/shared";
 import { useState } from "react";
 
 vi.mock("../lib/api", () => ({ api: {
@@ -31,6 +35,15 @@ function BorrowedScope() {
   return <>
     <button onClick={() => setOpen(false)}>Close borrowed workflow</button>
     {open && <TaskCommandEligibilityProvider scope={scope}><span>Borrowed workflow</span></TaskCommandEligibilityProvider>}
+  </>;
+}
+
+function BorrowedDecision({ task }: { task: Task }) {
+  const actions = useTaskActions();
+  const owner = useChildPolicyOwner();
+  return <>
+    <button onClick={() => void actions.complete(task)}>Request borrowed decision</button>
+    {actions.pendingDecisionOwner === owner && actions.pendingTask && <span>Borrowed decision ready</span>}
   </>;
 }
 
@@ -375,6 +388,34 @@ describe("server-confirmed compiled task rows", () => {
     const dialog = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
     expect(within(dialog).getByText(second.title)).toBeVisible();
     expect(within(dialog).queryByText(first.title)).not.toBeInTheDocument();
+  });
+
+  it("preserves another owner's held decision for the same task when a view prompt becomes stale", async () => {
+    const task = makeTask({ id: 9250, title: "Shared parent", children: [
+      makeTask({ id: 9252, parentTaskId: 9250 }),
+    ] });
+    const write = deferred<typeof task>();
+    mockedApi.completeTask.mockReturnValue(write.promise);
+    const resource = { type: "view" as const, key: "shared-task-owners" };
+    const owner = Symbol("borrowed-opening");
+    const renderView = (current: typeof task) => (
+      <InteractiveWorkItemView accessResource={resource} enabled readUnavailable={false}
+        visibleTasks={[current]} commandTasks={new Map([[current.id, current]])}>
+        <TaskOutline tasks={[current]} emptyMessage="Empty server view" />
+        <ChildPolicyOwnerProvider owner={owner}><BorrowedDecision task={task} /></ChildPolicyOwnerProvider>
+      </InteractiveWorkItemView>
+    );
+    const view = renderWithProviders(renderView(task));
+    fireEvent.click(screen.getByText(task.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    expect(await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toBeVisible();
+    fireEvent.click(screen.getByText("Request borrowed decision"));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    view.rerender(renderView({ ...task, revision: task.revision + 1 }));
+    await act(async () => write.reject(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required",
+      details: { taskId: task.id, transition: "complete", openChildrenCount: 1 },
+    })));
+    expect(await screen.findByText("Borrowed decision ready")).toBeVisible();
   });
 
   it("retires a held decision when its owning view unmounts", async () => {
