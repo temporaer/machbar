@@ -160,6 +160,7 @@ export function useTaskDetailEditingSession({
       current.conflictedDrafts.delete(draftOwner);
       for (const owner of current.draftRevisions.keys()) {
         if (owner !== draftOwner &&
+          current.draftRevisions.get(owner) === expectedRevision &&
           !current.conflictedDrafts.has(owner) &&
           advanceSibling?.(owner, current.draftBaselines.get(owner), value)) {
           current.draftRevisions.set(owner, value.revision);
