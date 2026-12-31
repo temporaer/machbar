@@ -3293,6 +3293,66 @@ test("waiting is directly reachable and revisit precedes the single follow-up co
   expect(stored.notes).toContain("Supplier confirmed the new delivery window.");
 });
 
+for (const plannerChoice of ["clean", "discard", "save"] as const) {
+test(`browser Back preserves authored detail drafts through a ${plannerChoice} planner decision`, async ({ page }) => {
+  const item = await task(page, { notes: "Original notes", scheduledDate: "2099-05-01" });
+  try {
+    await page.goto("/#/more/activity");
+    await page.getByRole("link", { name: item.title, exact: true }).first().click();
+    await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+    const titleField = page.locator(".task-detail-title-field");
+    await titleField.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+    const title = titleField.locator("#task-title");
+    await title.fill(`${item.title} draft`);
+    const notesSection = page.locator(".task-notes-section");
+    await notesSection.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+    const notes = notesSection.locator("#task-notes");
+    await notes.fill("Draft notes");
+    await page.getByRole("button", { name: /Geplant.*01\.05\.2099/ }).click();
+    const planning = page.getByRole("dialog", { name: "Planung", exact: true });
+    const date = planning.getByLabel("Geplant für", { exact: true });
+    if (plannerChoice !== "clean") {
+      await date.fill("10.05.2099");
+      await date.press("Tab");
+    }
+
+    await page.goBack();
+    const prompt = page.getByRole("dialog", { name: "Verwerfen", exact: true });
+    await expect(prompt).toBeVisible();
+    await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+    await expect(title).toHaveValue(`${item.title} draft`);
+    await expect(notes).toHaveText("Draft notes");
+    await expect(date).toHaveValue(plannerChoice === "clean" ? "01.05.2099" : "10.05.2099");
+
+    await page.goBack();
+    if (plannerChoice !== "clean") {
+      const saved = plannerChoice === "save" ? page.waitForResponse(response =>
+        response.url().endsWith(`/api/tasks/${item.id}`) && response.request().method() === "PATCH",
+      ) : null;
+      await prompt.getByRole("button", {
+        name: plannerChoice === "save" ? "Speichern" : "Verwerfen", exact: true,
+      }).click();
+      if (saved) expect((await saved).ok()).toBeTruthy();
+    }
+    await expect(prompt).toContainText("Es gibt ungespeicherte Änderungen.");
+    await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+    await expect(title).toHaveValue(`${item.title} draft`);
+    await expect(notes).toHaveText("Draft notes");
+    await prompt.getByRole("button", { name: "Verwerfen", exact: true }).click();
+    await expect(page).toHaveURL(/#\/more\/activity$/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const stored = await (await page.request.get(`/api/tasks/${item.id}`)).json();
+    expect(stored).toMatchObject({
+      title: item.title, notes: "Original notes",
+      scheduledDate: plannerChoice === "save" ? "2099-05-10" : "2099-05-01",
+    });
+  } finally {
+    await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+}
+
 test("dirty planning navigation keeps the portaled choice explicit after a failed save", async ({ page }) => {
   const item = await task(page);
   await page.goto(`/#/tasks/${item.id}`);

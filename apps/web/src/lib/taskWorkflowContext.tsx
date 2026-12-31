@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useMemo, useReducer, useRef } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useBeforeUnload, useBlocker } from "react-router-dom";
 import type { TaskDetailHandoff } from "./taskDetailContext";
 import type { TaskPlanningTarget } from "./commands";
 import {
@@ -37,6 +38,57 @@ export interface TaskWorkflowState {
 interface TaskWorkflowOrigin {
   completionFeedbackOwner?: CompletionFeedbackOwner;
   commandEligibility?: TaskCommandEligibility;
+}
+
+type NavigationOwner = "detail" | "planning";
+type NavigationGuard = {
+  blocked: boolean;
+  requestExit: (proceed: () => void, cancel: () => void) => void;
+};
+type NavigationGuards = Partial<Record<NavigationOwner, NavigationGuard>>;
+
+function TaskNavigationBlocker({ guards }: { guards: NavigationGuards }) {
+  const blocked = Boolean(guards.detail?.blocked || guards.planning?.blocked);
+  const blocker = useBlocker(blocked);
+  const attempt = useRef<{ guards: NavigationGuards; cancel: () => void } | null>(null);
+  useBeforeUnload(event => { if (blocked) event.preventDefault(); });
+  useLayoutEffect(() => () => attempt.current?.cancel(), []);
+  useEffect(() => {
+    if (blocker.state !== "blocked") {
+      attempt.current = null;
+      return;
+    }
+    if (attempt.current) {
+      if (attempt.current.guards.detail?.requestExit !== guards.detail?.requestExit ||
+        attempt.current.guards.planning?.requestExit !== guards.planning?.requestExit) {
+        attempt.current.cancel();
+      }
+      return;
+    }
+    let active = true;
+    const current = {
+      guards,
+      cancel: () => {
+        if (attempt.current !== current || !active) return;
+        active = false;
+        blocker.reset();
+      },
+    };
+    attempt.current = current;
+    const proceed = () => {
+      if (attempt.current !== current || !active) return;
+      active = false;
+      blocker.proceed();
+    };
+    const exitDetail = () => {
+      if (attempt.current !== current || !active) return;
+      if (guards.detail?.blocked) guards.detail.requestExit(proceed, current.cancel);
+      else proceed();
+    };
+    if (guards.planning?.blocked) guards.planning.requestExit(exitDetail, current.cancel);
+    else exitDetail();
+  }, [blocker, guards]);
+  return null;
 }
 
 type WorkflowState = {
@@ -156,6 +208,7 @@ interface TaskWorkflowContextValue {
   historyChanged: () => void;
   registerDetailExitGuard: (guard: (continuation: () => void, preserveText?: boolean) => void) => () => void;
   requestDetailExit: (continuation: () => void) => void;
+  registerNavigationGuard: (owner: NavigationOwner, guard: NavigationGuard) => () => void;
 }
 
 type TaskWorkflowActions = Omit<TaskWorkflowContextValue, "open"> & {
@@ -171,6 +224,16 @@ const TaskWorkflowContext = createContext<TaskWorkflowContextValue | null>(null)
 
 export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(workflowReducer, initialState);
+  const [navigationGuards, setNavigationGuards] = useState<NavigationGuards>({});
+  const registerNavigationGuard = useCallback((owner: NavigationOwner, guard: NavigationGuard) => {
+    setNavigationGuards(current => ({ ...current, [owner]: guard }));
+    return () => setNavigationGuards(current => {
+      if (current[owner] !== guard) return current;
+      const next = { ...current };
+      delete next[owner];
+      return next;
+    });
+  }, []);
   const detailExitGuard = useRef<((continuation: () => void, preserveText?: boolean) => void) | null>(null);
   const registerDetailExitGuard = useCallback((guard: (continuation: () => void, preserveText?: boolean) => void) => {
     detailExitGuard.current = guard;
@@ -206,7 +269,7 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
             : {}),
         },
       }), state.detail?.taskId === taskId && originDetail?.openingId === state.detailOpeningId &&
-        ["plan", "availability", "priority", "tags", "contexts"].includes(kind)),
+        ["plan", "availability", "waitingLifecycle", "priority", "tags", "contexts"].includes(kind)),
       close: () => dispatch({ type: "CLOSE" }),
       closeDetail: () => requestDetailExit(() => dispatch({ type: "CLOSE_DETAIL" })),
       openDetail: (handoff) => requestDetailExit(() => dispatch({ type: "DETAIL_OPEN", handoff, mode: "normal" })),
@@ -219,10 +282,29 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
       historyChanged: () => dispatch({ type: "PROJECT_NAVIGATE" }),
       registerDetailExitGuard,
       requestDetailExit,
+      registerNavigationGuard,
     }),
     [detailVisible, state, registerDetailExitGuard, requestDetailExit],
   );
-  return <TaskWorkflowContext.Provider value={value}>{children}</TaskWorkflowContext.Provider>;
+  return <TaskWorkflowContext.Provider value={value}>
+    {children}
+    {navigationGuards.detail || navigationGuards.planning
+      ? <TaskNavigationBlocker guards={navigationGuards} />
+      : null}
+  </TaskWorkflowContext.Provider>;
+}
+
+export function useTaskWorkflowNavigationGuard(
+  owner: NavigationOwner,
+  blocked: boolean,
+  requestExit: NavigationGuard["requestExit"],
+) {
+  const { registerNavigationGuard } = useTaskWorkflow();
+  const latest = useRef(requestExit);
+  useLayoutEffect(() => { latest.current = requestExit; });
+  const request = useCallback<NavigationGuard["requestExit"]>((proceed, cancel) => latest.current(proceed, cancel), []);
+  useLayoutEffect(() => registerNavigationGuard(owner, { blocked, requestExit: request }),
+    [registerNavigationGuard, owner, blocked, request]);
 }
 
 export function useTaskWorkflow(): TaskWorkflowActions {

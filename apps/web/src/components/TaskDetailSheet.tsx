@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useBeforeUnload, useBlocker } from "react-router-dom";
 import type { Task } from "@machbar/shared";
 import { taskStatuses } from "@machbar/shared";
 import { api } from "../lib/api";
@@ -17,7 +16,7 @@ import { useIdentity } from "../lib/identity";
 import { useRefresh } from "../lib/refresh";
 import { ChildPolicyOwnerProvider, useChildPolicyOwner, useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
 import { useWorkItemCommands } from "../lib/useWorkItemCommands";
-import { useTaskWorkflow } from "../lib/taskWorkflowContext";
+import { useTaskWorkflow, useTaskWorkflowNavigationGuard } from "../lib/taskWorkflowContext";
 import { useTaskDetail } from "../lib/taskDetailContext";
 import { WorkItemBreadcrumbs } from "./WorkItemBreadcrumbs";
 import { useStrings } from "../lib/strings";
@@ -76,11 +75,9 @@ interface TextFieldsSnapshot {
 }
 
 type TextExit = {
-  kind: "action";
   run: (receipt?: TaskDetailEditReceipt) => void;
-  preserveText?: boolean;
   cancel?: () => void;
-} | { kind: "navigation" };
+};
 
 type ClassificationIntent = Readonly<{
   id: symbol;
@@ -111,7 +108,6 @@ function DetailExitGuard({
   finish: (pending: TextExit) => void;
 }) {
   const strings = useStrings();
-  const blocker = useBlocker(textDirty || textSaving);
   const [savingExit, setSavingExit] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const mounted = useRef(false);
@@ -119,17 +115,17 @@ function DetailExitGuard({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  useBeforeUnload((event) => {
-    if (textDirty || textSaving) event.preventDefault();
+  useTaskWorkflowNavigationGuard("detail", !textRetired && (textDirty || textSaving), (proceed, cancel) => {
+    if (pending || textRetired) {
+      cancel();
+      return;
+    }
+    setPending({ run: proceed, cancel });
   });
-  useEffect(() => {
-    if (blocker.state === "blocked" && !pending && !textRetired) setPending({ kind: "navigation" });
-  }, [blocker.state, textRetired, pending, setPending, textDirty, textSaving]);
   const cancelExit = () => {
     setSaveFailed(false);
-    if (pending?.kind === "action") pending.cancel?.();
+    pending?.cancel?.();
     setPending(null);
-    if (blocker.state === "blocked") blocker.reset();
   };
   const stay = () => {
     if (savingExit || textSaving) return;
@@ -141,16 +137,9 @@ function DetailExitGuard({
   }, [textRetired, pending]);
   const proceed = (receipt?: TaskDetailEditReceipt) => {
     if (!pending) return;
-    if (pending.kind === "navigation" && blocker.state === "blocked") {
-      blocker.proceed();
-      finish(pending);
-    } else {
-      if (blocker.state === "blocked") blocker.reset();
-      if (pending.kind === "action") finish({ ...pending, run: () => pending.run(receipt) });
-    }
+    finish({ ...pending, run: () => pending.run(receipt) });
   };
   if (!pending) return null;
-  const preserveText = pending.kind === "action" && pending.preserveText;
   return (
     <BottomSheet title={strings.discard} initialFocus="first-control" stackPriority={3} onClose={stay}>
       <p>{strings.detailExitWarning}</p>
@@ -158,14 +147,14 @@ function DetailExitGuard({
       <div className="row">
         <button type="button" className="btn" disabled={savingExit || textSaving} onClick={stay}>{strings.cancel}</button>
         <button type="button" className="btn" disabled={savingExit || textSaving} onClick={() => {
-          if (!preserveText) discardText();
+          discardText();
           proceed();
         }}>{strings.discard}</button>
         <button type="button" className="btn btn-primary" disabled={savingExit || textSaving} onClick={() => {
           setSavingExit(true);
           setSaveFailed(false);
           const saveAuthoredText = async (): Promise<{ saved: boolean; receipt?: TaskDetailEditReceipt }> => {
-            if (textDirty && !preserveText) {
+            if (textDirty) {
               return saveText();
             }
             return { saved: true };
@@ -245,8 +234,6 @@ function TaskDetailSheetContent() {
     if ((textDirtyRef.current && !preserveText) || textSavingRef.current) {
       const intent = classificationIntentRef.current;
       setPendingTextExit({
-        kind: "action",
-        preserveText: !!preserveText,
         run: (receipt) => {
           if (intent && receipt) {
             if (classificationIntentRef.current?.id !== intent.id ||
@@ -267,7 +254,7 @@ function TaskDetailSheetContent() {
   }), [taskWorkflow.registerDetailExitGuard, setPendingTextExit]);
   const finishTextExit = (pending: TextExit) => {
     setPendingTextExit(null);
-    if (pending.kind === "action") pending.run();
+    pending.run();
   };
   useLayoutEffect(() => {
     classificationIntentRef.current = null;

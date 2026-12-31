@@ -1908,13 +1908,21 @@ cover reload or cross-origin exits. AI proposal review remains a separate batch
 editor with independently editable items and its existing draft-versus-Apply
 boundary.
 
-The task-detail payment editor reports its dirty/saving state and save/discard
-operations to the detail owner. The workflow owner routes detail replacement,
-dismissal, queue advancement, and focused workflow openings through that
-decision; classification also waits for it and uses the confirmed payment
-revision. Dirty payment drafts block route/history navigation with
-Save/Discard/Stay, and unload uses the browser's native warning. Failed saves
-keep the decision and draft available; access loss still retires the editor.
+Detail text and planning retain independent draft/save owners, but register
+their exit handlers through `useTaskWorkflowNavigationGuard` in the existing
+task workflow owner. One task-specific router blocker sequences a dirty or
+pending planner's decision before the detail text decision; a clean planner
+cannot bypass dirty title/notes, and saving/discarding a planner cannot authorize
+discarding text. Stay cancels the navigation without clearing either remaining
+draft. Pending writes disable exit choices; failure requires an explicit retry
+or discard. Settled or retired continuations cannot navigate a replacement
+opening. Clean sheets do not warn on unload.
+
+The workflow owner also routes detail replacement, dismissal, queue advancement
+and replacing workflow openings through the detail text guard. Same-task
+planning, availability and waiting property opens preserve text normally, but
+explicit Save/Discard after a pending write fails still saves/discards that text.
+Read-only SEPA material has no editor draft or exit participant.
 
 | Transition | Event | Observable result |
 | --- | --- | --- |

@@ -2517,6 +2517,276 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
   });
 
+  function NavigationHarness({ taskId }: { taskId: number }) {
+    const navigate = useNavigate();
+    const location = useLocation();
+    const detail = useTaskDetail();
+    const workflow = useTaskWorkflow();
+    return <>
+      <output data-testid="location">{location.pathname}</output>
+      <button onClick={() => navigate(-1)}>Browser Back</button>
+      <button onClick={() => workflow.historyChanged()}>Retire navigation opening</button>
+      {(["plan", "availability", "waitingLifecycle"] as const).map(kind =>
+        <button key={kind} onClick={() => workflow.open(kind, taskId, "scheduled", detail.getHandoff())}>
+          Open {kind}
+        </button>,
+      )}
+    </>;
+  }
+
+  function renderNavigationSheet(taskId: number) {
+    return renderWithProviders(
+      <OpenerHarness taskId={taskId}>
+        <NavigationHarness taskId={taskId} />
+        <TaskDetailSheet />
+        <TaskWorkflowHost />
+      </OpenerHarness>,
+      { initialEntries: ["/previous", "/current"] },
+    );
+  }
+
+  it.each(["plan", "availability", "waitingLifecycle"])(
+    "guards both text drafts on Back through a clean %s workflow",
+    async kind => {
+      const task = makeTask({ id: 60, title: "Original", notes: "Original notes" });
+      mockedApi.getTask.mockResolvedValue(task);
+      renderNavigationSheet(task.id);
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      const title = await openTitleEditor();
+      await userEvent.type(title, " draft");
+      const notes = await openNotesEditor();
+      setMarkdownValue(notes, "Draft notes");
+      fireEvent.click(screen.getByText(`Open ${kind}`, { selector: "button" }));
+      expect(await screen.findByRole("dialog", { name: strings.planning })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument();
+      const dirtyUnload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(dirtyUnload);
+      expect(dirtyUnload.defaultPrevented).toBe(true);
+
+      fireEvent.click(screen.getByText("Browser Back"));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+      expect(screen.getByTestId("location")).toHaveTextContent("/current");
+      expect(title).toHaveValue("Original draft");
+      expect(markdownValue(notes)).toBe("Draft notes");
+
+      fireEvent.click(screen.getByText("Browser Back"));
+      await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+        .getByRole("button", { name: strings.discard }));
+      await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/previous"));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("allows reload from a clean planner and warns only after a draft changes", async () => {
+    const task = makeTask({ id: 60, title: "Original" });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    fireEvent.click(screen.getByText("Open plan", { selector: "button" }));
+    const planning = await screen.findByRole("dialog", { name: strings.planning });
+    const cleanUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+    const date = within(planning).getByLabelText("Geplant für");
+    fireEvent.change(date, { target: { value: "10.05.2099" } });
+    fireEvent.blur(date);
+    const dirtyUnload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+  });
+
+  it("does not bypass dirty detail after discarding a dirty planner on Back", async () => {
+    const task = makeTask({ id: 60, title: "Original", notes: "Original notes" });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " draft");
+    const notes = await openNotesEditor();
+    setMarkdownValue(notes, "Draft notes");
+    fireEvent.click(screen.getByText("Open plan", { selector: "button" }));
+    const planning = await screen.findByRole("dialog", { name: strings.planning });
+    const date = within(planning).getByLabelText("Geplant für");
+    fireEvent.change(date, { target: { value: "10.05.2099" } });
+    fireEvent.blur(date);
+
+    fireEvent.click(screen.getByText("Browser Back"));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.discard }));
+    const textPrompt = await screen.findByRole("dialog", { name: strings.discard });
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    await userEvent.click(within(textPrompt).getByRole("button", { name: strings.cancel }));
+    expect(title).toHaveValue("Original draft");
+    expect(markdownValue(notes)).toBe("Draft notes");
+    expect(date).toHaveValue("10.05.2099");
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps Back blocked during a failed text exit save and confirms an explicit retry", async () => {
+    let task = makeTask({ id: 60, title: "Original" });
+    mockedApi.getTask.mockImplementation(async () => task);
+    let reject!: (cause: unknown) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    mockedApi.updateTask.mockImplementationOnce(async () => {
+      task = { ...task, title: "Original draft", revision: 2 };
+      return task;
+    });
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " draft");
+    fireEvent.click(screen.getByText("Browser Back"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    expect(within(prompt).getByRole("button", { name: strings.discard })).toBeDisabled();
+    expect(within(prompt).getByRole("button", { name: strings.cancel })).toBeDisabled();
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    await act(async () => reject(new Error("Failed text write")));
+    expect(within(prompt).getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    expect(title).toHaveValue("Original draft");
+
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/previous"));
+    expect(task.title).toBe("Original draft");
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps both drafts after a held planner exit save fails and Back is requested again", async () => {
+    const task = makeTask({ id: 60, title: "Original" });
+    mockedApi.getTask.mockResolvedValue(task);
+    let reject!: (cause: unknown) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " draft");
+    fireEvent.click(screen.getByText("Open plan", { selector: "button" }));
+    const planning = await screen.findByRole("dialog", { name: strings.planning });
+    const date = within(planning).getByLabelText("Geplant für");
+    fireEvent.change(date, { target: { value: "10.05.2099" } });
+    fireEvent.blur(date);
+    fireEvent.click(screen.getByText("Browser Back"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    expect(within(prompt).getByRole("button", { name: strings.discard })).toBeDisabled();
+    expect(within(prompt).getByRole("button", { name: strings.cancel })).toBeDisabled();
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    await act(async () => reject(new Error("Failed planning write")));
+    expect(within(prompt).getByRole("alert")).toBeInTheDocument();
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(title).toHaveValue("Original draft");
+    expect(date).toHaveValue("10.05.2099");
+
+    fireEvent.click(screen.getByText("Browser Back"));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.discard }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    const textPrompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(textPrompt).getByRole("button", { name: strings.discard }));
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/previous"));
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each((["text", "planner"] as const).flatMap(owner =>
+    (["success", "failure", "denied"] as const).map(outcome => ({ owner, outcome })),
+  ))(
+    "retires a held $owner-navigation continuation before its late $outcome",
+    async ({ owner, outcome }) => {
+      const task = makeTask({ id: 60, title: "Original" });
+      mockedApi.getTask.mockResolvedValue(task);
+      let resolve!: (task: Task) => void;
+      let reject!: (cause: unknown) => void;
+      mockedApi.updateTask.mockImplementationOnce(() => new Promise((ok, fail) => { resolve = ok; reject = fail; }));
+      renderNavigationSheet(task.id);
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      if (owner === "text") {
+        const title = await openTitleEditor();
+        await userEvent.type(title, " draft");
+      } else {
+        fireEvent.click(screen.getByText("Open plan", { selector: "button" }));
+        const planning = await screen.findByRole("dialog", { name: strings.planning });
+        const date = within(planning).getByLabelText("Geplant für");
+        fireEvent.change(date, { target: { value: "10.05.2099" } });
+        fireEvent.blur(date);
+      }
+      fireEvent.click(screen.getByText("Browser Back"));
+      await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+        .getByRole("button", { name: strings.save }));
+      fireEvent.click(screen.getByText("Retire navigation opening"));
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      await act(async () => {
+        if (outcome === "success") resolve({ ...task, title: "Original draft", revision: 2 });
+        else reject(Object.assign(new Error("Old write failed"), { name: "ApiError", status: outcome === "denied" ? 403 : 503 }));
+      });
+      expect(screen.getByTestId("location")).toHaveTextContent("/current");
+      expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: task.title })).toBeInTheDocument();
+    },
+  );
+
+  it("abandons navigation after a denied text save without losing the readable detail", async () => {
+    const task = makeTask({ id: 60, title: "Original" });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " draft");
+    fireEvent.click(screen.getByText("Browser Back"));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+    expect(screen.getByTestId("location")).toHaveTextContent("/current");
+    expect(title).toHaveValue("Original draft");
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["save", "discard"] as const)(
+    "makes explicit %s truthful after a property open waits for a failed text save",
+    async choice => {
+      const task = makeTask({ id: 60, title: "Original", notes: "Original notes" });
+      mockedApi.getTask.mockResolvedValue(task);
+      let reject!: (cause: unknown) => void;
+      mockedApi.updateTask.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+      mockedApi.updateTask.mockResolvedValueOnce({ ...task, title: "Original draft", revision: 2 });
+      renderNavigationSheet(task.id);
+      await userEvent.click(screen.getByText("open"));
+      await waitForTaskTitle(task.title);
+      const title = await openTitleEditor();
+      await userEvent.type(title, " draft");
+      await userEvent.click(screen.getByRole("button", { name: strings.save }));
+      fireEvent.click(screen.getByText("Open plan", { selector: "button" }));
+      const prompt = await screen.findByRole("dialog", { name: strings.discard });
+      expect(within(prompt).getByRole("button", { name: strings.save })).toBeDisabled();
+      await act(async () => reject(new Error("Write failed")));
+      await userEvent.click(within(prompt).getByRole("button", {
+        name: choice === "save" ? strings.save : strings.discard,
+      }));
+      expect(await screen.findByRole("dialog", { name: strings.planning })).toBeInTheDocument();
+      if (choice === "save") {
+        expect(mockedApi.updateTask).toHaveBeenCalledTimes(2);
+        expect(mockedApi.updateTask).toHaveBeenLastCalledWith(task.id, {
+          title: "Original draft", expectedRevision: task.revision,
+        });
+      } else {
+        expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+        expect(title).not.toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "Original", hidden: true })).toBeInTheDocument();
+      }
+    },
+  );
+
   it.each(["assignOwner", "changeProject"] as const)(
     "guards dirty text before the access-sensitive %s workflow",
     async (kind) => {
