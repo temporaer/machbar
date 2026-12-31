@@ -18,23 +18,23 @@ async function create(page: Page, role: "task" | "project", notes = "") {
 
 test("task title conflict retries only explicitly after a compatible authoritative read", async ({ page }) => {
   const { item, path } = await create(page, "task", "Original notes");
-  await page.goto(`/#/tasks/${item.id}`);
-  const titleField = page.locator(".task-detail-title-field");
-  await titleField.getByRole("button", { name: "Bearbeiten", exact: true }).click();
-  const title = titleField.locator("#task-title");
-  const draft = `${item.title} draft`;
-  await title.fill(draft);
-
-  let releaseReads!: () => void;
-  const readsHeld = new Promise<void>(resolve => { releaseReads = resolve; });
-  let holdReads = true;
-  const writes: number[] = [];
-  await page.route(`**${path}/${item.id}`, async route => {
-    if (route.request().method() === "GET" && holdReads) await readsHeld;
-    if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON().expectedRevision);
-    await route.continue();
-  });
+  let releaseReads: () => void = () => {};
   try {
+    await page.goto(`/#/tasks/${item.id}`);
+    const titleField = page.locator(".task-detail-title-field");
+    await titleField.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+    const title = titleField.locator("#task-title");
+    const draft = `${item.title} draft`;
+    await title.fill(draft);
+
+    const readsHeld = new Promise<void>(resolve => { releaseReads = resolve; });
+    let holdReads = true;
+    const writes: number[] = [];
+    await page.route(`**${path}/${item.id}`, async route => {
+      if (route.request().method() === "GET" && holdReads) await readsHeld;
+      if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON().expectedRevision);
+      await route.continue();
+    });
     const remoteResponse = await page.request.patch(`${path}/${item.id}`, {
       data: { priority: 2, expectedRevision: item.revision },
     });
@@ -65,8 +65,8 @@ test("task title conflict retries only explicitly after a compatible authoritati
     const final = await (await page.request.get(`${path}/${item.id}`)).json();
     expect(final).toMatchObject({ title: draft, priority: 2, revision: remote.revision + 1 });
   } finally {
-    holdReads = false;
     releaseReads();
+    expect((await page.request.delete(`${path}/${item.id}`)).ok()).toBe(true);
   }
 });
 
