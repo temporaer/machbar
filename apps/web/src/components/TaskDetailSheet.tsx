@@ -58,7 +58,7 @@ import {
 import { appendTextBlock } from "../lib/shareTarget";
 import { MarkdownAttachmentSheet } from "./MarkdownAttachmentSheet";
 import { PaperlessAttachmentStrip } from "./PaperlessAttachmentStrip";
-import { SepaTransferMaterial, type SepaTransferEditorHandle } from "./SepaTransferMaterial";
+import { SepaTransferMaterial } from "./SepaTransferMaterial";
 import { WorkItemDetailDisclosure } from "./WorkItemDetailSection";
 import { AcceptanceCriteriaEditor } from "./AcceptanceCriteriaEditor";
 import { DetailActionMenu } from "./DetailActionMenu";
@@ -73,6 +73,15 @@ import {
 interface TextFieldsSnapshot {
   title: string;
   notes: string;
+}
+
+interface SepaTransferEditorHandle {
+  dirty: boolean;
+  saving: boolean;
+  retired: boolean;
+  lastSavedReceipt: TaskDetailEditReceipt | undefined;
+  save: () => Promise<{ saved: boolean; receipt?: TaskDetailEditReceipt }>;
+  discard: () => void;
 }
 
 type PaymentExit = {
@@ -247,7 +256,7 @@ function TaskDetailSheetContent() {
   const { members, currentMemberId } = useIdentity();
   const dispatch = useWorkItemCommands();
   const taskWorkflow = useTaskWorkflow();
-  const [paymentEditor, setPaymentEditor] = useState<SepaTransferEditorHandle | null>(null);
+  const [paymentEditor] = useState<SepaTransferEditorHandle | null>(null);
   const paymentEditorRef = useRef<SepaTransferEditorHandle | null>(null);
   const classificationIntentRef = useRef<ClassificationIntent | null>(null);
   const detailEditSessionRef = useRef<ReturnType<typeof useTaskDetailEditingSession> | null>(null);
@@ -261,10 +270,6 @@ function TaskDetailSheetContent() {
   const setPendingPaymentExit = useCallback((pending: PaymentExit | null) => {
     paymentExitRef.current = pending;
     setPaymentExit(pending);
-  }, []);
-  const onPaymentEditorChange = useCallback((editor: SepaTransferEditorHandle | null) => {
-    paymentEditorRef.current = editor;
-    setPaymentEditor(editor);
   }, []);
   useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation, preserveText) => {
     if (paymentExitRef.current) return;
@@ -1241,13 +1246,8 @@ function TaskDetailSheetContent() {
             <SepaTransferMaterial
               key={`${taskWorkflow.detailOpeningId}:${task.id}:${currentMemberId}:${readOnlyInspection}`}
               transfer={task.sepaTransfer}
-              revision={task.revision}
-              session={detailEditSession}
               readUncertain={refreshing || !!refreshError || taskMutationPending}
               disabled={readOnlyInspection || taskMutationPending || savingTextFields || detailEditSession.retired}
-              onEditorChange={onPaymentEditorChange}
-              onSave={(sepaTransfer, expectedRevision) =>
-                taskActions.update({ id: task.id, revision: expectedRevision }, { sepaTransfer }, true)}
             />
           ) : null}
 

@@ -4,22 +4,11 @@ import {
   buildEpcTransferPayload,
   validateSepaTransfer,
   type SepaTransfer,
-  type Task,
 } from "@machbar/shared";
-import { isReadAccessError, localizedErrorMessage } from "../lib/errorMessage";
-import type {
-  TaskDetailEditReceipt,
-  TaskDetailEditingSession,
-} from "../lib/taskDetailEditingSession";
+import { localizedErrorMessage } from "../lib/errorMessage";
 import { useLocale } from "../lib/locale";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
-import {
-  draftFromSepaTransfer,
-  SepaTransferFields,
-  sepaTransferFromDraft,
-  sepaValidationMessage,
-} from "./SepaTransferFields";
 
 function euroAmount(amountCents: number, locale: string): string {
   const whole = Math.floor(amountCents / 100).toLocaleString(locale);
@@ -91,43 +80,18 @@ async function exportPng(transfer: SepaTransfer): Promise<Blob> {
   });
 }
 
-export interface SepaTransferEditorHandle {
-  dirty: boolean;
-  saving: boolean;
-  /** A save was denied; the draft is gone and no exit may count it as saved. */
-  retired: boolean;
-  lastSavedReceipt: TaskDetailEditReceipt | undefined;
-  save: () => Promise<{ saved: boolean; receipt?: TaskDetailEditReceipt }>;
-  discard: () => void;
-}
-
 export function SepaTransferMaterial({
   transfer,
-  revision,
-  session,
   readUncertain = false,
   disabled = false,
-  onSave,
-  onEditorChange,
 }: {
   transfer: SepaTransfer | null;
-  revision: number;
-  session: TaskDetailEditingSession;
   readUncertain?: boolean;
   disabled?: boolean;
-  onSave: (transfer: SepaTransfer | null, revision: number) => Promise<Task | undefined>;
-  onEditorChange?: (editor: SepaTransferEditorHandle | null) => void;
 }) {
   const strings = useStrings();
   const { locale } = useLocale();
-  const [editing, setEditing] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [draft, setDraft] = useState(() => draftFromSepaTransfer(transfer));
-  const [baselineDraft, setBaselineDraft] = useState(draft);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [retired, setRetired] = useState(false);
-  const lastSavedReceipt = useRef<TaskDetailEditReceipt | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -147,21 +111,12 @@ export function SepaTransferMaterial({
   const payloadToken = useMemo(() => ({}), [payload, readUncertain]);
   const currentPayloadToken = useRef(payloadToken);
   currentPayloadToken.current = payloadToken;
-  const currentReadUncertain = useRef(readUncertain);
-  currentReadUncertain.current = readUncertain;
-  const exportGeneration = useRef(0);
   const active = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
     return () => { active.current = false; };
   }, []);
-  const sessionRetired = session.retired;
-  const baselineRevision = session.revisionForDraft("sepa") ?? revision;
-  const stale = editing && (session.isDraftConflicted("sepa") || sessionRetired ||
-    (baselineRevision !== null && (revision > baselineRevision ||
-      (session.revision !== null && session.revision > baselineRevision))));
   useEffect(() => {
-    if (!readUncertain) setSaved(false);
     setCopied(null);
   }, [readUncertain]);
   useEffect(() => {
@@ -170,17 +125,6 @@ export function SepaTransferMaterial({
     setDetailsOpen(false);
     setCopied(null);
   }, [payload]);
-  useEffect(() => {
-    if (!editing) setDraft(draftFromSepaTransfer(transfer));
-  }, [transfer]);
-  useEffect(() => {
-    if (!sessionRetired) return;
-    lastSavedReceipt.current = null;
-    setDraft(draftFromSepaTransfer(transfer));
-    setBaselineDraft(draftFromSepaTransfer(transfer));
-    setEditing(false);
-    setRetired(true);
-  }, [sessionRetired, transfer]);
   useEffect(() => {
     let active = true;
     setCodeUrl(null);
@@ -197,158 +141,26 @@ export function SepaTransferMaterial({
     return () => { active = false; };
   }, [codeOpen, payload, readUncertain, strings]);
 
-  const beginEdit = () => {
-    if (!session.begin("sepa", { sepaTransfer: transfer })) return;
-    exportGeneration.current += 1;
-    lastSavedReceipt.current = null;
-    setRetired(false);
-    setCopied(null);
-    setDraft(draftFromSepaTransfer(transfer));
-    setBaselineDraft(draftFromSepaTransfer(transfer));
-    setError(null);
-    setCodeOpen(false);
-    setEditing(true);
-  };
-  const cancelEdit = () => {
-    lastSavedReceipt.current = null;
-    setDraft(draftFromSepaTransfer(transfer));
-    setError(null);
-    session.endDraft("sepa");
-    setEditing(false);
-  };
-  const isDirty = () => editing && (Object.keys(draft) as (keyof typeof draft)[])
-    .some((key) => draft[key] !== baselineDraft[key]);
-  const priorSaveOutcome = () => ({
-    saved: true,
-    ...(lastSavedReceipt.current !== null ? { receipt: lastSavedReceipt.current } : {}),
-  });
-  const save = async (): Promise<{ saved: boolean; receipt?: TaskDetailEditReceipt }> => {
-    if (retired || sessionRetired) return { saved: false };
-    if (!editing) return priorSaveOutcome();
-    if (saving || stale || disabled || readUncertain) return { saved: false };
-    let value: SepaTransfer | null;
-    try {
-      value = sepaTransferFromDraft(draft);
-    } catch (cause) {
-      setError(sepaValidationMessage(cause, strings));
-      return { saved: false };
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await session.commit(
-        "sepa",
-        (expectedRevision) => onSave(value, expectedRevision),
-        (updated) => {
-          const actual = updated.sepaTransfer;
-          if (value === null || !actual) return value === actual;
-          return actual.recipient === value.recipient && actual.iban === value.iban &&
-            actual.amountCents === value.amountCents && actual.bic === value.bic &&
-            (actual.remittance ?? "") === (value.remittance ?? "");
-        },
-        undefined,
-        (owner, baseline, updated) => {
-          if (!baseline || typeof baseline !== "object") return false;
-          const snapshot = baseline as { title?: string; notes?: string };
-          if (owner === "title" && typeof snapshot.title === "string") {
-            return updated.title === snapshot.title;
-          }
-          if (owner === "notes" && typeof snapshot.notes === "string") {
-            return updated.notes === snapshot.notes;
-          }
-          return false;
-        },
-      );
-      if (!active.current) return { saved: false };
-      if (result.kind === "retired") return { saved: false };
-      if ((result.kind !== "committed" && result.kind !== "unchanged") || result.receipt.sessionId !== session.sessionId) {
-        setError(strings.sepaExitSaveFailed);
-        return { saved: false };
-      }
-      const receipt = result.receipt;
-      lastSavedReceipt.current = receipt;
-      session.endDraft("sepa");
-      exportGeneration.current += 1;
-      setSaved(currentReadUncertain.current);
-      setDraft(draftFromSepaTransfer(value));
-      setCodeUrl(null);
-      setCodeOpen(false);
-      setEditing(false);
-      return { saved: true, receipt };
-    } catch (cause) {
-      if (!active.current) return { saved: false };
-      if (isReadAccessError(cause)) {
-        setDraft(draftFromSepaTransfer(transfer));
-        setEditing(false);
-        setRetired(true);
-      }
-      setError(sepaValidationMessage(cause, strings));
-      return { saved: false };
-    } finally {
-      if (active.current) setSaving(false);
-    }
-  };
-  const dirty = isDirty();
-  const editorOperations = useRef({ save, discard: cancelEdit });
-  editorOperations.current = { save, discard: cancelEdit };
-  const editorHandle = useMemo<SepaTransferEditorHandle>(() => ({
-    dirty,
-    saving,
-    retired,
-    get lastSavedReceipt() { return lastSavedReceipt.current ?? undefined; },
-    save: () => editorOperations.current.save(),
-    discard: () => editorOperations.current.discard(),
-  }), [dirty, saving, retired]);
-  useLayoutEffect(() => {
-    onEditorChange?.(editorHandle);
-  }, [editorHandle, onEditorChange]);
-  useLayoutEffect(() => () => onEditorChange?.(null), [onEditorChange]);
   const copy = async (field: NonNullable<typeof copied>, value: string) => {
     const token = payloadToken;
-    const generation = exportGeneration.current;
     setCopied(null);
     try {
       await navigator.clipboard.writeText(value);
-      if (active.current && currentPayloadToken.current === token && exportGeneration.current === generation) setCopied(field);
+      if (active.current && currentPayloadToken.current === token) setCopied(field);
     } catch {
-      if (active.current && currentPayloadToken.current === token && exportGeneration.current === generation) setError(strings.sepaCopyError);
+      if (active.current && currentPayloadToken.current === token) setError(strings.sepaCopyError);
     }
   };
   const amount = transfer != null && payload ? euroAmount(transfer.amountCents, locale) : "";
 
+  if (transfer == null) return null;
   return (
     <section className="section sepa-transfer" aria-label={strings.sepaTransferTitle}>
       <div className="row-between">
         <h2 className="section-title">{strings.sepaTransferTitle}</h2>
-        {!editing && !readUncertain ? (
-          <button type="button" className="btn btn-sm" disabled={disabled || sessionRetired} onClick={beginEdit}>
-            {transfer != null ? strings.sepaEdit : strings.sepaTransferAdd}
-          </button>
-        ) : null}
       </div>
-      {editing ? (
-        <div className="stack">
-          <SepaTransferFields draft={draft} disabled={saving || disabled} onChange={setDraft} />
-          {readUncertain ? <p>{strings.sepaReadUncertain}</p> : null}
-          {stale ? <p role="alert" className="capture-error">{strings.sepaStaleDraft}</p> : null}
-          {error ? <p role="alert" className="capture-error">{error}</p> : null}
-          <div className="row">
-            <button type="button" className="btn btn-sm btn-primary" disabled={saving || disabled || stale || readUncertain} onClick={() => void save()}>
-              {strings.sepaSave}
-            </button>
-            {stale ? <button type="button" className="btn btn-sm" disabled={saving || disabled || readUncertain} onClick={() => {
-              if (!session.rebaseDraftToRead("sepa", { sepaTransfer: transfer })) return;
-              setDraft(draftFromSepaTransfer(transfer));
-              setBaselineDraft(draftFromSepaTransfer(transfer));
-              setError(null);
-            }}>{strings.sepaReloadDraft}</button> : null}
-            <button type="button" className="btn btn-sm" disabled={saving} onClick={cancelEdit}>
-              {strings.sepaCancel}
-            </button>
-          </div>
-        </div>
-      ) : readUncertain ? (
-        <p role={saved ? "status" : undefined}>{saved ? strings.sepaSavedAwaitingRead : strings.sepaReadUncertain}</p>
+      {readUncertain ? (
+        <p>{strings.sepaReadUncertain}</p>
       ) : transfer != null && !payload ? (
         <p role="alert" className="capture-error">{strings.sepaInvalidStored}</p>
       ) : transfer != null ? (
@@ -396,9 +208,8 @@ export function SepaTransferMaterial({
             </button>
             <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => {
               const exportToken = payloadToken;
-              const generation = exportGeneration.current;
               void exportPng(transfer).then((blob) => {
-                if (!active.current || currentPayloadToken.current !== exportToken || exportGeneration.current !== generation) return;
+                if (!active.current || currentPayloadToken.current !== exportToken) return;
                 const url = URL.createObjectURL(blob);
                 const anchor = document.createElement("a");
                 const name = transfer.recipient.normalize("NFKD")
@@ -411,17 +222,15 @@ export function SepaTransferMaterial({
                 anchor.click();
                 window.setTimeout(() => URL.revokeObjectURL(url), 1000);
               }).catch((cause: unknown) => {
-                if (active.current && currentPayloadToken.current === exportToken && exportGeneration.current === generation) setError(localizedErrorMessage(cause, strings));
+                if (active.current && currentPayloadToken.current === exportToken) setError(localizedErrorMessage(cause, strings));
               });
             }}>
               {strings.sepaDownloadPng}
             </button>
           </div>
         </>
-      ) : (
-        <p className="text-muted">{strings.sepaTransferEmpty}</p>
-      )}
-      {!editing && error ? <p role="alert" className="capture-error">{error}</p> : null}
+      ) : null}
+      {error ? <p role="alert" className="capture-error">{error}</p> : null}
       {codeOpen && payload && !readUncertain ? (
         <BottomSheet
           title={strings.sepaShowCode}
