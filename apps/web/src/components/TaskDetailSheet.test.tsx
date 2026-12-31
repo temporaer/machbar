@@ -180,6 +180,67 @@ async function waitForTaskTitle(title: string) {
 }
 
 describe("TaskDetailSheet", () => {
+  it("closes a successfully exit-saved title when the sibling notes save fails", async () => {
+    const task = makeTask({ id: 522, title: "Original title", notes: "Original notes", revision: 1 });
+    const saved = { ...task, title: "Saved title", revision: 2 };
+    let server = task;
+    mockedApi.getTask.mockImplementation(async () => server);
+    mockedApi.updateTask.mockImplementationOnce(async () => { server = saved; return saved; })
+      .mockRejectedValueOnce(new Error("Notes save failed"));
+    function Replace() {
+      const { open } = useTaskDetail();
+      return <button onClick={() => open(523)}>Replace</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><Replace /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.clear(title);
+    await userEvent.type(title, saved.title);
+    setMarkdownValue(await openNotesEditor(), "Unsaved notes");
+    fireEvent.click(screen.getByText("Replace"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    await within(prompt).findByRole("alert");
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.queryByLabelText(strings.title)).not.toBeInTheDocument();
+    expect(markdownValue(screen.getByLabelText(strings.notes))).toBe("Unsaved notes");
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      notes: "Unsaved notes", expectedRevision: saved.revision,
+    });
+  });
+
+  it("closes successfully exit-saved notes when the payment save fails", async () => {
+    const task = makeTask({ id: 524, title: "Payment and notes", notes: "Original", revision: 1, sepaTransfer: {
+      recipient: "Example", iban: "DE36000000000000000000", amountCents: 123,
+    } });
+    const saved = { ...task, notes: "Saved notes", revision: 2 };
+    let server = task;
+    mockedApi.getTask.mockImplementation(async () => server);
+    mockedApi.updateTask.mockImplementationOnce(async () => { server = saved; return saved; })
+      .mockRejectedValueOnce(new Error("Payment save failed"));
+    function Replace() {
+      const { open } = useTaskDetail();
+      return <button onClick={() => open(525)}>Replace</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><Replace /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    setMarkdownValue(await openNotesEditor(), saved.notes);
+    await userEvent.click(screen.getByRole("button", { name: strings.sepaEdit }));
+    fireEvent.change(screen.getByLabelText(strings.sepaRecipient), { target: { value: "Unsaved recipient" } });
+    fireEvent.click(screen.getByText("Replace"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    await within(prompt).findByRole("alert");
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(screen.queryByLabelText(strings.notes)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(strings.sepaRecipient)).toHaveValue("Unsaved recipient");
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, {
+      sepaTransfer: { ...task.sepaTransfer, recipient: "Unsaved recipient" }, expectedRevision: saved.revision,
+    });
+  });
+
   it.each([401, 403, 404])("does not revive a held text save after a denied read and recovery (%s)", async status => {
     const task = makeTask({ id: 520, title: "Readable task" });
     let denied = false;

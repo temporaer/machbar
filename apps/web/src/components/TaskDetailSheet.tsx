@@ -698,11 +698,13 @@ function TaskDetailSheetContent() {
     if (titleDirty) {
       const titleReceipt = await saveContentField("title");
       if (!titleReceipt) return { saved: false };
+      setTitleEditing(false);
       receipt = titleReceipt;
     }
     if (notesDirty) {
       const notesReceipt = await saveContentField("notes");
       if (!notesReceipt) return { saved: false };
+      setNotesEditing(false);
       receipt = notesReceipt;
     }
     return receipt ? { saved: true, receipt } : { saved: true };
