@@ -82,6 +82,15 @@ export function useViewTaskCommandEligibility({
   }, [accessResource, retirePendingDecisions, scope]);
 
   useLayoutEffect(() => {
+    scope.feedbackActive = true;
+    return () => {
+      scope.active = false;
+      scope.feedbackActive = false;
+      retirePendingDecisions(scope);
+    };
+  }, [retirePendingDecisions, scope]);
+
+  useLayoutEffect(() => {
     const unsubscribe = client.getQueryCache().subscribe(event => {
       if (event.type !== "updated") return;
       const resource = event.query.meta?.accessResource as ReadAccessResource | undefined;

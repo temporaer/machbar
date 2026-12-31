@@ -6,6 +6,8 @@ import { InteractiveWorkItemView } from "./InteractiveWorkItemView";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import { makeTask } from "../test/fixtures";
+import { TaskCommandEligibilityProvider, useTaskCommandEligibility } from "../lib/useTaskActions";
+import { useState } from "react";
 
 vi.mock("../lib/api", () => ({ api: {
   getMembers: vi.fn().mockResolvedValue([]), getTags: vi.fn().mockResolvedValue([]),
@@ -21,6 +23,15 @@ function deferred<T>() {
 function CompiledSection() {
   const { data } = useAsync(() => api.searchTasks({}), []);
   return <TaskOutline tasks={data ?? []} emptyMessage="Empty server view" />;
+}
+
+function BorrowedScope() {
+  const scope = useTaskCommandEligibility();
+  const [open, setOpen] = useState(true);
+  return <>
+    <button onClick={() => setOpen(false)}>Close borrowed workflow</button>
+    {open && <TaskCommandEligibilityProvider scope={scope}><span>Borrowed workflow</span></TaskCommandEligibilityProvider>}
+  </>;
 }
 
 describe("server-confirmed compiled task rows", () => {
@@ -287,6 +298,106 @@ describe("server-confirmed compiled task rows", () => {
       name: "Diese Aufgabe hat offene Teilaufgaben.",
     })).not.toBeInTheDocument();
     expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a held view decision when an unrelated borrower closes", async () => {
+    const task = makeTask({ id: 9245, title: "Borrowed scope parent" });
+    const write = deferred<typeof task>();
+    mockedApi.completeTask.mockReturnValue(write.promise);
+    renderWithProviders(
+      <InteractiveWorkItemView accessResource={{ type: "view", key: "borrowed-scope" }}
+        enabled readUnavailable={false} visibleTasks={[task]} commandTasks={new Map([[task.id, task]])}>
+        <TaskOutline tasks={[task]} emptyMessage="Empty server view" />
+        <BorrowedScope />
+      </InteractiveWorkItemView>,
+    );
+    fireEvent.click(screen.getByText(task.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "Close borrowed workflow" }));
+    await act(async () => write.reject(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required",
+      details: { taskId: task.id, transition: "complete", openChildrenCount: 1 },
+    })));
+    expect(await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toBeVisible();
+  });
+
+  it("does not revive a held view decision when its task leaves and returns", async () => {
+    const task = makeTask({ id: 9246, title: "Departing parent" });
+    const write = deferred<typeof task>();
+    mockedApi.completeTask.mockReturnValue(write.promise);
+    const resource = { type: "view" as const, key: "departing-task" };
+    const renderView = (visible: boolean) => (
+      <InteractiveWorkItemView accessResource={resource} enabled readUnavailable={false}
+        visibleTasks={visible ? [task] : []} commandTasks={new Map([[task.id, task]])}>
+        <TaskOutline tasks={visible ? [task] : []} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>
+    );
+    const view = renderWithProviders(renderView(true));
+    fireEvent.click(screen.getByText(task.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    view.rerender(renderView(false));
+    view.rerender(renderView(true));
+    await act(async () => write.reject(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required",
+      details: { taskId: task.id, transition: "complete", openChildrenCount: 1 },
+    })));
+    expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+  });
+
+  it("preserves another task's held decision when a row departs", async () => {
+    const first = makeTask({ id: 9247, title: "Departing row" });
+    const second = makeTask({ id: 9248, title: "Remaining row" });
+    const firstWrite = deferred<typeof first>();
+    const secondWrite = deferred<typeof second>();
+    mockedApi.completeTask.mockImplementation(id => id === first.id ? firstWrite.promise : secondWrite.promise);
+    const resource = { type: "view" as const, key: "independent-departure" };
+    const renderView = (tasks: typeof first[]) => (
+      <InteractiveWorkItemView accessResource={resource} enabled readUnavailable={false}
+        visibleTasks={tasks} commandTasks={new Map(tasks.map(task => [task.id, task]))}>
+        <TaskOutline tasks={tasks} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>
+    );
+    const view = renderWithProviders(renderView([first, second]));
+    for (const task of [first, second]) {
+      fireEvent.click(screen.getByText(task.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    }
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(2));
+    view.rerender(renderView([second]));
+    await act(async () => firstWrite.reject(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required",
+      details: { taskId: first.id, transition: "complete", openChildrenCount: 1 },
+    })));
+    await act(async () => secondWrite.reject(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required",
+      details: { taskId: second.id, transition: "complete", openChildrenCount: 1 },
+    })));
+    const dialog = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    expect(within(dialog).getByText(second.title)).toBeVisible();
+    expect(within(dialog).queryByText(first.title)).not.toBeInTheDocument();
+  });
+
+  it("retires a held decision when its owning view unmounts", async () => {
+    const task = makeTask({ id: 9249, title: "Unmounted view parent" });
+    const write = deferred<typeof task>();
+    mockedApi.completeTask.mockReturnValue(write.promise);
+    const resource = { type: "view" as const, key: "unmounted-view" };
+    const renderView = () => (
+      <InteractiveWorkItemView accessResource={resource} enabled readUnavailable={false}
+        visibleTasks={[task]} commandTasks={new Map([[task.id, task]])}>
+        <TaskOutline tasks={[task]} emptyMessage="Empty server view" />
+      </InteractiveWorkItemView>
+    );
+    const view = renderWithProviders(renderView());
+    fireEvent.click(screen.getByText(task.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
+    view.rerender(<div>View closed</div>);
+    view.rerender(renderView());
+    await act(async () => write.reject(Object.assign(new Error("Policy required"), {
+      status: 409, code: "descendants_policy_required",
+      details: { taskId: task.id, transition: "complete", openChildrenCount: 1 },
+    })));
+    expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
   });
 
   it("does not revive an in-flight decision after the view is denied and recovered", async () => {

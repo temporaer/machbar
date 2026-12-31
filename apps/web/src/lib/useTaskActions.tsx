@@ -82,10 +82,6 @@ export function TaskCommandEligibilityProvider({
   scope: TaskCommandEligibility | null;
   children: ReactNode;
 }) {
-  const { retirePendingDecisions } = useTaskActions();
-  useEffect(() => () => {
-    if (scope) retirePendingDecisions(scope);
-  }, [retirePendingDecisions, scope]);
   return (
     <TaskCommandEligibilityContext.Provider value={scope}>
       {children}
@@ -461,22 +457,26 @@ function useTaskActionsState() {
   const retirePendingDecisions = useCallback((
     commandEligibility: TaskCommandEligibility,
     taskId?: number,
+    decisionOwner?: symbol | null,
   ) => {
     for (const attempt of attempts.current.values()) {
       if (attempt.commandEligibilityId === commandEligibility.id &&
-        (taskId === undefined || attempt.taskId === taskId)) {
+        (taskId === undefined || attempt.taskId === taskId) &&
+        (decisionOwner === undefined || attempt.decisionOwner === decisionOwner)) {
         retireAttempt(attempt, "scope");
         if (latestPublishedAttempt.current === attempt) latestPublishedAttempt.current = null;
       }
     }
     const currentAttempt = latestPublishedAttempt.current;
     if (currentAttempt?.commandEligibilityId === commandEligibility.id &&
-      (taskId === undefined || currentAttempt.taskId === taskId)) {
+      (taskId === undefined || currentAttempt.taskId === taskId) &&
+      (decisionOwner === undefined || currentAttempt.decisionOwner === decisionOwner)) {
       retireAttempt(currentAttempt, "scope");
       latestPublishedAttempt.current = null;
     }
     setPending(current => current?.commandEligibility?.id === commandEligibility.id &&
-      (taskId === undefined || current.task.id === taskId) ? null : current);
+      (taskId === undefined || current.task.id === taskId) &&
+      (decisionOwner === undefined || current.decisionOwner === decisionOwner) ? null : current);
   }, [retireAttempt]);
   const retireOwnedDecision = useCallback((owner: symbol) => {
     for (const attempt of attempts.current.values()) {

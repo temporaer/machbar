@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { Task } from "@machbar/shared";
 import { flattenTasks, sameDecisionTree } from "../lib/taskHelpers";
 import {
@@ -46,6 +46,15 @@ function ViewChildPolicyHost({
     () => new Set(flattenTasks([...visibleTasks]).map(task => task.id)),
     [visibleTasks],
   );
+  const previousVisibleTaskIds = useRef(visibleTaskIds);
+  useLayoutEffect(() => {
+    if (eligibility) {
+      for (const id of previousVisibleTaskIds.current) {
+        if (!visibleTaskIds.has(id)) actions.retirePendingDecisions(eligibility, id, decisionOwner);
+      }
+    }
+    previousVisibleTaskIds.current = visibleTaskIds;
+  }, [actions.retirePendingDecisions, decisionOwner, eligibility, visibleTaskIds]);
   const pendingId = actions.pendingTask?.id;
   const currentTask = pendingId === undefined ? undefined : commandTasks.get(pendingId);
   const ownsDecision = actions.pendingDecisionOwner === decisionOwner &&
