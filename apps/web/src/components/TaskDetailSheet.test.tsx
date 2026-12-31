@@ -594,6 +594,63 @@ describe("TaskDetailSheet", () => {
     }));
   });
 
+  it("starts a fresh checklist after a denied write and an authorized reread", async () => {
+    const task = makeTask({ id: 522, title: "Write denied", notes: "- [ ] Current", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 }));
+    function RefreshControl() {
+      const { bump } = useRefresh();
+      return <button onClick={bump}>Refresh task</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " changed");
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.queryByLabelText(strings.title)).not.toBeInTheDocument());
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
+    const reads = mockedApi.getTask.mock.calls.length;
+    fireEvent.click(screen.getByText("Refresh task"));
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(reads));
+    mockedApi.updateTask.mockResolvedValueOnce({ ...task, notes: "- [x] Current", revision: 2 });
+    const checkbox = await screen.findByRole("checkbox");
+    await waitFor(() => expect(checkbox).toHaveAttribute("aria-disabled", "false"));
+    await userEvent.click(checkbox);
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(task.id, {
+      notes: "- [x] Current", expectedRevision: task.revision,
+    }));
+  });
+
+  it("does not recover a denied session from a read started before the denial", async () => {
+    const task = makeTask({ id: 523, title: "Pending read", notes: "- [ ] Current", revision: 1 });
+    let finishOldRead!: (value: Task) => void;
+    let finishFreshRead!: (value: Task) => void;
+    mockedApi.getTask.mockResolvedValueOnce(task)
+      .mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishFreshRead = resolve; }))
+      .mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 }));
+    function RefreshControl() {
+      const { bump } = useRefresh();
+      return <button onClick={bump}>Refresh task</button>;
+    }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " changed");
+    fireEvent.click(screen.getByText("Refresh task"));
+    await waitFor(() => expect(finishOldRead).toBeDefined());
+    await userEvent.click(screen.getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.queryByLabelText(strings.title)).not.toBeInTheDocument());
+    await act(async () => { finishOldRead(task); });
+    await waitFor(() => expect(finishFreshRead).toBeDefined());
+    expect(screen.getByRole("checkbox")).toHaveAttribute("aria-disabled", "true");
+    await act(async () => { finishFreshRead(task); });
+    await waitFor(() => expect(screen.getByRole("checkbox")).toHaveAttribute("aria-disabled", "false"));
+  });
+
   it("guards replacement during a pending text save and retains both drafts after failure", async () => {
     const first = makeTask({ id: 518, title: "First task", notes: "Original notes" });
     const second = makeTask({ id: 519, title: "Second task" });

@@ -347,7 +347,7 @@ function TaskDetailSheetContent() {
   const decisionOwner = useChildPolicyOwner();
 
   const {
-    data: loadedTask,
+    data: taskRead,
     loading,
     refreshing,
     error,
@@ -356,8 +356,11 @@ function TaskDetailSheetContent() {
   } = useAsync(
     async (signal) => {
       if (!openTaskId) return null;
+      const retiredSession = detailEditSessionRef.current;
+      const recoveredSessionId = retiredSession?.retired ? retiredSession.sessionId : null;
       try {
-        return await api.getTask(openTaskId);
+        const task = await api.getTask(openTaskId);
+        return { task, recoveredSessionId };
       } catch (cause) {
         const session = detailEditSessionRef.current;
         const sessionId = session?.sessionId;
@@ -374,12 +377,14 @@ function TaskDetailSheetContent() {
     [openTaskId, taskWorkflow.detailOpeningId, currentMemberId],
     openTaskId !== null ? { type: "task", taskId: openTaskId } : undefined,
   );
-  const task = loadedTask;
+  const task = taskRead?.task ?? null;
+  const loadedTask = task;
   const detailEditSession = useTaskDetailEditingSession({
     taskId: openTaskId,
     openingId: taskWorkflow.detailOpeningId ?? 0,
     memberId: currentMemberId,
     readRevision: task?.id === openTaskId ? task.revision : null,
+    recoveredSessionId: taskRead?.recoveredSessionId ?? null,
   });
   detailEditSessionRef.current = detailEditSession;
   const currentTaskRef = useRef(task);
