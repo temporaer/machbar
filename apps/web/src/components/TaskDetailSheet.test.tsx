@@ -191,7 +191,7 @@ describe("TaskDetailSheet", () => {
     );
     const old = result.current.sessionId!;
     act(() => result.current.retire(old));
-    for (const owner of ["title", "notes", "attachment", "checklist", undefined]) {
+    for (const owner of ["title", "notes", "attachment", "checklist", undefined] as const) {
       expect(result.current.begin(owner)).toBeNull();
     }
     rerender({ recoveredSessionId: Symbol("older read"), readRevision: 2 });

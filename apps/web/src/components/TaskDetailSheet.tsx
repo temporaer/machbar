@@ -439,13 +439,13 @@ function TaskDetailSheetContent() {
       if (titleEditing && titleDraft === textFieldsBaseline.title &&
         titleDraftCapturedValueRef.current === textFieldsBaseline.title &&
         !detailEditSession.isDraftConflicted("title") &&
-        detailEditSession.rebaseDraftToRead("title", { title: nextBaseline.title })) {
+        detailEditSession.rebaseDraftToRead("title", nextBaseline.title)) {
         titleDraftCapturedValueRef.current = nextBaseline.title;
       }
       if (notesEditing && notesDraft === textFieldsBaseline.notes &&
         notesDraftCapturedValueRef.current === textFieldsBaseline.notes &&
         !detailEditSession.isDraftConflicted("notes") &&
-        detailEditSession.rebaseDraftToRead("notes", { notes: nextBaseline.notes })) {
+        detailEditSession.rebaseDraftToRead("notes", nextBaseline.notes)) {
         notesDraftCapturedValueRef.current = nextBaseline.notes;
       }
     }
@@ -502,7 +502,7 @@ function TaskDetailSheetContent() {
   useEffect(() => {
     if (!task || !focusField) return;
     if (focusField === "title" && !titleEditing) {
-      if (!detailEditSession.begin("title", { title: task.title })) {
+      if (!detailEditSession.begin("title", task.title)) {
         clearFocusField();
         return;
       }
@@ -511,7 +511,7 @@ function TaskDetailSheetContent() {
       return;
     }
     if (focusField === "notes" && !notesEditing) {
-      if (!detailEditSession.begin("notes", { notes: task.notes ?? "" })) {
+      if (!detailEditSession.begin("notes", task.notes ?? "")) {
         clearFocusField();
         return;
       }
@@ -623,13 +623,13 @@ function TaskDetailSheetContent() {
     const owner = checklistValue !== undefined ? "checklist" : field;
     if (detailEditSession.isDraftConflicted(owner)) {
       if (checklistValue !== undefined || textConflictState(field) !== "compatible" ||
-        !detailEditSession.rebaseDraftToRead(owner)) return null;
+        !detailEditSession.rebaseDraftToRead(field)) return null;
     }
     const value = field === "title" ? titleDraft.trim() : checklistValue ?? notesDraft;
     if (field === "title" && !value) return null;
     const dirty = checklistValue !== undefined || (field === "title" ? titleDirty : notesDirty);
     if (!dirty) return detailEditSession.lastReceipt(field) ?? null;
-    if (checklistValue !== undefined && !detailEditSession.begin(owner, { notes: task.notes })) return null;
+    if (checklistValue !== undefined && !detailEditSession.begin(owner)) return null;
     const sessionId = detailEditSession.sessionId;
     if (!sessionId) return null;
     const capturedValue = checklistValue !== undefined ? task.notes : field === "title"
@@ -645,13 +645,6 @@ function TaskDetailSheetContent() {
         taskActions.update({ ...task, revision: expectedRevision }, { [field]: value }, true),
         (updated) => updated[field] === value,
         explicitRevision,
-        (owner, baseline, updated) => {
-          if (!baseline || typeof baseline !== "object") return false;
-          const snapshot = baseline as { title?: string; notes?: string };
-          if (owner === "title" && typeof snapshot.title === "string") return updated.title === snapshot.title;
-          if (owner === "notes" && typeof snapshot.notes === "string") return updated.notes === snapshot.notes;
-          return false;
-        },
       );
       if ((result.kind !== "committed" && result.kind !== "unchanged") || result.receipt.sessionId !== sessionId ||
         detailEditSessionRef.current?.sessionId !== sessionId) return null;
@@ -1003,7 +996,7 @@ function TaskDetailSheetContent() {
                     label={strings.edit}
                     disabled={readOnlyInspection || detailEditSession.retired}
                     onClick={() => {
-                      if (!detailEditSession.begin("title", { title: titleDraft })) return;
+                      if (!detailEditSession.begin("title", titleDraft)) return;
                       titleDraftCapturedValueRef.current = titleDraft;
                       setTitleEditing(true);
                     }}
@@ -1269,7 +1262,7 @@ function TaskDetailSheetContent() {
                   disabled={readOnlyInspection || taskActions.isPending(task.id) || detailEditSession.retired}
                   onClick={() => {
                     if (!readOnlyInspection) {
-                      if (!detailEditSession.begin("notes", { notes: notesDraft })) return;
+                      if (!detailEditSession.begin("notes", notesDraft)) return;
                       notesDraftCapturedValueRef.current = notesDraft;
                       setNotesEditing(true);
                     }
@@ -1624,7 +1617,7 @@ function TaskDetailSheetContent() {
           if (previousRevision !== null && source.revision > previousRevision) {
             session.endDraft("attachment");
           }
-          const draft = session.begin("attachment", { notes: source.notes });
+          const draft = session.begin("attachment");
           if (!draft || draft.revision !== source.revision) return false;
           const nextNotes = appendTextBlock(source.notes, markdown);
           setSaveError(null);
@@ -1632,13 +1625,6 @@ function TaskDetailSheetContent() {
             const result = await session.commit("attachment", (expectedRevision) =>
               taskActions.update({ ...source, revision: expectedRevision }, { notes: nextNotes }, true),
               (updated) => updated.notes === nextNotes,
-              undefined,
-              (owner, baseline, updated) => {
-                if (!baseline || typeof baseline !== "object") return false;
-                const snapshot = baseline as { title?: string };
-                if (owner === "title" && typeof snapshot.title === "string") return updated.title === snapshot.title;
-                return false;
-              },
             );
             if ((result.kind === "committed" || result.kind === "unchanged") &&
               opening === contentOpeningRef.current && isCurrentOpening()) {

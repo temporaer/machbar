@@ -11,14 +11,14 @@ describe("task detail draft provenance", () => {
         taskId: 7, openingId: 1, memberId: 1, readRevision: 1,
       }));
       act(() => {
-        result.current.begin("title", { title: "Original title" });
-        result.current.begin("notes", { notes: "Original notes" });
+        result.current.begin("title", "Original title");
+        result.current.begin("notes", "Original notes");
       });
       const write = vi.fn(async (revision: number) => ({
         id: 7, revision: revision + 1, title: "Original title", notes: "Original notes",
       }));
       await act(async () => {
-        await result.current.commit(field, write, undefined, 2, () => true);
+        await result.current.commit(field, write, undefined, 2);
       });
       expect(write).toHaveBeenCalledWith(2);
       expect(result.current.revisionForDraft(sibling)).toBe(1);
@@ -30,17 +30,18 @@ describe("task detail draft provenance", () => {
       taskId: 7, openingId: 1, memberId: 1, readRevision: 1,
     }));
     act(() => {
-      result.current.begin("title", { title: "Original title" });
-      result.current.begin("notes", { notes: "Original notes" });
+      result.current.begin("title", "Original title");
+      result.current.begin("notes", "Original notes");
     });
     await act(async () => {
       await result.current.commit("title", async (revision) => ({
-        id: 7, revision: revision + 1, notes: "Original notes",
-      }), undefined, undefined, (owner, baseline, value) =>
-        owner === "notes" && (baseline as { notes: string }).notes === value.notes);
+        id: 7, revision: revision + 1, title: "Changed title", notes: "Original notes",
+      }));
     });
     expect(result.current.revisionForDraft("notes")).toBe(2);
-    const writeNotes = vi.fn(async (revision: number) => ({ id: 7, revision: revision + 1 }));
+    const writeNotes = vi.fn(async (revision: number) => ({
+      id: 7, revision: revision + 1, title: "Changed title", notes: "Changed notes",
+    }));
     await act(async () => { await result.current.commit("notes", writeNotes); });
     expect(writeNotes).toHaveBeenCalledWith(2);
   });
@@ -53,16 +54,15 @@ describe("task detail draft provenance", () => {
       { initialProps: { revision: 1 } },
     );
     act(() => {
-      result.current.begin("title", { title: "Original title" });
-      result.current.begin("notes", { notes: "Original notes" });
+      result.current.begin("title", "Original title");
+      result.current.begin("notes", "Original notes");
     });
     rerender({ revision: 2 });
-    act(() => { expect(result.current.rebaseDraftToRead("notes", { notes: "Original notes" })).toBe(true); });
+    act(() => { expect(result.current.rebaseDraftToRead("notes", "Original notes")).toBe(true); });
     await act(async () => {
       await result.current.commit("title", async (revision) => ({
-        id: 7, revision: revision + 1, notes: "Original notes",
-      }), undefined, 2, (owner, baseline, value) =>
-        owner === "notes" && (baseline as { notes: string }).notes === value.notes);
+        id: 7, revision: revision + 1, title: "Changed title", notes: "Original notes",
+      }), undefined, 2);
     });
     expect(result.current.revisionForDraft("notes")).toBe(3);
   });
@@ -72,15 +72,64 @@ describe("task detail draft provenance", () => {
       taskId: 7, openingId: 1, memberId: 1, readRevision: 1,
     }));
     act(() => {
-      result.current.begin("title", { title: "Original title" });
-      result.current.begin("notes", { notes: "Original notes" });
+      result.current.begin("title", "Original title");
+      result.current.begin("notes", "Original notes");
     });
     await act(async () => {
       await result.current.commit("title", async (revision) => ({
-        id: 7, revision: revision + 1, notes: "Changed notes",
-      }), undefined, undefined, (owner, baseline, value) =>
-        owner === "notes" && (baseline as { notes: string }).notes === value.notes);
+        id: 7, revision: revision + 1, title: "Changed title", notes: "Changed notes",
+      }));
     });
+    expect(result.current.revisionForDraft("notes")).toBe(1);
+  });
+
+  it.each(["checklist", "attachment"] as const)(
+    "keeps title provenance through a confirmed %s one-shot without promoting changed notes",
+    async (operation) => {
+      const { result } = renderHook(() => useTaskDetailEditingSession({
+        taskId: 7, openingId: 1, memberId: 1, readRevision: 1,
+      }));
+      act(() => {
+        result.current.begin("title", "Original title");
+        result.current.begin("notes", "Original notes");
+        result.current.begin(operation);
+      });
+      await act(async () => {
+        await result.current.commit(operation, async (revision) => ({
+          id: 7, revision: revision + 1, title: "Original title", notes: "Updated notes",
+        }));
+      });
+      expect(result.current.revisionForDraft("title")).toBe(2);
+      expect(result.current.revisionForDraft("notes")).toBe(1);
+      act(() => result.current.endDraft(operation));
+      expect(result.current.revisionForDraft("title")).toBe(2);
+    },
+  );
+
+  it("does not advance a sibling after an unconfirmed or retired write", async () => {
+    const { result } = renderHook(() => useTaskDetailEditingSession({
+      taskId: 7, openingId: 1, memberId: 1, readRevision: 1,
+    }));
+    act(() => {
+      result.current.begin("title", "Original title");
+      result.current.begin("notes", "Original notes");
+    });
+    await act(async () => {
+      expect((await result.current.commit("title", async () => undefined)).kind).toBe("unconfirmed");
+    });
+    expect(result.current.revisionForDraft("notes")).toBe(1);
+    let finish!: (value: { id: number; revision: number; title: string; notes: string }) => void;
+    const pending = new Promise<{ id: number; revision: number; title: string; notes: string }>(
+      (resolve) => { finish = resolve; },
+    );
+    let outcome: string | undefined;
+    await act(async () => {
+      const save = result.current.commit("title", () => pending);
+      result.current.retire(result.current.sessionId!);
+      finish({ id: 7, revision: 2, title: "Changed title", notes: "Original notes" });
+      outcome = (await save).kind;
+    });
+    expect(outcome).toBe("retired");
     expect(result.current.revisionForDraft("notes")).toBe(1);
   });
 });
