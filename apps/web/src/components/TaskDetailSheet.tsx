@@ -313,7 +313,11 @@ function TaskDetailSheetContent() {
   const [titleEditing, setTitleEditing] = useState(false);
   const [notesEditing, setNotesEditing] = useState(false);
   const [appendHeader, setAppendHeader] = useState<HTMLElement | null>(null);
-  const [attachmentOpen, setAttachmentOpen] = useState(false);
+  const [attachmentOpening, setAttachmentOpening] = useState<{
+    taskId: number;
+    openingId: number | null;
+    memberId: number | null;
+  } | null>(null);
   const [lifecycleOpen, setLifecycleOpen] = useState(false);
   const statusActionsId = useId();
   const [deleting, setDeleting] = useState(false);
@@ -376,6 +380,8 @@ function TaskDetailSheetContent() {
   }, [task, setPendingPaymentExit]);
   const currentDetailOpeningRef = useRef(taskWorkflow.detailOpeningId);
   currentDetailOpeningRef.current = taskWorkflow.detailOpeningId;
+  const currentMemberIdRef = useRef(currentMemberId);
+  currentMemberIdRef.current = currentMemberId;
   const contentOpeningRef = useRef(0);
   useEffect(() => {
     contentOpeningRef.current += 1;
@@ -429,7 +435,7 @@ function TaskDetailSheetContent() {
       setNotesDraft("");
       setTitleEditing(false);
       setNotesEditing(false);
-      setAttachmentOpen(false);
+      setAttachmentOpening(null);
       setLifecycleOpen(false);
       setConfirmingDelete(false);
       return;
@@ -441,7 +447,7 @@ function TaskDetailSheetContent() {
       setSaveError(null);
       setTitleEditing(false);
       setNotesEditing(false);
-      setAttachmentOpen(false);
+      setAttachmentOpening(null);
       setLifecycleOpen(false);
       setDeleting(false);
     }
@@ -514,7 +520,7 @@ function TaskDetailSheetContent() {
       return;
     }
     if (focusField === "attachment") {
-      setAttachmentOpen(true);
+      setAttachmentOpening({ taskId: task.id, openingId: taskWorkflow.detailOpeningId, memberId: currentMemberId });
       clearFocusField();
       return;
     }
@@ -872,7 +878,9 @@ function TaskDetailSheetContent() {
                   label: task.additionalNextAction ? strings.unmarkAdditionalNextAction : strings.markAdditionalNextAction,
                   onClick: () => { void dispatchCommand({ type: "task.toggleAdditionalNextAction", task }); },
                 }] : []),
-                { key: "attachment", icon: "attachment", label: strings.attach, onClick: () => setAttachmentOpen(true) },
+                { key: "attachment", icon: "attachment", label: strings.attach, onClick: () => setAttachmentOpening({
+                  taskId: task.id, openingId: taskWorkflow.detailOpeningId, memberId: currentMemberId,
+                }) },
                 { key: "delete", icon: "discard", label: strings.delete, danger: true,
                   onClick: () => taskWorkflow.requestDetailExit(() => setConfirmingDelete(true)) },
               ]}>
@@ -1565,15 +1573,21 @@ function TaskDetailSheetContent() {
         />
       ) : null}
     </BottomSheet>
-    {attachmentOpen && task ? (
+    {attachmentOpening && task && attachmentOpening.taskId === task.id &&
+      attachmentOpening.openingId === taskWorkflow.detailOpeningId &&
+      attachmentOpening.memberId === currentMemberId ? (
       <MarkdownAttachmentSheet
-        key={task.id}
+        key={`${attachmentOpening.openingId}:${task.id}:${currentMemberId}`}
         onClose={() => {
           detailEditSession.endDraft("attachment");
-          setAttachmentOpen(false);
+          setAttachmentOpening(current => current === attachmentOpening ? null : current);
         }}
         onInsert={async (markdown) => {
           const opening = contentOpeningRef.current;
+          const isCurrentOpening = () => currentDetailOpeningRef.current === attachmentOpening.openingId &&
+            currentMemberIdRef.current === attachmentOpening.memberId &&
+            currentTaskRef.current?.id === attachmentOpening.taskId;
+          if (!isCurrentOpening()) return false;
           if (notesEditing) {
             notesRef.current?.insertMarkdown(markdown);
             return true;
@@ -1606,7 +1620,8 @@ function TaskDetailSheetContent() {
                 return false;
               },
             );
-            if ((result.kind === "committed" || result.kind === "unchanged") && opening === contentOpeningRef.current) {
+            if ((result.kind === "committed" || result.kind === "unchanged") &&
+              opening === contentOpeningRef.current && isCurrentOpening()) {
               session.endDraft("attachment");
               const updated = result.value;
               const text = newerQueryText(updated) ?? textFieldsSnapshot(updated);
@@ -1616,8 +1631,8 @@ function TaskDetailSheetContent() {
             }
             return false;
           } catch (cause) {
-            if (opening !== contentOpeningRef.current) throw cause;
-            if (isReadAccessError(cause)) setAttachmentOpen(false);
+            if (opening !== contentOpeningRef.current || !isCurrentOpening()) throw cause;
+            if (isReadAccessError(cause)) setAttachmentOpening(null);
             if (isStaleWriteConflict(cause)) reload();
             setSaveError(localizedErrorMessage(cause, strings));
             throw cause;
