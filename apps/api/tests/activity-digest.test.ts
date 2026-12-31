@@ -394,6 +394,34 @@ describe("activity digest", () => {
     expect(entry.actor?.name).toBe("Sarah");
   });
 
+  it("does not reveal a private task referenced by a visible unlock event", () => {
+    const viewer = member("Viewer");
+    const other = member("Other");
+    const parent = insertTestTask(ctx.handle.db, { title: "Shared" });
+    const hidden = insertTestTask(ctx.handle.db, {
+      title: "Private", status: "actionable", privacyOwnerMemberId: other.id,
+      ownerMemberId: viewer.id, ownerInheritanceMode: "explicit",
+    });
+    const visible = insertTestTask(ctx.handle.db, {
+      title: "Visible", status: "actionable",
+      ownerMemberId: viewer.id, ownerInheritanceMode: "explicit",
+    });
+    getActivityDigest(ctx.handle.db, viewer.id);
+    ctx.handle.db.insert(schema.activityEvents).values({
+      kind: "task_status_changed", entityType: "task", entityId: parent.id,
+      entityTitle: parent.title, actorMemberId: other.id,
+      metadata: {
+        scope: "household", affectedWorkItemId: parent.id,
+        newlyExecutableTaskIds: [hidden.id, visible.id],
+        previousStatus: "actionable", nextStatus: "done",
+      },
+    }).run();
+
+    const entries = getActivityDigest(ctx.handle.db, viewer.id).entries;
+    expect(entries.some((entry) => entry.primary?.id === hidden.id)).toBe(false);
+    expect(entries.some((entry) => entry.kind === "task_executable" && entry.primary?.id === visible.id)).toBe(true);
+  });
+
   it("prefers one wait-resolution outcome when a wait makes a task executable", () => {
     const viewer = member("Hannes");
     const sarah = member("Sarah");
