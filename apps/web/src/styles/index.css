@@ -4516,8 +4516,7 @@ details[open] > .disclosure-summary::after {
   white-space: nowrap;
 }
 
-.sepa-transfer-details > summary,
-.sepa-transfer-capture > summary {
+.sepa-transfer-details > summary {
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -4548,11 +4547,6 @@ details[open] > .disclosure-summary::after {
   overflow-wrap: anywhere;
 }
 
-.sepa-transfer-fields {
-  display: grid;
-  gap: 10px;
-}
-
 .sepa-code-content {
   display: grid;
   justify-items: center;
@@ -4566,16 +4560,6 @@ details[open] > .disclosure-summary::after {
   height: auto;
   image-rendering: pixelated;
   background: #fff;
-}
-
-@media (min-width: 42rem) {
-  .sepa-transfer-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .sepa-transfer-fields > :last-child {
-    grid-column: 1 / -1;
-  }
 }
 
 .material-card {

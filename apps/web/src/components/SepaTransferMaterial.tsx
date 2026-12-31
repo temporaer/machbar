@@ -109,21 +109,16 @@ export function SepaTransferMaterial({
     [transfer],
   );
   const payloadToken = useMemo(() => ({}), [payload, readUncertain]);
-  const currentPayloadToken = useRef(payloadToken);
-  currentPayloadToken.current = payloadToken;
-  const active = useRef(false);
+  const currentPayloadToken = useRef<typeof payloadToken | null>(null);
   useLayoutEffect(() => {
-    active.current = true;
-    return () => { active.current = false; };
-  }, []);
-  useEffect(() => {
+    currentPayloadToken.current = payloadToken;
     setCopied(null);
-  }, [readUncertain]);
-  useEffect(() => {
-    setCodeUrl(null);
+    setError(null);
+    return () => { currentPayloadToken.current = null; };
+  }, [payloadToken]);
+  useLayoutEffect(() => {
     setCodeOpen(false);
     setDetailsOpen(false);
-    setCopied(null);
   }, [payload]);
   useEffect(() => {
     let active = true;
@@ -142,13 +137,13 @@ export function SepaTransferMaterial({
   }, [codeOpen, payload, readUncertain, strings]);
 
   const copy = async (field: NonNullable<typeof copied>, value: string) => {
-    const token = payloadToken;
+    setError(null);
     setCopied(null);
     try {
       await navigator.clipboard.writeText(value);
-      if (active.current && currentPayloadToken.current === token) setCopied(field);
+      if (currentPayloadToken.current === payloadToken) setCopied(field);
     } catch {
-      if (active.current && currentPayloadToken.current === token) setError(strings.sepaCopyError);
+      if (currentPayloadToken.current === payloadToken) setError(strings.sepaCopyError);
     }
   };
   const amount = transfer != null && payload ? euroAmount(transfer.amountCents, locale) : "";
@@ -161,9 +156,9 @@ export function SepaTransferMaterial({
       </div>
       {readUncertain ? (
         <p>{strings.sepaReadUncertain}</p>
-      ) : transfer != null && !payload ? (
+      ) : !payload ? (
         <p role="alert" className="capture-error">{strings.sepaInvalidStored}</p>
-      ) : transfer != null ? (
+      ) : (
         <>
           <div className="sepa-transfer-summary">
             <span>{transfer.recipient}</span>
@@ -207,9 +202,9 @@ export function SepaTransferMaterial({
               {strings.sepaShowCode}
             </button>
             <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => {
-              const exportToken = payloadToken;
+              setError(null);
               void exportPng(transfer).then((blob) => {
-                if (!active.current || currentPayloadToken.current !== exportToken) return;
+                if (currentPayloadToken.current !== payloadToken) return;
                 const url = URL.createObjectURL(blob);
                 const anchor = document.createElement("a");
                 const name = transfer.recipient.normalize("NFKD")
@@ -222,14 +217,14 @@ export function SepaTransferMaterial({
                 anchor.click();
                 window.setTimeout(() => URL.revokeObjectURL(url), 1000);
               }).catch((cause: unknown) => {
-                if (active.current && currentPayloadToken.current === exportToken) setError(localizedErrorMessage(cause, strings));
+                if (currentPayloadToken.current === payloadToken) setError(localizedErrorMessage(cause, strings));
               });
             }}>
               {strings.sepaDownloadPng}
             </button>
           </div>
         </>
-      ) : null}
+      )}
       {error ? <p role="alert" className="capture-error">{error}</p> : null}
       {codeOpen && payload && !readUncertain ? (
         <BottomSheet
@@ -241,10 +236,10 @@ export function SepaTransferMaterial({
             <p>{strings.sepaCodeInstructions}</p>
             {codeError ? <p role="alert" className="capture-error">{codeError}</p> : codeUrl?.payload === payload ? <img src={codeUrl.url} alt={strings.sepaCodeAlt} /> : <p role="status">{strings.loading}</p>}
             <dl>
-              <div><dt>{strings.sepaRecipient}</dt><dd>{transfer?.recipient}</dd></div>
-              <div><dt>{strings.sepaIban}</dt><dd>{transfer?.iban}</dd></div>
+              <div><dt>{strings.sepaRecipient}</dt><dd>{transfer.recipient}</dd></div>
+              <div><dt>{strings.sepaIban}</dt><dd>{transfer.iban}</dd></div>
               <div><dt>{strings.sepaAmount}</dt><dd>{amount}</dd></div>
-              {transfer?.remittance ? <div><dt>{strings.sepaRemittance}</dt><dd>{transfer.remittance}</dd></div> : null}
+              {transfer.remittance ? <div><dt>{strings.sepaRemittance}</dt><dd>{transfer.remittance}</dd></div> : null}
             </dl>
             <button type="button" className="btn" onClick={() => setCodeOpen(false)}>{strings.close}</button>
           </div>

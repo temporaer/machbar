@@ -2,6 +2,7 @@ import type { AvailabilityRule, TaskKind, TaskStatus, WorkItemScope } from "@mac
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { getDirectChildren } from "../repo/treeRepo.js";
+import { assertTreePrivacy } from "./treePrivacy.js";
 
 type TaskRowInput = {
   parentId: number | null;
@@ -82,5 +83,6 @@ export function insertTaskRow(db: Db, input: TaskRowInput) {
     additionalNextAction: input.additionalNextAction ?? false,
     position: input.position ?? nextTaskPosition(db, input.parentId),
   }).returning().get();
+  if (input.parentId !== null || input.privacyOwnerMemberId !== undefined) assertTreePrivacy(db, row.id);
   return row;
 }

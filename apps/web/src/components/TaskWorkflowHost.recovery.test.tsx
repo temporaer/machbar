@@ -170,6 +170,46 @@ describe("TaskWorkflowHost opening recovery", () => {
     expect(complete).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves checks but requires a new policy after the descendant tree changes", async () => {
+    const initial = { ...detail(), children: [makeTask({ id: 733, parentTaskId: 731 })] };
+    const read = vi.spyOn(api, "getTask").mockResolvedValue(initial);
+    const complete = vi.spyOn(api, "completeTask");
+    renderWithProviders(<Controls />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open completion" }));
+    await user.click(await screen.findByRole("checkbox", { name: "Protected criterion" }));
+    const submit = screen.getByRole("button", { name: "Aufgabe abschließen" });
+    expect(submit).toBeDisabled();
+    const choice = screen.getByRole("radio", { name: /Teilaufgaben ebenfalls erledigen/ });
+    await user.click(choice);
+    expect(submit).toBeEnabled();
+    read.mockResolvedValue({ ...initial, children: [makeTask({ id: 734, parentTaskId: 731 })] });
+    await user.click(screen.getByRole("button", { name: "Refresh task" }));
+    await waitFor(() => expect(choice).not.toBeChecked());
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    expect(submit).toBeDisabled();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("keeps stale continuation feedback visible while requiring fresh criteria confirmation", async () => {
+    vi.spyOn(api, "getTask").mockResolvedValueOnce(detail()).mockResolvedValue(detail(2));
+    const complete = vi.spyOn(api, "completeTask")
+      .mockRejectedValueOnce(new ApiError(409, "Policy required", "descendants_policy_required", {
+        taskId: 731, transition: "complete", openChildrenCount: 1,
+      }))
+      .mockRejectedValueOnce(new ApiError(409, "Stale", "stale_write_conflict"));
+    renderWithProviders(<Controls />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open completion" }));
+    await user.click(await screen.findByRole("checkbox", { name: "Protected criterion" }));
+    await user.click(screen.getByRole("button", { name: "Aufgabe abschließen" }));
+    await user.click(await screen.findByRole("button", { name: /Teilaufgaben ebenfalls erledigen/ }));
+    await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Aufgabe abschließen" })).toBeDisabled();
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps checked criteria and resolves a server-required child policy in the current workflow", async () => {
     const withChild = {
       ...detail(),

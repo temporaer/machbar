@@ -574,6 +574,8 @@ describe("AI work refinement proposals", () => {
     const task = createTask(ctx.handle.db, { title: "Obsolete", status: "actionable" });
     const visible = createChildTask(ctx.handle.db, task.id, { title: "Visible" });
     const hidden = insertTestTask(ctx.handle.db, { title: "Private", taskKind: "action", parentTaskId: task.id, privacyOwnerMemberId: other.id });
+    const inaccessible = insertTestTask(ctx.handle.db, { title: "Other work", parentTaskId: task.id, scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+    const detached = insertTestTask(ctx.handle.db, { title: "Outside snapshot", parentTaskId: inaccessible.id });
     const snapshot = buildRefinementSnapshot(ctx.handle.db, "task", task.id, null).snapshot;
     const id = randomUUID();
     const proposal = { intent: "improve", summary: "Cancel", disposition: "changes", question: null, changes: [{ kind: "cancel_task", targetId: task.id, descendantsPolicy: "cancel_children", rationale: "Obsolete.", accepted: true }] };
@@ -582,6 +584,7 @@ describe("AI work refinement proposals", () => {
     applyWorkRefinement(ctx.handle.db, id, null, 1, {});
     expect(getTaskOrThrow(ctx.handle.db, visible.id).status).toBe("cancelled");
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, hidden.id)).get()).toEqual(before);
+    expect(getTaskOrThrow(ctx.handle.db, detached.id)).toMatchObject({ status: "actionable", revision: detached.revision });
   });
 
   it("rejects a cancellation when a descendant changed after the reviewed snapshot", () => {

@@ -6,7 +6,7 @@ import { createProject } from "../src/domain/storyCrud.js";
 import { createChildTask, createTask } from "../src/domain/taskCrud.js";
 import { searchTaskRecords, searchTasks } from "../src/domain/search.js";
 import { ACTIVITY_ACTOR_HEADER, type SearchFilters } from "@machbar/shared";
-import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
+import { closeTestContext, createTestContext, insertTestTask, type TestContext } from "./helpers.js";
 
 describe("search task projection", () => {
   let ctx: TestContext;
@@ -133,7 +133,9 @@ describe("search task projection", () => {
     }).returning().get();
     ctx.handle.db.insert(schema.workItemTags)
       .values({ workItemId: nestedActiveProject.id, tagId: inheritedTag.id }).run();
-    const nestedProjectTask = createTask(ctx.handle.db, {
+    const nestedProjectTask = insertTestTask(ctx.handle.db, {
+      scope: "work",
+      ownerInheritanceMode: "inherit",
       projectId: nestedActiveProject.id,
       title: "Boundary nested task",
       status: "actionable",

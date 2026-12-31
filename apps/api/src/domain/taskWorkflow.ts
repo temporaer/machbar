@@ -36,7 +36,7 @@ export function acknowledgeTaskReview(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, id);
+    const task = getTaskOrThrow(txDb, id, context);
     assertActionTask(task, "acknowledgeTaskReview");
     assertExpectedRevision("task", id, task.revision, expectedRevision);
     const updated = tx
@@ -48,7 +48,7 @@ export function acknowledgeTaskReview(
       .where(eq(schema.workItems.id, id))
       .returning()
       .get();
-    const returned = getTaskOrThrow(txDb, id);
+    const returned = getTaskOrThrow(txDb, id, context);
     recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "task_updated",
@@ -94,12 +94,12 @@ export function completeTask(
   expectedRevision?: number,
   criteriaToCheck: readonly number[] = [],
 ) {
-  const current = getTaskOrThrow(db, id);
+  const current = getTaskOrThrow(db, id, context);
   assertActionTask(current, "complete");
   if (current.repeatAfterDays !== null) {
     return db.transaction((tx) => {
       const txDb = tx as unknown as Db;
-      const task = getTaskOrThrow(txDb, id);
+      const task = getTaskOrThrow(txDb, id, context);
       assertExpectedRevision("task", id, task.revision, expectedRevision);
       if (task.status !== "done") checkCriteriaForCompletion(txDb, id, criteriaToCheck, context);
       return updateTask(txDb, id, { status: "done", completedOn, expectedRevision: task.revision }, context);
@@ -107,7 +107,7 @@ export function completeTask(
   }
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, id);
+    const task = getTaskOrThrow(txDb, id, context);
     assertExpectedRevision("task", id, task.revision, expectedRevision);
     if (task.status !== "done") checkCriteriaForCompletion(txDb, id, criteriaToCheck, context);
     const graphBefore = Graph.load(txDb);
@@ -199,7 +199,7 @@ export function completeTask(
           .run();
       }
     }
-    const updated = getTaskOrThrow(txDb, id);
+    const updated = getTaskOrThrow(txDb, id, context);
     closePendingResponsibilityHandoffs(txDb, "task", [id, ...(descendantsPolicy && descendantsPolicy !== "leave_open" ? openChildren.map((child) => child.id) : [])], actor(context));
     const graphAfter = Graph.load(txDb);
     const newlyExecutable = dependentTaskIds
@@ -270,7 +270,7 @@ export function cancelTask(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, id);
+    const task = getTaskOrThrow(txDb, id, context);
     assertActionTask(task, "cancel");
     assertExpectedRevision("task", id, task.revision, expectedRevision);
     const projectHadNextAction =
@@ -356,7 +356,7 @@ export function cancelTask(
           .run();
       }
     }
-    const updated = getTaskOrThrow(txDb, id);
+    const updated = getTaskOrThrow(txDb, id, context);
     closePendingResponsibilityHandoffs(txDb, "task", [id, ...(descendantsPolicy && descendantsPolicy !== "leave_open" ? openChildren.map((child) => child.id) : [])], actor(context));
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
@@ -426,7 +426,7 @@ export function reopenTask(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, id);
+    const task = getTaskOrThrow(txDb, id, context);
     assertActionTask(task, "reopen");
     assertExpectedRevision("task", id, task.revision, expectedRevision);
     if (task.status === "actionable") return task;
@@ -441,7 +441,7 @@ export function reopenTask(
       })
       .where(eq(schema.workItems.id, id))
       .run();
-    const updated = getTaskOrThrow(txDb, id);
+    const updated = getTaskOrThrow(txDb, id, context);
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "task_status_changed",

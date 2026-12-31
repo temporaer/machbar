@@ -22,6 +22,7 @@ import { getTaskOrThrow, nextPositionForGroup } from "./taskCrud.js";
 import { Graph } from "./graph.js";
 import { insertTaskRow, storedTaskStatus } from "./taskRowInsert.js";
 import { assertHierarchySnapshot } from "./structuralMoves.js";
+import { assertTreePrivacy } from "./treePrivacy.js";
 import { getAncestorIds } from "../repo/treeRepo.js";
 import { assertAcceptanceCriteriaChecked } from "./acceptanceCriteria.js";
 import {
@@ -117,6 +118,7 @@ export function convertTaskToStoryInTransaction(
 ) {
     const task = getTaskOrThrow(txDb, taskId);
     assertExpectedRevision("task", taskId, task.revision, input.expectedRevision);
+    assertTreePrivacy(txDb, taskId);
     const reject = (
       reason: TaskToStoryInvalidReason,
       message: string,
@@ -474,6 +476,7 @@ export function convertTaskToStoryInTransaction(
       entityId: project.id,
       personalEligible: true,
     });
+    assertTreePrivacy(txDb, project.id);
     return project;
 }
 
@@ -499,6 +502,7 @@ export function convertStoryToTask(
       project.revision,
       input.expectedRevision,
     );
+    assertTreePrivacy(txDb, projectId);
     const descendants = repoGetDescendantIds(txDb, projectId);
     if (input.expectedHierarchyRevisions) assertHierarchySnapshot(txDb, [projectId, ...descendants, ...getAncestorIds(txDb, projectId)], input.expectedHierarchyRevisions);
     const nestedProject = descendants.length > 0
@@ -614,6 +618,7 @@ export function convertStoryToTask(
       taskId: task.id,
       metadata: { changedFields: ["role"] },
     });
+    assertTreePrivacy(txDb, task.id);
     return task;
   });
 }

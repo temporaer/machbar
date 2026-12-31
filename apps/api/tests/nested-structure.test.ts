@@ -25,6 +25,23 @@ describe("phase 6a parent-preserving structure", () => {
     return { parentId, expectedRevision: source.revision, expectedHierarchyRevisions: [...revisions].map(([id, revision]) => ({ id, revision })) };
   }
 
+  it("rejects extra snapshot IDs without returning another tree's revision", async () => {
+    const moving = await project("Shared");
+    const member = (await post("/api/members", { name: "Owner" })).json();
+    const hidden = ctx.handle.db.insert(schema.workItems).values({
+      role: "story", title: "Private", status: "backlog", scope: "work", ownerMemberId: member.id, revision: 721,
+    }).returning().get();
+    const input = await moveInput(moving.id, null);
+    for (const revision of [1, hidden.revision]) {
+      const response = await post(`/api/projects/${moving.id}/move`, {
+        ...input, expectedHierarchyRevisions: [...input.expectedHierarchyRevisions, { id: hidden.id, revision }],
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.code).toBe("stale_write_conflict");
+      expect(response.json().error).not.toHaveProperty("details");
+    }
+  });
+
   it.each(["project", "task"])("converts a task under a %s and back with its identity, placement, material, ownership and descendants", async (role) => {
     const member = (await post("/api/members", { name: "Mira" })).json();
     const parent = role === "project"

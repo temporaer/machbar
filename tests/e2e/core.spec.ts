@@ -1288,7 +1288,7 @@ test("project AI prompt shares and copies only selected material", async ({ page
     expect(response.status()).toBe(201);
   }
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: "http://127.0.0.1:4173",
+    origin: new URL(projectResponse.url()).origin,
   });
   await page.addInitScript(() => {
     const testWindow = window as unknown as {
@@ -1715,7 +1715,7 @@ test("two real app sessions converge after another client saves", async ({ page,
     const other = await second.newPage();
     const member = await page.evaluate(() => localStorage.getItem("machbar:identity-member-id"));
     await other.addInitScript(id => { localStorage.setItem("machbar:identity-member-id", id!); localStorage.setItem("machbar:locale", "de"); }, member);
-    await other.goto(`http://127.0.0.1:4173/#/tasks/${item.id}`);
+    await other.goto(page.url());
     await expect(other.getByRole("heading", { name: item.title, exact: true })).toBeVisible();
     const changed = `Changed in another session ${randomUUID()}`;
     await other.evaluate(async ({ id, title, revision }) => {
@@ -2379,23 +2379,33 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
     const capture = page.getByRole("dialog").last();
     await capture.locator("#capture-title").fill(title);
-    await capture.locator(".sepa-transfer-capture > summary").click();
-    await capture.getByLabel("Empfänger", { exact: true }).fill("Synthetic Example");
-    await capture.getByLabel("IBAN", { exact: true }).fill(iban);
-    await capture.getByLabel("Betrag in EUR", { exact: true }).fill("123.45");
-    await capture.getByLabel("Verwendungszweck", { exact: true }).fill("Rechnung Ä-17");
+    await expect(capture.getByText("SEPA-Überweisung")).toHaveCount(0);
+    await expect(capture.getByLabel("IBAN", { exact: true })).toHaveCount(0);
     await capture.getByRole("button", { name: "Aktiv", exact: true }).click();
     const createResponse = page.waitForResponse(response =>
       new URL(response.url()).pathname === "/api/tasks" && response.request().method() === "POST",
     );
     await capture.getByRole("button", { name: "Erstellen", exact: true }).click();
-    const created = await (await createResponse).json();
-    createdIds.push(created.id);
+    const captured = await (await createResponse).json();
+    createdIds.push(captured.id);
+    expect(captured.sepaTransfer).toBeNull();
     await capture.getByRole("button", { name: "Öffnen", exact: true }).click();
 
     const detail = page.getByRole("dialog").last();
     const payment = detail.locator(".sepa-transfer");
+    await expect(detail.getByText(title, { exact: true })).toBeVisible();
+    await expect(payment).toHaveCount(0);
+    await expect(detail.getByText("Zahlungsdaten hinzufügen")).toHaveCount(0);
+    const added = await page.request.patch(`/api/tasks/${captured.id}`, {
+      data: { expectedRevision: captured.revision, sepaTransfer: {
+        recipient: "Synthetic Example", iban, amountCents: 12345, remittance: "Rechnung Ä-17",
+      } },
+    });
+    expect(added.status()).toBe(200);
+    const created = await added.json();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(payment).toContainText("Synthetic Example");
+    await expect(payment.getByRole("textbox")).toHaveCount(0);
     await payment.getByText("Zahlungsdetails anzeigen").click();
     for (const [label, expectedText] of [
       ["Empfänger", "Synthetic Example"],
@@ -2427,11 +2437,13 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     await page.unroute(`**/api/tasks/${created.id}`, holdPaymentRead);
     await codeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
 
-    const downloadPromise = page.waitForEvent("download");
-    await payment.getByRole("button", { name: "PNG speichern" }).click();
-    const image = PNG.sync.read(await readFile((await (await downloadPromise).path())!));
-    const decoded = jsQR(new Uint8ClampedArray(image.data), image.width, image.height);
-    expect(decoded?.data).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
+    const downloadPayload = async () => {
+      const download = page.waitForEvent("download");
+      await payment.getByRole("button", { name: "PNG speichern" }).click();
+      const image = PNG.sync.read(await readFile((await (await download).path())!));
+      return jsQR(new Uint8ClampedArray(image.data), image.width, image.height)?.data;
+    };
+    expect(await downloadPayload()).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
 
     let failReads = false;
     const failPaymentRead = async (route: import("@playwright/test").Route) => {
@@ -2446,13 +2458,14 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
       const original = HTMLCanvasElement.prototype.toBlob;
       const state = window as typeof window & { releasePaymentExport?: () => void };
       HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+        HTMLCanvasElement.prototype.toBlob = original;
         original.call(this, blob => {
           state.releasePaymentExport = () => callback(blob);
         }, ...args);
       };
     });
-    const unexpectedDownloads: string[] = [];
-    page.on("download", download => unexpectedDownloads.push(download.suggestedFilename()));
+    const downloads: string[] = [];
+    page.on("download", download => downloads.push(download.suggestedFilename()));
     await payment.getByRole("button", { name: "PNG speichern" }).click();
     await expect.poll(() => page.evaluate(() =>
       typeof (window as typeof window & { releasePaymentExport?: () => void }).releasePaymentExport,
@@ -2468,7 +2481,6 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     await expect(payment).not.toContainText("Synthetic Example");
     await expect(payment.getByRole("button", { name: /kopieren|GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
     await page.evaluate(() => (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport());
-    await expect.poll(() => unexpectedDownloads.length).toBe(0);
     failReads = false;
     await detail.getByRole("button", { name: "Erneut versuchen" }).click();
     await expect(payment).toContainText("123,45");
@@ -2484,6 +2496,9 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     expect(changed.status()).toBe(200);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(payment).toContainText("125,00");
+    expect(downloads).toHaveLength(0);
+    expect(await downloadPayload()).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR125.00\n\n\nRechnung Ä-17");
+    expect(downloads).toHaveLength(1);
 
     const beforeClear = await (await page.request.get(`/api/tasks/${created.id}`)).json();
     const cleared = await page.request.patch(`/api/tasks/${created.id}`, {
@@ -2491,8 +2506,7 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     });
     expect(cleared.status()).toBe(200);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
-    await expect(payment.getByRole("button", { name: "PNG speichern" })).toHaveCount(0);
+    await expect(payment).toHaveCount(0);
 
     const afterClear = await (await page.request.get(`/api/tasks/${created.id}`)).json();
     const restored = await page.request.patch(`/api/tasks/${created.id}`, {
@@ -2505,6 +2519,8 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(payment).toContainText("123,46");
     await expect(codeDialog).toHaveCount(0);
+    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   } finally {
     for (const id of createdIds) await page.request.delete(`/api/tasks/${id}`);
   }
@@ -3307,10 +3323,13 @@ test(`browser Back preserves authored detail drafts through a ${plannerChoice} p
     const notesSection = page.locator(".task-notes-section");
     await notesSection.getByRole("button", { name: "Bearbeiten", exact: true }).click();
     const notes = notesSection.locator("#task-notes");
-    await notes.fill("Draft notes");
+    await notes.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Draft notes");
+    await expect(notes).toHaveText("Draft notes");
     await page.getByRole("button", { name: /Geplant.*01\.05\.2099/ }).click();
     const planning = page.getByRole("dialog", { name: "Planung", exact: true });
     const date = planning.getByLabel("Geplant für", { exact: true });
+    await expect(date).toHaveValue("01.05.2099");
     if (plannerChoice !== "clean") {
       await date.fill("10.05.2099");
       await date.press("Tab");
@@ -3318,7 +3337,9 @@ test(`browser Back preserves authored detail drafts through a ${plannerChoice} p
 
     await page.goBack();
     const prompt = page.getByRole("dialog", { name: "Verwerfen", exact: true });
-    await expect(prompt).toBeVisible();
+    await expect(prompt).toContainText(plannerChoice === "clean"
+      ? "Es gibt ungespeicherte Änderungen."
+      : "Hier sind noch ungespeicherte Gedanken.");
     await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
     await expect(title).toHaveValue(`${item.title} draft`);
@@ -3336,15 +3357,25 @@ test(`browser Back preserves authored detail drafts through a ${plannerChoice} p
       if (saved) expect((await saved).ok()).toBeTruthy();
     }
     await expect(prompt).toContainText("Es gibt ungespeicherte Änderungen.");
+    if (plannerChoice === "save") {
+      await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+      await expect(prompt).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+      await expect(date).toHaveValue("10.05.2099");
+      await page.goBack();
+      await expect(prompt).toContainText("Es gibt ungespeicherte Änderungen.");
+    }
     await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
     await expect(title).toHaveValue(`${item.title} draft`);
     await expect(notes).toHaveText("Draft notes");
-    await prompt.getByRole("button", { name: "Verwerfen", exact: true }).click();
+    const saveText = plannerChoice === "clean";
+    await prompt.getByRole("button", { name: saveText ? "Speichern" : "Verwerfen", exact: true }).click();
     await expect(page).toHaveURL(/#\/more\/activity$/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     const stored = await (await page.request.get(`/api/tasks/${item.id}`)).json();
     expect(stored).toMatchObject({
-      title: item.title, notes: "Original notes",
+      title: saveText ? `${item.title} draft` : item.title,
+      notes: saveText ? "Draft notes" : "Original notes",
       scheduledDate: plannerChoice === "save" ? "2099-05-10" : "2099-05-01",
     });
   } finally {

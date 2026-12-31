@@ -11,6 +11,7 @@ import {
   calendarDateForInstant,
   newDateOnlyRevisitAt,
   type Agenda,
+  type Task,
 } from "@machbar/shared";
 import { addIsoCalendarDays } from "../lib/naturalDate";
 import { TIMED_ELIGIBILITY_REFRESH_MS, useRefresh } from "../lib/refresh";
@@ -28,6 +29,7 @@ vi.mock("../lib/api", () => ({
     getMembers: vi.fn(),
     getAuthStatus: vi.fn(),
     getAgenda: vi.fn(),
+    searchTasks: vi.fn(),
     getResponsibilityHandoffs: vi.fn(),
     resolveResponsibilityHandoff: vi.fn(),
     getActivityDigest: vi.fn(),
@@ -65,6 +67,15 @@ describe("TodayPage", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     vi.clearAllMocks();
+    mockedApi.searchTasks.mockImplementation(async () => {
+      const agenda = await mockedApi.getAgenda.mock.results.at(-1)!.value as Agenda;
+      const compact = (tasks: Task[], parentTaskId: number | null = null): Task[] =>
+        tasks.flatMap(task => [{ ...task, parentTaskId, children: [] }, ...compact(task.children, task.id)]);
+      return compact([
+        ...agenda.missedPlans, ...agenda.planned, ...agenda.overdue, ...agenda.dueToday, ...agenda.dueSoon,
+        ...agenda.shared, ...agenda.unscheduled, ...agenda.revisit, ...agenda.completedToday,
+      ]);
+    });
     mockedApi.getMembers.mockResolvedValue([makeMember({ id: 1 })]);
     mockedApi.getAuthStatus.mockResolvedValue({ enabled: false, authenticated: false, member: null });
     mockedApi.getResponsibilityHandoffs.mockResolvedValue([]);
@@ -413,6 +424,24 @@ describe("TodayPage", () => {
     expect(screen.getAllByText(task.title)).toHaveLength(1);
     expect(screen.getByText(task.title).closest(".section")).not.toBe(sourceSection);
     expect(sourceSection).not.toBeInTheDocument();
+  });
+
+  it("retires a Today policy when only a filtered descendant changes in the authorized inventory", async () => {
+    const parent = makeTask({ id: 9351, title: "Pruned parent" });
+    const child = makeTask({ id: 9352, parentTaskId: parent.id, title: "Filtered child" });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [parent] });
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    expect(screen.queryByText(child.title)).not.toBeInTheDocument();
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const prompt = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    mockedApi.searchTasks.mockResolvedValue([parent, child, makeTask({ id: 9353, parentTaskId: parent.id })]);
+    await act(async () => { await refresh(); });
+    await waitFor(() => expect(prompt).not.toBeInTheDocument());
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
   it("renders one child-policy decision across populated Today outlines", async () => {

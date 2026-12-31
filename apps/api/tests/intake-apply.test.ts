@@ -281,6 +281,28 @@ describe("intake apply", () => {
     expect(upload).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a mixed private intake before claiming or retaining the draft", async () => {
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    db.update(schema.intakeJobs).set({ scope: "work" }).where(eq(schema.intakeJobs.id, setup.id)).run();
+    const snapshot = () => ({
+      job: db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get(),
+      items: db.select().from(schema.workItems).all(),
+      events: db.select().from(schema.activityEvents).all(),
+      outbox: db.select().from(schema.notificationEvents).all(),
+    });
+    const before = snapshot();
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) },
+      payload: { expectedRevision: setup.revision, draft: draft([
+        action("root"), action("child", { parentKey: "root", ownerMemberId: other.id }),
+      ]) } });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("scope_mismatch");
+    expect(snapshot()).toEqual(before);
+  });
+
   it.each(["household", "work"] as const)("preserves owner-only private %s destinations and nested child visibility", async (scope) => {
     const setup = await prepare();
     const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();

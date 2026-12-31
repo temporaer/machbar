@@ -743,9 +743,6 @@ const en = {
   expand: "Expand",
   taskDetails: "Details",
   sepaTransferTitle: "SEPA transfer",
-  sepaTransferAdd: "Add payment details",
-  sepaTransferEmpty: "No payment details saved.",
-  sepaCaptureHint: "Optional. Payment details come only from the fields entered here.",
   sepaRecipient: "Recipient",
   sepaIban: "IBAN",
   sepaBic: "BIC (optional)",
@@ -763,17 +760,7 @@ const en = {
   sepaCopyError: "Copying is not available in this browser.",
   sepaCodeInstructions: "Scan with a banking app, or save the PNG and import it as a photo.",
   sepaCodeAlt: "EPC GiroCode for this SEPA transfer",
-  sepaInvalidRecipient: "Enter a recipient name of at most 70 characters.",
-  sepaInvalidIban: "Check the IBAN format, country-specific structure and checksum.",
-  sepaInvalidBic: "Enter a valid 8- or 11-character BIC with an assigned country code.",
-  sepaInvalidAmount: "Enter EUR 0.01 to EUR 999,999,999.99 with at most two decimal places.",
-  sepaInvalidRemittance: "Limit remittance information to 140 characters without line breaks or control characters.",
-  sepaInvalidTextControls: "Remove line breaks and control characters from the payment details.",
-  sepaInvalidDetails: "Check and correct the payment details.",
-  sepaInvalidStored: "The saved payment details are invalid. Edit or clear them.",
-  sepaUnsupportedCountry: "The IBAN country is not supported for SEPA transfers.",
-  sepaBicRequired: "A BIC is required for this IBAN country.",
-  sepaPayloadTooLarge: "The payment details exceed 331 UTF-8 bytes. Shorten the recipient or remittance.",
+  sepaInvalidStored: "The saved payment details are invalid and cannot be copied or exported.",
   taskPlanFor: "Scheduled for",
   dependencySummary: (count: number) =>
     `${count} open ${count === 1 ? "dependency" : "dependencies"}`,
@@ -2056,7 +2043,7 @@ When the person ends the reflection, provide a concise human-readable summary an
     task_reopen_required:
       "Explicitly reopen this completed or cancelled task before adding a new execution commitment.",
     scope_mismatch:
-      "A task cannot be moved between household and work scope.",
+      "Tasks and projects in a hierarchy must be shared or private to the same person.",
     scope_edit_root_only:
       "Only a top-level task or project can have its scope changed.",
     role_conversion_invalid:

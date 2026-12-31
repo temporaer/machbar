@@ -358,17 +358,22 @@ describe("server-confirmed compiled task rows", () => {
     expect(await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).toBeVisible();
   });
 
-  it("does not revive a held view decision when its task leaves and returns", async () => {
+  it.each(["selection", "descendants"] as const)("does not revive a held view decision after a temporary %s change", async change => {
     const task = makeTask({ id: 9246, title: "Departing parent" });
     const write = deferred<typeof task>();
     mockedApi.completeTask.mockReturnValue(write.promise);
     const resource = { type: "view" as const, key: "departing-task" };
-    const renderView = (visible: boolean) => (
+    const renderView = (unchanged: boolean) => {
+      const visible = unchanged || change === "descendants";
+      const current = unchanged || change === "selection" ? task :
+        { ...task, children: [makeTask({ id: 9247, parentTaskId: task.id })] };
+      return (
       <InteractiveWorkItemView accessResource={resource} enabled readUnavailable={false}
-        visibleTasks={visible ? [task] : []} commandTasks={new Map([[task.id, task]])}>
+        visibleTasks={visible ? [task] : []} commandTasks={new Map([[task.id, current]])}>
         <TaskOutline tasks={visible ? [task] : []} emptyMessage="Empty server view" />
       </InteractiveWorkItemView>
-    );
+      );
+    };
     const view = renderWithProviders(renderView(true));
     fireEvent.click(screen.getByText(task.title).closest("li")!.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
     await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());

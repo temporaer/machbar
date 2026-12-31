@@ -227,10 +227,13 @@ export function resolveResponsibilityHandoff(
       return { ...handoff, status: "stale" as const, resolvedAt: staleAt, resolvedByMemberId: memberId };
     }
     if (decision === "accept") {
+      // The checked offer authorizes this transfer. The recipient cannot
+      // read the sender's work before accepting it.
+      const transfer = { actorMemberId: memberId };
       if (handoff.entityType === "task") {
-        updateTask(txDb, handoff.workItemId, { ownerMemberId: memberId, ownerInheritanceMode: "explicit", expectedRevision: item.revision }, { actorMemberId: memberId, viewerMemberId: memberId });
+        updateTask(txDb, handoff.workItemId, { ownerMemberId: memberId, ownerInheritanceMode: "explicit", expectedRevision: item.revision }, transfer);
       } else {
-        updateProject(txDb, handoff.workItemId, { ownerMemberId: memberId, expectedRevision: item.revision }, { actorMemberId: memberId, viewerMemberId: memberId });
+        updateProject(txDb, handoff.workItemId, { ownerMemberId: memberId, expectedRevision: item.revision }, transfer);
       }
     }
     const status = decision === "accept" ? "accepted" : decision === "decline" ? "declined" : "withdrawn";

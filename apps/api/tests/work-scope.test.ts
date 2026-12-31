@@ -13,6 +13,7 @@ import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConver
 import { completeTask } from "../src/domain/taskWorkflow.js";
 import { listResponsibilityHandoffs, offerResponsibility } from "../src/domain/responsibilityHandoffs.js";
 import { effectiveOwnerId } from "../src/domain/workItemShared.js";
+import { hasMixedPrivacy } from "../src/domain/treePrivacy.js";
 import { activateProject } from "../src/domain/storyWorkflow.js";
 import { getContributionSummary } from "../src/repo/contributionRepo.js";
 import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
@@ -35,6 +36,126 @@ describe("work-task scope", () => {
       .returning()
       .get();
   }
+
+  it("rejects mixed creation, inheritance overrides and scope changes atomically through HTTP", async () => {
+    const a = member("A");
+    const b = member("B");
+    const headers = { [ACTIVITY_ACTOR_HEADER]: String(a.id) };
+    const post = (url: string, payload: object) => ctx.app.inject({ method: "POST", url, payload, headers });
+    const snapshot = () => ({
+      items: ctx.handle.db.select().from(schema.workItems).all(),
+      activity: ctx.handle.db.select().from(schema.activityEvents).all(),
+      notifications: ctx.handle.db.select().from(schema.notificationEvents).all(),
+    });
+    const project = (await post("/api/projects", { title: "Work", scope: "work" })).json();
+    const child = (await post("/api/tasks", { title: "Inherited", projectId: project.id })).json();
+    const step = (await post(`/api/tasks/${child.id}/children`, { title: "Step" })).json();
+    expect(step.effectiveOwnerId).toBe(a.id);
+    const delegated = { ownerInheritanceMode: "explicit", ownerMemberId: b.id };
+    const shared = (await post("/api/tasks", { title: "Shared", status: "actionable" })).json();
+    const other = await post(`/api/tasks/${shared.id}/children`, { title: "Delegated", ...delegated });
+    expect(other.json().effectiveOwnerId).toBe(b.id);
+    const before = snapshot();
+    for (const [method, url, payload] of [
+      ["POST", "/api/projects", { title: "Nested", parentId: project.id, ownerMemberId: b.id }],
+      ["POST", `/api/tasks/${child.id}/children`, { title: "Mixed", ...delegated }],
+      ["PATCH", `/api/tasks/${step.id}`, { expectedRevision: step.revision, ownerInheritanceMode: "none" }],
+      ["PATCH", `/api/tasks/${shared.id}`, { expectedRevision: shared.revision, scope: "work" }],
+    ] as const) {
+      const response = await ctx.app.inject({ method, url, payload, headers });
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json().error.code).toBe("scope_mismatch");
+      expect(snapshot()).toEqual(before);
+    }
+  });
+
+  it.each(["task", "project", "activate"])("rolls back a %s command that would remove the viewer's private access", async command => {
+    const a = member("A"), b = member("B");
+    const db = ctx.handle.db;
+    const root = command === "task"
+      ? createTask(db, { title: "Root", status: "actionable", scope: "work", createdByMemberId: a.id })
+      : createProject(db, { title: "Root", scope: "work", ownerMemberId: a.id });
+    createTask(db, { title: "Inherited", ...(command === "task" ? { parentTaskId: root.id } : { projectId: root.id }) });
+    const before = db.select().from(schema.workItems).all();
+    const response = await ctx.app.inject({
+      method: command === "activate" ? "POST" : "PATCH",
+      url: `/api/${command === "task" ? "tasks" : "projects"}/${root.id}${command === "activate" ? "/activate" : ""}`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(a.id) },
+      payload: { expectedRevision: root.revision, ownerMemberId: b.id },
+    });
+    expect(db.select().from(schema.workItems).all()).toEqual(before);
+    expect(response.statusCode, response.body).toBe(404);
+  });
+
+  it("rejects conflicting private successors without changing sibling positions", async () => {
+    const a = member("A"), b = member("B");
+    const db = ctx.handle.db;
+    const predecessor = createTask(db, { title: "Start", scope: "work", createdByMemberId: a.id });
+    createTask(db, { title: "Later", scope: "work", createdByMemberId: a.id });
+    const before = db.select().from(schema.workItems).all();
+    const post = (payload: object) => ctx.app.inject({
+      method: "POST", url: `/api/tasks/${predecessor.id}/successors`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(a.id) }, payload: { title: "Next", ...payload },
+    });
+    const response = await post({ ownerMemberId: b.id, ownerInheritanceMode: "explicit" });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("scope_mismatch");
+    expect(db.select().from(schema.workItems).all()).toEqual(before);
+    expect((await post({})).json().effectiveOwnerId).toBe(a.id);
+  });
+
+  it("rejects conflicting durable owners before SQLite propagates privacy", () => {
+    const db = ctx.handle.db;
+    const source = insertTestTask(db, { title: "Private", privacyOwnerMemberId: member("A").id });
+    const target = insertTestTask(db, { title: "Other", privacyOwnerMemberId: member("B").id });
+    const before = db.select().from(schema.workItems).all();
+    expect(() => moveTask(db, source.id, { parentTaskId: target.id, expectedRevision: source.revision }))
+      .toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(db.select().from(schema.workItems).all()).toEqual(before);
+  });
+
+  it("does not acquire another work owner's tree by moving an inherited branch", () => {
+    const db = ctx.handle.db;
+    const a = member("A");
+    const b = member("B");
+    const source = createProject(db, { title: "Source", scope: "work", ownerMemberId: a.id });
+    const destination = createProject(db, { title: "Destination", scope: "work", ownerMemberId: b.id });
+    const child = createTask(db, { title: "Inherited", projectId: source.id });
+    const leaf = createChildTask(db, child.id, { title: "Leaf" });
+    const before = db.select().from(schema.workItems).all();
+    expect(() => moveTask(db, child.id, { projectId: destination.id, expectedRevision: child.revision }))
+      .toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(db.select().from(schema.workItems).all()).toEqual(before);
+    expect(effectiveOwnerId(db, leaf.id)).toBe(a.id);
+  });
+
+  it("checks mixed ancestry without modifying or revealing a legacy branch", async () => {
+    const db = ctx.handle.db;
+    const a = member("A");
+    const b = member("B");
+    const root = createTask(db, { title: "Root", scope: "work", createdByMemberId: a.id });
+    const child = createChildTask(db, root.id, { title: "Inherited" });
+    expect(hasMixedPrivacy(db)).toBe(false);
+    const hidden = insertTestProject(db, { title: "Inaccessible", parentId: child.id, scope: "work", ownerMemberId: b.id });
+    const before = db.select().from(schema.workItems).all();
+    expect(hasMixedPrivacy(db)).toBe(true);
+    const headers = { [ACTIVITY_ACTOR_HEADER]: String(a.id) };
+    const current = (await ctx.app.inject({ method: "GET", url: `/api/tasks/${root.id}`, headers })).json();
+    for (const response of [
+      await ctx.app.inject({ method: "DELETE", url: `/api/tasks/${root.id}`, headers }),
+      await ctx.app.inject({ method: "PATCH", url: `/api/tasks/${root.id}`, headers,
+        payload: { scope: "household", expectedRevision: current.revision } }),
+      await ctx.app.inject({ method: "POST", url: `/api/tasks/${root.id}/convert-to-story`, headers,
+        payload: { status: "backlog", expectedRevision: current.revision } }),
+    ]) {
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json().error).toEqual({ code: "scope_mismatch", message: expect.any(String) });
+      expect(response.body).not.toContain(hidden.title);
+      expect(db.select().from(schema.workItems).all()).toEqual(before);
+    }
+    const unrelated = createTask(db, { title: "Unrelated" });
+    expect(createChildTask(db, unrelated.id, { title: "Shared" }).scope).toBe("household");
+  });
 
   it("defaults every new root task/project to household scope", () => {
     const task = createTask(ctx.handle.db, { title: "Wäsche" });
@@ -188,7 +309,7 @@ describe("work-task scope", () => {
     });
     const explicit = createChildTask(ctx.handle.db, root.id, {
       title: "Eigene Unteraufgabe",
-      ownerMemberId: ben.id,
+      ownerMemberId: anna.id,
       ownerInheritanceMode: "explicit",
     });
     const nested = insertTestProject(ctx.handle.db, {
@@ -247,7 +368,7 @@ describe("work-task scope", () => {
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.scope).toBe("household");
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.ownerMemberId).toBeNull();
     expect(effectiveOwnerId(ctx.handle.db, inherited.id)).toBe(anna.id);
-    expect(effectiveOwnerId(ctx.handle.db, explicit.id)).toBe(ben.id);
+    expect(effectiveOwnerId(ctx.handle.db, explicit.id)).toBe(anna.id);
     expect(effectiveOwnerId(ctx.handle.db, nestedInheritedTask.id)).toBeNull();
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedProjectOffer.id)).get()?.status).toBe("stale");
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedTaskOffer.id)).get()?.status).toBe("stale");
@@ -258,15 +379,16 @@ describe("work-task scope", () => {
       .from(schema.workItems)
       .where(eq(schema.workItems.id, root.id))
       .get()!;
-    updateTask(
+    expect(() => updateTask(
       ctx.handle.db,
       root.id,
       { scope: "work", expectedRevision: householdRoot.revision },
       { actorMemberId: anna.id, viewerMemberId: anna.id },
-    );
-    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.scope).toBe("work");
+    )).toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, root.id)).get()).toEqual(householdRoot);
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.scope).toBe("household");
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, nested.id)).get()?.ownerMemberId).toBeNull();
-    expect(effectiveOwnerId(ctx.handle.db, explicit.id)).toBe(ben.id);
+    expect(effectiveOwnerId(ctx.handle.db, explicit.id)).toBe(anna.id);
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedProjectOffer.id)).get()?.status).toBe("stale");
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, nestedTaskOffer.id)).get()?.status).toBe("stale");
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, rootOffer.id)).get()?.status).toBe("pending");
@@ -428,7 +550,7 @@ describe("work-task scope", () => {
       title: "Explizite Projektaufgabe",
       projectId: nested.id,
       scope: "work",
-      ownerMemberId: ben.id,
+      ownerMemberId: anna.id,
       ownerInheritanceMode: "explicit",
     });
     const nestedProjectOffer = offerResponsibility(
@@ -451,9 +573,9 @@ describe("work-task scope", () => {
       ctx.handle.db,
       "task",
       explicitTask.id,
-      anna.id,
+      ben.id,
       explicitTask.revision,
-      { actorMemberId: ben.id },
+      { actorMemberId: anna.id },
     );
     updateProject(
       ctx.handle.db,
@@ -470,7 +592,7 @@ describe("work-task scope", () => {
     expect(reloadedNested?.scope).toBe("household");
     expect(reloadedNested?.ownerMemberId).toBeNull();
     expect(effectiveOwnerId(ctx.handle.db, inheritedTask.id)).toBeNull();
-    expect(effectiveOwnerId(ctx.handle.db, explicitTask.id)).toBe(ben.id);
+    expect(effectiveOwnerId(ctx.handle.db, explicitTask.id)).toBe(anna.id);
     expect(
       ctx.handle.db
         .select()
@@ -509,12 +631,13 @@ describe("work-task scope", () => {
       .from(schema.workItems)
       .where(eq(schema.workItems.id, root.id))
       .get()!;
-    updateProject(
+    expect(() => updateProject(
       ctx.handle.db,
       root.id,
       { scope: "work", expectedRevision: householdRoot.revision },
       { actorMemberId: anna.id, viewerMemberId: anna.id },
-    );
+    )).toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, root.id)).get()).toEqual(householdRoot);
     expect(
       ctx.handle.db
         .select()
@@ -523,7 +646,7 @@ describe("work-task scope", () => {
         .get()
         ?.ownerMemberId,
     ).toBeNull();
-    expect(effectiveOwnerId(ctx.handle.db, explicitTask.id)).toBe(ben.id);
+    expect(effectiveOwnerId(ctx.handle.db, explicitTask.id)).toBe(anna.id);
     expect(
       ctx.handle.db
         .select()

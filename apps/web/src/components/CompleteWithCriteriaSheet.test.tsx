@@ -38,7 +38,7 @@ describe("CompleteWithCriteriaSheet", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("allows the canonical server child-policy retry before a local policy is chosen", async () => {
+  it("requires a local policy for known descendants and retains it for explicit retry", async () => {
     const task = makeTask({
       acceptanceCriteria: [makeCriterion({ id: 14, text: "Abnahme erfolgt" })],
       children: [makeTask({ id: 40, title: "Teilaufgabe", status: "actionable", children: [] })],
@@ -48,15 +48,18 @@ describe("CompleteWithCriteriaSheet", () => {
     render(<LocaleProvider initialLocale="de"><CompleteWithCriteriaSheet workItem={task} workItemType="task" onClose={onClose} onComplete={onComplete} /></LocaleProvider>);
     const complete = screen.getByRole("button", { name: "Aufgabe abschließen" });
     await userEvent.click(screen.getByRole("checkbox", { name: "Abnahme erfolgt" }));
-    expect(complete).toBeEnabled();
+    expect(complete).toBeDisabled();
     await userEvent.click(complete);
-    expect(onComplete).toHaveBeenCalledWith([14], undefined);
+    expect(onComplete).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole("radio", { name: /Teilaufgaben ebenfalls erledigen/ }));
     expect(complete).toBeEnabled();
-    expect(onComplete).toHaveBeenCalledTimes(1);
     await userEvent.click(complete);
+    expect(onComplete).toHaveBeenCalledTimes(1);
     expect(onComplete).toHaveBeenCalledWith([14], "complete_children");
+    expect(screen.getByRole("alert")).toHaveTextContent("policy conflict");
+    await userEvent.click(complete);
+    expect(onComplete).toHaveBeenNthCalledWith(2, [14], "complete_children");
     expect(onClose).toHaveBeenCalledOnce();
   });
 

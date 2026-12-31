@@ -104,6 +104,23 @@ function visibleToViewer(
   return viewerMemberId !== null && owner === viewerMemberId;
 }
 
+function visibleMetadata(
+  metadata: ActivityEventMetadata,
+  viewerMemberId: number | null | undefined,
+  currentRows: Map<number, VisibilityRow>,
+): ActivityEventMetadata {
+  if (viewerMemberId === undefined || !metadata?.newlyExecutableTaskIds) return metadata;
+  return {
+    ...metadata,
+    newlyExecutableTaskIds: metadata.newlyExecutableTaskIds.filter((id) => {
+      const item = currentRows.get(id);
+      return item !== undefined && workItemVisibleToViewer(
+        { role: "task", ...item }, viewerMemberId ?? undefined, item.ownerMemberId,
+      );
+    }),
+  };
+}
+
 interface ActivityCursor {
   createdAt: string;
   id: number;
@@ -353,7 +370,10 @@ export function getActivityPage(
           : isProtectedHandoffActivity(row, currentRows.get((row.metadata as ActivityEventMetadata | null)?.affectedWorkItemId ?? row.entityId ?? -1)?.privacyOwnerMemberId)
             ? filters.authenticatedMemberId != null && visibleToViewer(row, filters.authenticatedMemberId, currentRows)
           : filters.viewerMemberId === undefined || visibleToViewer(row, filters.viewerMemberId ?? null, currentRows),
-      ),
+      ).map((row) => ({
+        ...row,
+        metadata: visibleMetadata(row.metadata as ActivityEventMetadata, filters.viewerMemberId, currentRows),
+      })),
     );
     const lastFetched = fetchedRows.at(-1);
     cursor = lastFetched
@@ -366,21 +386,6 @@ export function getActivityPage(
 
   const hasMore = visibleRows.length > filters.limit;
   const pageRows = hasMore ? visibleRows.slice(0, filters.limit) : visibleRows;
-  const referencedItems = filters.viewerMemberId === undefined
-    ? new Map<number, VisibilityRow>()
-    : loadVisibilityRows(db, pageRows);
-  const visibleMetadata = (metadata: ActivityEventMetadata): ActivityEventMetadata => {
-    if (filters.viewerMemberId === undefined || !metadata?.newlyExecutableTaskIds) return metadata;
-    return {
-      ...metadata,
-      newlyExecutableTaskIds: metadata.newlyExecutableTaskIds.filter((id) => {
-        const item = referencedItems.get(id);
-        return item !== undefined && workItemVisibleToViewer(
-          { role: "task", ...item }, filters.viewerMemberId ?? undefined, item.ownerMemberId,
-        );
-      }),
-    };
-  };
   const items: ActivityEvent[] = pageRows.map((row) => ({
     id: row.id,
     createdAt: row.createdAt,
@@ -409,7 +414,7 @@ export function getActivityPage(
     },
     metadata: isWorkHandoffAcceptance(row)
       ? { changedFields: ["responsibility_handoff_accepted"], responsibilityHandoffId: (row.metadata as ActivityEventMetadata).responsibilityHandoffId }
-      : visibleMetadata(row.metadata as ActivityEventMetadata),
+      : row.metadata as ActivityEventMetadata,
   }));
   const last = pageRows.at(-1);
 

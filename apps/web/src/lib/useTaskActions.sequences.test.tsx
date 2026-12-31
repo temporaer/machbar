@@ -138,6 +138,32 @@ describe("server-confirmed task sequence contract", () => {
       expect(other.onCommitted).not.toHaveBeenCalled();
   });
 
+  it.each(["complete", "cancel"] as const)("suppresses a retired %s request's network failure", async action => {
+    const initial = makeTask({ id: 81 });
+    const replacement = makeTask({ id: 82, children: [makeTask({ id: 83 })] });
+    const { result } = renderHook(() => useTaskActions(), { wrapper });
+    let reject!: (error: Error) => void;
+    mockedApi[action === "cancel" ? "cancelTask" : "completeTask"]
+      .mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    act(() => action === "cancel" ? result.current.requestCancel(initial) : result.current.requestToggle(initial));
+    act(() => result.current.requestToggle(replacement));
+    await act(async () => reject(new Error("Expired")));
+    expect(result.current.errors[initial.id]).toBeUndefined();
+    expect(result.current.pendingTask).toBe(replacement);
+  });
+
+  it("clears a dismissed policy error when the same task starts a fresh decision", async () => {
+    const task = makeTask({ id: 80, children: [makeTask({ id: 81 })] });
+    const { result } = renderHook(() => useTaskActions(), { wrapper });
+    mockedApi.completeTask.mockRejectedValueOnce(new Error("Temporary failure"));
+    act(() => result.current.requestToggle(task));
+    await act(async () => { await result.current.resolvePolicy("leave_open"); });
+    expect(result.current.errors[task.id]).toBeTruthy();
+    act(() => result.current.cancelPrompt());
+    act(() => result.current.requestToggle(task));
+    expect(result.current.errors[task.id]).toBeUndefined();
+  });
+
   it("does not apply an old continuation failure to a replacement decision", async () => {
     const first = makeTask({ id: 70, children: [makeTask({ id: 71 })] });
     const replacement = makeTask({ id: 72, children: [makeTask({ id: 73 })] });

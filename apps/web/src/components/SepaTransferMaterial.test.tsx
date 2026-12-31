@@ -69,6 +69,7 @@ describe("SEPA material", () => {
       <SepaTransferMaterial transfer={{ ...transfer, iban: "DE58A00000000000000000" }} />
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/edit|clear/i);
     expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /copy|GiroCode|PNG/i })).not.toBeInTheDocument();
   });
@@ -157,6 +158,22 @@ describe("SEPA material", () => {
     } finally {
       if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
       else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("drops an export error when the payment is corrected", async () => {
+    const qr = vi.spyOn(QRCode, "toCanvas").mockRejectedValue(new Error("Export failed"));
+    try {
+      const material = (amountCents: number) => <LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={{ ...transfer, amountCents }} />
+      </LocaleProvider>;
+      const { rerender } = render(material(100));
+      fireEvent.click(screen.getByRole("button", { name: "Save PNG" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Export failed");
+      rerender(material(200));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      qr.mockRestore();
     }
   });
 

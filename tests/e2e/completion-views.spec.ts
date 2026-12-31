@@ -108,11 +108,54 @@ test("missed plans remain distinct from hard deadlines and can be completed", as
   expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).scheduledDate).toBe("2000-01-02");
 });
 
+test("Today retires a filtered child decision when only the authorized inventory changes", async ({ page, isMobile }) => {
+  const parent = await createTask(page, `Parent ${randomUUID()}`, { dueDate: "2000-01-02" });
+  const ids = [parent.id];
+  missedPlanFixtures.set(page, ids);
+  const addWaitingChild = async () => {
+    const child = await createTask(page, `Waiting ${randomUUID()}`, { parentTaskId: parent.id });
+    ids.unshift(child.id);
+    expect((await page.request.put(`/api/tasks/${child.id}/external-wait`, {
+      data: { waitingFor: "An external response" },
+    })).ok()).toBe(true);
+    return child;
+  };
+  const first = await addWaitingChild();
+  await page.goto("/#/today");
+  const commands: string[] = [];
+  page.on("request", request => {
+    if (request.url().endsWith(`/api/tasks/${parent.id}/complete`)) commands.push(request.url());
+  });
+  await completeRow(page, parent.id, isMobile);
+  const prompt = page.getByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+  await expect(prompt).toHaveCount(1);
+  await expect(page.getByText(first.title)).toHaveCount(0);
+  const second = await addWaitingChild();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(prompt).toHaveCount(0);
+  expect(commands).toEqual([]);
+  for (const task of [parent, first, second]) {
+    expect((await (await page.request.get(`/api/tasks/${task.id}`)).json()).status).toBe("actionable");
+  }
+});
+
+// Keep the last real read response until the decision is made. A
+// foreground refresh between clicks must not turn a server fallback into
+// a local decision, which is covered separately above.
+async function holdRead(page: Page, path: string) {
+  const response = await page.request.get(path);
+  expect(response.ok()).toBe(true);
+  const url = `**${path}`;
+  await page.route(url, route => route.fulfill({ response }));
+  return () => page.unroute(url);
+}
+
 test("Today asks for an explicit policy when the server finds filtered open descendants", async ({ page, isMobile }) => {
   const fixtureIds: number[] = [];
   missedPlanFixtures.set(page, fixtureIds);
   const parent = await createTask(page, `Filtered parent ${randomUUID()}`, { dueDate: "2000-01-02" });
   fixtureIds.push(parent.id);
+  const resume = await holdRead(page, "/api/search?includeTerminal=true&compact=true");
   const child = await createTask(page, `Filtered child ${randomUUID()}`, {
     parentTaskId: parent.id,
     status: "actionable",
@@ -131,8 +174,6 @@ test("Today asks for an explicit policy when the server finds filtered open desc
   expect(visibleParent!.children).toHaveLength(0);
 
   await page.goto("/#/today");
-  const row = page.locator(`[data-workitem-id="${parent.id}"]`);
-  await expect(row).toBeVisible();
   const completionBodies: Array<Record<string, unknown>> = [];
   page.on("request", request => {
     if (request.method() === "POST" && request.url().endsWith(`/api/tasks/${parent.id}/complete`)) {
@@ -162,6 +203,7 @@ test("Today asks for an explicit policy when the server finds filtered open desc
   await expect(secondPrompt).toBeVisible();
   expect(completionBodies).toHaveLength(2);
   expect(completionBodies[1]).toEqual({ expectedRevision: parent.revision });
+  await resume();
   await secondPrompt.getByRole("button", { name: "Teilaufgaben ebenfalls erledigen" }).click();
 
   await expect.poll(async () => (await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status)
@@ -179,6 +221,7 @@ test("Today asks before cancelling when the server finds filtered open descendan
   missedPlanFixtures.set(page, fixtureIds);
   const parent = await createTask(page, `Filtered cancel parent ${randomUUID()}`, { dueDate: "2000-01-02" });
   fixtureIds.push(parent.id);
+  const resume = await holdRead(page, "/api/search?includeTerminal=true&compact=true");
   const child = await createTask(page, `Filtered cancel child ${randomUUID()}`, {
     parentTaskId: parent.id,
     status: "actionable",
@@ -234,6 +277,7 @@ test("Today asks before cancelling when the server finds filtered open descendan
   await expect(secondPrompt).toBeVisible();
   expect(cancellationBodies).toHaveLength(2);
   expect(cancellationBodies[1]).toEqual({ expectedRevision: parent.revision });
+  await resume();
   await secondPrompt.getByRole("button", { name: "Teilaufgaben verwerfen" }).click();
 
   await expect.poll(async () => (await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status)
@@ -258,6 +302,7 @@ test("criteria completion keeps its checked draft through a real server-required
   const parent = await criteriaResponse.json() as Task;
   const criterion = parent.acceptanceCriteria.find(item => item.text === "Acceptance confirmed");
   expect(criterion).toBeDefined();
+  const resume = await holdRead(page, `/api/tasks/${parent.id}`);
   await page.goto("/#/today");
 
   await completeRow(page, parent.id, isMobile);
@@ -311,6 +356,7 @@ test("criteria completion keeps its checked draft through a real server-required
     expectedRevision: parent.revision,
     criteriaToCheck: [criterion!.id],
   });
+  await resume();
   await retryPrompt.getByRole("button", { name: "Teilaufgaben ebenfalls erledigen" }).click();
 
   await expect.poll(async () => (await (await page.request.get(`/api/tasks/${parent.id}`)).json()).status)

@@ -474,20 +474,33 @@ WorkItem(role=story) ─── WorkItem(role=task)
   (`S | M | L | XL`); effort guides splitting and sorting only and never
   changes eligibility or workflow. Tasks may also carry optional structured
   SEPA transfer details in `work_items.sepa_transfer`; references cannot carry
-  payment details, and changes use the ordinary revision-checked task mutation.
+  payment details. API and MCP use the ordinary revision-checked task mutation.
+  Capture has no payment fields. `SepaTransferMaterial` only displays authorized
+  data, copies values and renders/exports the EPC code locally. Replacing or
+  clearing the material invalidates outstanding output work.
 - **Tags** are many-to-many with WorkItems via `work_item_tags`. Every tag has a
   persisted colour; newly created names map deterministically onto the
   application palette, so colours do not change between clients or renders.
 - **Scope** (`work_items.scope`, `"household" | "work"`, default
   `"household"`) separates household work from a member's own work tasks.
   Unlike owner/tags, scope is not a per-task inheritance override: only the
-  root of a subtree can set it, and it cascades unconditionally to every
+  root of a tree can set it, and it cascades atomically to every
   descendant; a non-root `scope` in a create/update input is ignored. Work
   items are strictly owner-only (never returned to any other member, in any
   list/search/dashboard/aggregate) and never mixed with household items in
   the same view. Work items never contribute to points/gamification. See
   `docs/architecture-rules.md`'s "Task/project `scope` and the `Graph.load`
   viewer contract" section for the enforcement mechanism.
+  `assertTreePrivacy` checks the affected tree inside structural transactions,
+  including effective task owners after inheritance and durable privacy triggers.
+  Ordinary household delegation is unrestricted; nested work must have one
+  effective owner, and durable privacy cannot change across an edge. Invalid
+  edits roll back rather than repairing or transferring descendants. Lifecycle
+  commands use `Graph.forMutation` and stop at inaccessible edges, including
+  credential scope restrictions. They do not require an unrelated tree to pass
+  an integrity scan. To check an existing database from the repository root,
+  run `npx tsx apps/api/scripts/check-tree-privacy.ts /path/to/machbar.sqlite`.
+  The read-only check reports pass (0) or failure (1) without listing rows.
 
 ### Inheritance chains
 
@@ -826,16 +839,20 @@ restarts its three-second timer; no notification backlog is stored.
 
 `InteractiveWorkItemView` composes those existing read/feedback owners with one
 local `InteractionScopeProvider`, keyboard registration, and a single
-child-policy prompt host for compiled outlines. All and Today provide their
+child-policy prompt host for compiled outlines. All, Today and Later provide their
 visible selection and viewer-authorized command task map; the host checks
-current membership and `sameDecisionTree` before displaying a row decision.
+current membership and `sameDecisionTree` for pending requests and prompts.
+Today fetches compact authorized inventory alongside the pruned agenda; Today
+and Later reconstruct command trees with `compactTaskTrees`. An observed
+change retires the affected attempt even if the previous tree reappears.
+Unrelated decisions retain their owner and capability.
 `TaskOutline` suppresses its local prompt only inside this composition, so
 multiple groups cannot mount competing dialogs. Interaction state remains
 view-local, and task-detail/workflow decisions retain their separate
 per-opening owner and eligibility handoff.
 Compiled task trees may omit authorized descendants for presentation; they do
 not establish that lifecycle policy is unnecessary. When a completion or
-cancellation has no locally visible descendants, `useTaskActions` omits the
+cancellation has no known open descendants, `useTaskActions` omits the
 policy and lets the canonical server command return
 `descendants_policy_required` if needed. That exact conflict opens the same
 prompt with the captured task revision and decision owner; selecting a policy

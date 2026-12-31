@@ -491,6 +491,25 @@ describe("child-policy command eligibility", () => {
     expect(other.onCommitted).not.toHaveBeenCalled();
   });
 
+  it("keeps a held request eligible when an independent view publishes and dismisses its decision", async () => {
+    const first = { id: Symbol("first-view"), active: true };
+    const second = { id: Symbol("second-view"), active: true };
+    renderScopes([
+      { scope: first, owner: Symbol("first-feedback") },
+      { scope: second, owner: Symbol("second-feedback") },
+    ]);
+    let reject!: (cause: Error) => void;
+    mockedApi.cancelTask.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    act(() => actionsByScope.get(first.id)!.requestCancel(recoverableTask));
+    act(() => actionsByScope.get(second.id)!.requestToggle(parent));
+    act(() => actionsByScope.get(second.id)!.cancelPrompt());
+    await act(async () => reject(new ApiError(409, "Policy required", "descendants_policy_required", {
+      taskId: recoverableTask.id, transition: "cancel", openChildrenCount: 1,
+    })));
+    expect(actionsByScope.get(first.id)?.pendingTask).toBe(recoverableTask);
+    expect(actionsByScope.get(second.id)?.pendingTask).toBeNull();
+  });
+
   it("does not let one view retire or resolve another view's decision", async () => {
     const first = { id: Symbol("first-view"), active: true };
     const second = { id: Symbol("second-view"), active: true };

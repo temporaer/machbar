@@ -1,7 +1,6 @@
 import { api, type CreateTaskInput, type CreationIntent } from "./api";
 import type { resolvedCaptureMetadata } from "./captureSyntax";
 import { ownerAssignmentPatch } from "./taskMutations";
-import type { SepaTransfer } from "@machbar/shared";
 
 export type CaptureReadiness = "captured" | "actionable";
 
@@ -35,7 +34,6 @@ type CaptureDraft = {
       priority: number | null;
       readiness: CaptureReadiness;
       metadata: ReturnType<typeof resolvedCaptureMetadata>;
-      sepaTransfer?: SepaTransfer | null;
     }
 );
 
@@ -48,7 +46,6 @@ function taskInput(draft: CaptureDraft): CreateTaskInput {
   return {
     title,
     ...(notes ? { notes } : {}),
-    ...(draft.sepaTransfer ? { sepaTransfer: draft.sepaTransfer } : {}),
     projectId,
     parentTaskId,
     createdByMemberId: currentMemberId,

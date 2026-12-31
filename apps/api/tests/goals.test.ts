@@ -9,6 +9,8 @@ import type {
   InterventionView,
 } from "@machbar/shared";
 import { householdToday } from "../src/domain/householdCalendar.js";
+import { backIntervention, createGoal, startIntervention } from "../src/domain/goals.js";
+import * as schema from "../src/db/schema.js";
 import { createMachbarMcpServer } from "../src/mcp/tools.js";
 import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
 
@@ -277,6 +279,45 @@ describe("Goals & interventions (Phase 1)", () => {
 
     await client.close();
     await server.close();
+  });
+
+  it.each(["conclude", "review", "delete"])("does not cancel work through household MCP intervention %s", async (operation) => {
+    const member = await createMember();
+    const { db } = ctx.handle;
+    const today = householdToday(db);
+    const goal = createGoal(db, { title: "Work goal", area: "work", ownerMemberId: member.id }, today);
+    const intervention = startIntervention(db, goal.id, {
+      type: "commitment_stake", commitment: "Demo", startDate: today, revisitDate: today,
+    }, today);
+    const backed = backIntervention(db, intervention.id, { tasks: [{ key: "demo", title: "Work demo" }] }, today);
+    const { client, server } = await connectMcp(member.id, "household");
+    try {
+      const args = { interventionId: intervention.id, expectedRevision: backed.revision };
+      if (operation === "delete") {
+        const kept = await client.callTool({ name: "machbar_conclude_intervention", arguments: { ...args, backingCleanup: "keep" } });
+        args.expectedRevision = (kept.structuredContent as { result: InterventionView }).result.revision;
+      }
+      const snapshot = () => ({
+        tasks: db.select().from(schema.workItems).all(),
+        interventions: db.select().from(schema.interventions).all(),
+        assessments: db.select().from(schema.interventionAssessments).all(),
+        activity: db.select().from(schema.activityEvents).all(),
+      });
+      const before = snapshot();
+      const response = await client.callTool({
+        name: `machbar_${operation}_intervention`,
+        arguments: operation === "review" ? {
+          ...args, decision: "stop", backingCleanup: "stop", reviewKey: "review",
+          digestWindowStart: today, digestWindowEnd: today, rationaleMd: "Stop", band: "no_evidence",
+        } : args,
+      });
+      expect(response.isError, JSON.stringify(response)).toBe(true);
+      expect(JSON.stringify(response)).not.toContain("Work demo");
+      expect(snapshot()).toEqual(before);
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 
   it("keeps goals owner-scoped: visible to the same owner regardless of credential scope, hidden from other members", async () => {

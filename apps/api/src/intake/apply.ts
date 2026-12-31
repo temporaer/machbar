@@ -159,6 +159,13 @@ export async function applyIntake(
     return !newPlanningCheck;
   });
   if (issues.length > 0) throw AppError.badRequest("intake_draft_invalid", "The intake draft is invalid.", { issues });
+  // Reject incompatible assignments before claiming a draft or uploading its
+  // source. The domain still checks the resulting hierarchy at commit time.
+  if (stored.scope === "work" && draftToValidate.workItems.some(item =>
+    item.enabled && item.ownerMemberId !== null && item.ownerMemberId !== viewerMemberId &&
+    !committedWork.some(work => work.key === item.key))) {
+    throw AppError.conflict("scope_mismatch", "Private work must belong to the same owner.");
+  }
   if (stored.breakdownTaskId !== null) assertBreakdownDraft(draftToValidate);
   else {
     try {

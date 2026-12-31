@@ -25,7 +25,7 @@ import { ErrorState, EmptyState, LoadingState } from "../components/AsyncStates"
 import { PageHeader } from "../components/PageHeader";
 import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
 import { RefinementTools } from "../components/RefinementTools";
-import { ChildPolicyPrompt } from "../components/ChildPolicyPrompt";
+import { ChildPolicyHost } from "../components/ChildPolicyPrompt";
 import { InteractionScopeProvider } from "../lib/interactionScope";
 import "./ReviewPage.css";
 
@@ -647,18 +647,9 @@ function ReviewPageContent({
           </>
         ) : null}
       </details>
-      {!readUnavailable && taskActions.pendingTask && taskActions.pendingAction &&
-      taskActions.pendingDecisionOwner === null &&
-      taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) ? (
-        <ChildPolicyPrompt
-          taskTitle={taskActions.pendingTask.title}
-          action={taskActions.pendingAction}
-          busy={taskActions.pendingIds.has(taskActions.pendingTask.id)}
-          {...(taskActions.errors[taskActions.pendingTask.id] ? { error: taskActions.errors[taskActions.pendingTask.id] } : {})}
-          onChoose={taskActions.resolvePolicy}
-          onClose={taskActions.cancelPrompt}
-        />
-      ) : null}
+      <ChildPolicyHost currentTask={id => !readUnavailable &&
+        visibleItems.some(item => item.entityType === "task" && item.entityId === id)
+          ? taskById.get(id) : undefined} />
     </div>
   );
 }

@@ -36,6 +36,7 @@ describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
       const visible = insertTestTask(ctx.handle.db, { title: "Visible child", taskKind: "action", parentTaskId: parent.id, scope: "work", ownerInheritanceMode: "inherit" });
       const hidden = insertTestTask(ctx.handle.db, { title: "Hidden child", taskKind: "action", parentTaskId: parent.id, scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
       const hiddenGrandchild = insertTestTask(ctx.handle.db, { title: "Hidden grandchild", taskKind: "action", parentTaskId: hidden.id, scope: "work", ownerInheritanceMode: "inherit" });
+      const detached = insertTestTask(ctx.handle.db, { title: "Visible outside outline", parentTaskId: hidden.id, scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit" });
       const headers = { [ACTIVITY_ACTOR_HEADER]: String(owner.id) };
       const rows = () => ctx.handle.db.select().from(schema.workItems).all();
       const before = rows();
@@ -51,7 +52,7 @@ describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
       expect(response.statusCode, response.body).toBe(200);
       const after = rows();
       expect(after.find((item) => item.id === visible.id)?.status).toBe(visibleStatus);
-      for (const id of [hidden.id, hiddenGrandchild.id]) {
+      for (const id of [hidden.id, hiddenGrandchild.id, detached.id]) {
         expect(after.find((item) => item.id === id)).toEqual(before.find((item) => item.id === id));
       }
     },
@@ -99,6 +100,10 @@ describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
       const parent = insertTestTask(ctx.handle.db, { title: "Shared", taskKind: "action" });
       const hidden = insertTestTask(ctx.handle.db, { title: "Private", taskKind: "action", parentTaskId: parent.id, privacyOwnerMemberId: owner.id });
       const before = ctx.handle.db.select().from(schema.workItems).all().find((item) => item.id === hidden.id);
+      expect(() => command === "complete"
+        ? completeTask(ctx.handle.db, hidden.id, undefined, { viewerMemberId: null }, undefined, hidden.revision + 1)
+        : cancelTask(ctx.handle.db, hidden.id, undefined, { viewerMemberId: null }, hidden.revision + 1),
+      ).toThrowError(expect.objectContaining({ code: "task_not_found" }));
       if (command === "complete") {
         completeTask(ctx.handle.db, parent.id, "cancel_children", { viewerMemberId: null }, undefined, parent.revision);
       } else {

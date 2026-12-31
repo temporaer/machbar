@@ -149,15 +149,11 @@ another country's prefix, so an IBAN alone cannot identify every territory.
 IBAN country layouts follow the SWIFT ISO 13616 registry Release 103, with
 canonical check digits and checksum validation. BIC country codes use the
 assigned ISO 3166-1 alpha-2 set; this does not verify a bank or account.
-Invalid saved payment details cannot be copied or exported and can be edited
-or cleared. An empty remittance and an omitted remittance are treated as the
-same value when detecting payment changes.
+Only authorized API and MCP clients can add, correct or clear payment details.
+Quick Add has no payment fields. Task detail displays the current saved values
+without an editor or exit prompt. Invalid or unconfirmed details cannot be
+copied or exported.
 When a task becomes a project, its payment moves to one retained action.
-If the task changes during payment editing, the draft remains visible and must
-be explicitly discarded and reloaded before another save.
-Before leaving or replacing the detail, classifying the task, or opening another
-focused workflow, choose Save, Discard, or Stay for changed payment details.
-Failed saves keep the draft available for correction.
 
 Ordinary **Verarbeiten** can suggest new actions and action subtrees in an
 existing visible project. Review shows its title and active/backlog status.

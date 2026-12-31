@@ -17,6 +17,7 @@ import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConver
 import { activateProject, completeProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
 import { completeTask, reopenTask } from "../src/domain/taskWorkflow.js";
 import { moveTask } from "../src/domain/structuralMoves.js";
+import { Graph } from "../src/domain/graph.js";
 
 describe("responsibility handoffs", () => {
   let ctx: TestContext;
@@ -122,6 +123,19 @@ describe("responsibility handoffs", () => {
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.status).toBe("accepted");
     expect(ctx.handle.db.select().from(schema.activityEvents).all().some((event) =>
       (event.metadata as { changedFields?: string[] }).changedFields?.includes("responsibility_handoff_accepted"))).toBe(true);
+  });
+
+  it.each(["task", "project"] as const)("accepts an offered work %s together with its inherited branch", type => {
+    const db = ctx.handle.db;
+    const root = type === "task"
+      ? insertTestTask(db, { title: "Root", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(db, { title: "Root", scope: "work", ownerMemberId: sender });
+    const child = insertTestTask(db, { title: "Step", scope: "work", ownerInheritanceMode: "inherit",
+      ...(type === "task" ? { parentTaskId: root.id } : { projectId: root.id }) });
+    const offer = offerResponsibility(db, type, root.id, recipient, root.revision, { actorMemberId: sender });
+    expect(resolveResponsibilityHandoff(db, offer.id, "accept", { actorMemberId: recipient }).status).toBe("accepted");
+    expect(Graph.load(db, undefined, sender).tasksById.has(child.id)).toBe(false);
+    expect(Graph.load(db, undefined, recipient).tasksById.get(child.id)?.effectiveOwnerId).toBe(recipient);
   });
 
   it("keeps ownership on decline and redacts private work from the recipient", () => {

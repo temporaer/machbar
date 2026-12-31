@@ -8,7 +8,7 @@ import { SESSION_COOKIE } from "../src/auth/routes.js";
 import { createProject } from "../src/domain/storyCrud.js";
 import { createTask } from "../src/domain/taskCrud.js";
 import * as schema from "../src/db/schema.js";
-import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
+import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
 const operations = ["task-update", "task-delete", "task-move", "project-update", "project-delete", "project-move", "move-to-hidden-project", "depend-on-hidden-task"] as const;
 const cases = ["work", "private"].flatMap(scope => ["other", "unknown"].flatMap(viewer => operations.map(operation => ({ scope, viewer, operation }))));
@@ -77,8 +77,9 @@ describe("task planning does not mutate or disclose inaccessible projects", () =
     const viewer = member("Viewer"), other = member("Other");
     const ownerId = (owner: string) => owner === "viewer" ? viewer.id : other.id;
     const ancestor = createProject(ctx.handle.db, { title: "Ancestor", scope: "work", ownerMemberId: ownerId(ancestorOwner) });
-    const project = createProject(ctx.handle.db, { title: "Project", parentId: ancestor.id, ownerMemberId: ownerId(projectOwner) });
-    const task = createTask(ctx.handle.db, {
+    const project = insertTestProject(ctx.handle.db, { title: "Project", scope: "work", parentId: ancestor.id, ownerMemberId: ownerId(projectOwner) });
+    const task = insertTestTask(ctx.handle.db, {
+      scope: "work",
       title: "Task owned by viewer",
       projectId: project.id,
       ownerMemberId: viewer.id,
@@ -109,7 +110,7 @@ describe("obsolete previews and hidden projects", () => {
     const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#111111" }).returning().get();
     const viewer = member("Viewer"), other = member("Other");
     const hidden = createProject(ctx.handle.db, { title: "Hidden project title", scope: "work", ownerMemberId: other.id });
-    const task = createTask(ctx.handle.db, { title: "Visible task", projectId: hidden.id, ownerMemberId: viewer.id, ownerInheritanceMode: "explicit" });
+    const task = insertTestTask(ctx.handle.db, { title: "Visible task", scope: "work", projectId: hidden.id, ownerMemberId: viewer.id, ownerInheritanceMode: "explicit" });
     const before = createHash("sha256").update(ctx.handle.sqlite.serialize()).digest("hex");
     const response = await ctx.app.inject({ method: "PATCH", url: `/api/tasks/${task.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(viewer.id), ...(preview ? { "x-machbar-preview": "activation" } : {}) }, payload: { scheduledDate: "2027-01-15", expectedRevision: task.revision } });
     expect(response.statusCode, response.body).toBe(preview ? 400 : 200);

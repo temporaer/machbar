@@ -365,8 +365,6 @@ describe("notification event creation", () => {
     const hannes = addMember(ctx, "Hannes");
     const sarah = addMember(ctx, "Sarah");
     const project = createProject(ctx.handle.db, { title: "Kinderzimmer", scope: "work" });
-    createTask(ctx.handle.db, { title: "Streichen", projectId: project.id });
-    createTask(ctx.handle.db, { title: "Möbel", projectId: project.id });
     ctx.handle.db.delete(schema.notificationEvents).run();
 
     updateProject(
@@ -386,6 +384,8 @@ describe("notification event creation", () => {
       scope: "work",
       ownerMemberId: sarah.id,
     });
+    createTask(ctx.handle.db, { title: "Streichen", projectId: project.id });
+    createTask(ctx.handle.db, { title: "Möbel", projectId: project.id });
     ctx.handle.db.delete(schema.notificationEvents).run();
     updateProject(
       ctx.handle.db,

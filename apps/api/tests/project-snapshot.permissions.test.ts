@@ -6,7 +6,7 @@ import { ChangeNotifier } from "../src/changeNotifier.js";
 import { createProject } from "../src/domain/storyCrud.js";
 import { createTask } from "../src/domain/taskCrud.js";
 import * as schema from "../src/db/schema.js";
-import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
+import { closeTestContext, createTestContext, insertTestProject, type TestContext } from "./helpers.js";
 
 const cases = [true, false].flatMap(ancestorVisible => ["read", "stale-deadline", "fresh-deadline"].map(operation => ({ ancestorVisible, operation })));
 
@@ -20,7 +20,7 @@ describe("project reads and direct writes under visible and hidden ancestors", (
     const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#111111" }).returning().get();
     const viewer = member("Viewer"), other = member("Other");
     const ancestor = createProject(ctx.handle.db, { title: "Ancestor-only confidential title", scope: "work", ownerMemberId: ancestorVisible ? viewer.id : other.id });
-    const source = createProject(ctx.handle.db, { title: "Viewer-owned child", parentId: ancestor.id, ownerMemberId: viewer.id });
+    const source = insertTestProject(ctx.handle.db, { title: "Viewer-owned child", scope: "work", parentId: ancestor.id, ownerMemberId: viewer.id });
     const before = createHash("sha256").update(ctx.handle.sqlite.serialize()).digest("hex");
     notified.mockClear();
     const headers = { [ACTIVITY_ACTOR_HEADER]: String(viewer.id) };
@@ -30,6 +30,7 @@ describe("project reads and direct writes under visible and hidden ancestors", (
     expect(response.statusCode, response.body).toBe(operation === "stale-deadline" ? 409 : 200);
     if (!ancestorVisible) expect(response.body).not.toContain(ancestor.title);
     if (operation === "read") {
+      expect(response.json().parentId).toBe(ancestorVisible ? ancestor.id : null);
       expect(response.json()).not.toHaveProperty("activationDecisionSnapshot");
       expect(response.json()).not.toHaveProperty("directActivationDecisionSnapshot");
     } else if (operation === "stale-deadline") {

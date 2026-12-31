@@ -236,7 +236,7 @@ export function useWorkItemCommands() {
       taskWorkflow.open("completeWithCriteria", task.id, undefined, originDetail);
       return;
     }
-    taskActions.requestToggle(task, undefined, undefined, inlineCompletion);
+    taskActions.requestToggle(task, inlineCompletion);
   }, [taskActions, taskDetail, taskWorkflow]);
 
   const dispatch = useCallback(

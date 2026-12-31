@@ -678,9 +678,6 @@ const extra = {
   expand: "Ausklappen",
   taskDetails: "Details",
   sepaTransferTitle: "SEPA-Überweisung",
-  sepaTransferAdd: "Zahlungsdaten hinzufügen",
-  sepaTransferEmpty: "Keine Zahlungsdaten hinterlegt.",
-  sepaCaptureHint: "Optional. Zahlungsdaten werden nur aus den ausdrücklich eingegebenen Feldern übernommen.",
   sepaRecipient: "Empfänger",
   sepaIban: "IBAN",
   sepaBic: "BIC (optional)",
@@ -698,17 +695,7 @@ const extra = {
   sepaCopyError: "Kopieren ist in diesem Browser nicht verfügbar.",
   sepaCodeInstructions: "Mit einer Banking-App scannen oder das PNG speichern und als Foto importieren.",
   sepaCodeAlt: "EPC-GiroCode für diese SEPA-Überweisung",
-  sepaInvalidRecipient: "Empfänger mit höchstens 70 Zeichen eingeben.",
-  sepaInvalidIban: "IBAN-Format, länderspezifischen Aufbau und Prüfsumme prüfen.",
-  sepaInvalidBic: "BIC mit 8 oder 11 gültigen Zeichen und zugewiesenem Ländercode eingeben.",
-  sepaInvalidAmount: "Betrag zwischen 0,01 und 999.999.999,99 EUR mit höchstens zwei Nachkommastellen eingeben.",
-  sepaInvalidRemittance: "Verwendungszweck auf 140 Zeichen ohne Zeilenumbrüche oder Steuerzeichen begrenzen.",
-  sepaInvalidTextControls: "Zeilenumbrüche und Steuerzeichen aus den Zahlungsdaten entfernen.",
-  sepaInvalidDetails: "Zahlungsdaten prüfen und korrigieren.",
-  sepaInvalidStored: "Gespeicherte Zahlungsdaten sind ungültig. Bitte bearbeiten oder leeren.",
-  sepaUnsupportedCountry: "Das IBAN-Land wird für SEPA-Überweisungen nicht unterstützt.",
-  sepaBicRequired: "Für dieses IBAN-Land ist eine BIC erforderlich.",
-  sepaPayloadTooLarge: "Die Zahlungsdaten überschreiten 331 UTF-8-Bytes. Empfänger oder Verwendungszweck kürzen.",
+  sepaInvalidStored: "Gespeicherte Zahlungsdaten sind ungültig. Kopieren und Exportieren sind nicht möglich.",
   taskPlanFor: "Geplant für",
   dependencySummary: (count: number) =>
     `${count} ${count === 1 ? "offene Abhängigkeit" : "offene Abhängigkeiten"}`,
@@ -2011,7 +1998,7 @@ Wenn die Person die Reflexion beendet, erstelle eine knappe, gut lesbare Zusamme
     task_reopen_required:
       "Öffne die erledigte oder abgebrochene Aufgabe ausdrücklich wieder, bevor du einen neuen Ausführungstermin hinzufügst.",
     scope_mismatch:
-      "Eine Aufgabe kann nicht zwischen Haushalt und Arbeit verschoben werden.",
+      "Aufgaben und Projekte in einer Hierarchie müssen gemeinsam oder für dieselbe Person privat sein.",
     scope_edit_root_only:
       "Nur bei einer Aufgabe/einem Projekt auf oberster Ebene kann der Bereich geändert werden.",
     role_conversion_invalid:

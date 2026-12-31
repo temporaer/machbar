@@ -1,7 +1,7 @@
 import { localizedErrorMessage } from "../lib/errorMessage";
-import type { Tag, Task } from "@machbar/shared";
+import type { Tag } from "@machbar/shared";
 import type { ProjectWithActions, CreationIntent } from "../lib/api";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
@@ -30,15 +30,11 @@ import { CollapsibleGroup } from "../components/CollapsibleGroup";
 import { PageHeader } from "../components/PageHeader";
 import { useLocale } from "../lib/locale";
 import { IconActionGlyph } from "../components/IconActionButton";
-import { InteractionScopeProvider } from "../lib/interactionScope";
 import { nextAgendaScope, readTodayScope, writeTodayScope } from "../lib/todayScope";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
 import { selectLaterInventoryRoots } from "../lib/laterInventory";
-import { ViewCompletionNotice } from "../components/ViewCompletionNotice";
-import { useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
-import { ChildPolicyPrompt } from "../components/ChildPolicyPrompt";
-import { WorkItemKeyboardNavMount } from "../components/WorkItemKeyboardNavMount";
-import { flattenTasks, sameDecisionTree } from "../lib/taskHelpers";
+import { InteractiveWorkItemView } from "../components/InteractiveWorkItemView";
+import { compactTaskTrees } from "../lib/taskHelpers";
 
 /**
  * The Vorhaben tab: current and terminal projects are user stories, and every
@@ -50,14 +46,6 @@ import { flattenTasks, sameDecisionTree } from "../lib/taskHelpers";
  * `lib/useProjectActions.ts` for the optimistic retention.
  */
 export function ProjectsPage() {
-  return (
-    <InteractionScopeProvider>
-      <ProjectsPageContent />
-    </InteractionScopeProvider>
-  );
-}
-
-function ProjectsPageContent() {
   const strings = useStrings();
   const { data: homeAssistant } = useHomeAssistantStatus();
   const { locale } = useLocale();
@@ -123,28 +111,8 @@ function ProjectsPageContent() {
   };
 
   const allProjects = projects ?? [];
-  const allTasks = useMemo(() => {
-    const source = tasks ?? [];
-    const items = source.map((task) => ({ ...task, children: [] as Task[] }));
-    const byId = new Map(items.map((task) => [task.id, task]));
-    for (const task of items) {
-      if (task.parentTaskId !== null) byId.get(task.parentTaskId)?.children.push(task);
-    }
-    for (const task of items) {
-      task.children.sort((a, b) => a.position - b.position || a.id - b.id);
-    }
-    return items;
-  }, [tasks]);
-  const commandTasksById = useMemo(() => {
-    const byId = new Map<number, Task>();
-    const visit = (task: Task) => {
-      if (byId.has(task.id)) return;
-      byId.set(task.id, task);
-      task.children.forEach(visit);
-    };
-    allTasks.forEach(visit);
-    return byId;
-  }, [allTasks]);
+  const commandTasksById = useMemo(() => compactTaskTrees(tasks ?? []), [tasks]);
+  const allTasks = useMemo(() => [...commandTasksById.values()], [commandTasksById]);
 
   const now = new Date();
   const filteredProjects = filterAndSortProjects(allProjects, {
@@ -277,14 +245,15 @@ function ProjectsPageContent() {
     );
 
   return (
-    <ViewCompletionNotice
+    <InteractiveWorkItemView
       accessResource={accessResource}
+      visibleTasks={laterTasks}
+      commandTasks={commandTasksById}
       enabled={tasks !== null}
       readUnavailable={taskReadUnavailable}
       interactionKey={JSON.stringify([scope, foldForSearch(query.trim())])}
       sharedAcrossInteractions
     >
-    <WorkItemKeyboardNavMount />
     <div className="projects-page">
       <PageHeader
         title={strings.projects}
@@ -452,8 +421,6 @@ function ProjectsPageContent() {
                               emptyMessage={strings.noMatchingProjects}
                               showSwipeHint={false}
                               preserveRootOrder
-                              renderChildPolicyPrompt={false}
-                              commandTasks={commandTasksById}
                             />
                           </CollapsibleGroup>
                         ) : (
@@ -463,8 +430,6 @@ function ProjectsPageContent() {
                             emptyMessage={strings.noMatchingProjects}
                             showSwipeHint={false}
                             preserveRootOrder
-                            renderChildPolicyPrompt={false}
-                            commandTasks={commandTasksById}
                           />
                         ),
                       )}
@@ -488,7 +453,6 @@ function ProjectsPageContent() {
           </>
         )
       ) : null}
-      <LaterTaskDecision taskIds={new Set(flattenTasks(laterTasks).map(task => task.id))} commandTasks={commandTasksById} />
       <button
         type="button"
         className="quick-add-fab"
@@ -531,43 +495,6 @@ function ProjectsPageContent() {
         </BottomSheet>
       ) : null}
     </div>
-    </ViewCompletionNotice>
-  );
-}
-
-function LaterTaskDecision({ taskIds, commandTasks }: {
-  taskIds: ReadonlySet<number>;
-  commandTasks: ReadonlyMap<number, Task>;
-}) {
-  const actions = useTaskActions();
-  const eligibility = useTaskCommandEligibility();
-  const pendingId = actions.pendingTask?.id;
-  const ownsDecision = actions.pendingDecisionOwner === null &&
-    actions.pendingCommandEligibilityId === eligibility?.id;
-  const isVisible = pendingId !== undefined && taskIds.has(pendingId);
-  const currentTask = pendingId === undefined ? undefined : commandTasks.get(pendingId);
-  const isCurrent = !!currentTask && !!actions.pendingTask && sameDecisionTree(actions.pendingTask, currentTask);
-  useLayoutEffect(() => {
-    if (eligibility && ownsDecision && pendingId !== undefined && (!isVisible || !isCurrent)) {
-      actions.retirePendingDecisions(eligibility, pendingId);
-    }
-  }, [actions.retirePendingDecisions, eligibility, isCurrent, isVisible, ownsDecision, pendingId]);
-  if (
-    !eligibility?.active ||
-    !ownsDecision ||
-    !isVisible ||
-    !isCurrent ||
-    !actions.pendingTask ||
-    !actions.pendingAction
-  ) return null;
-  return (
-    <ChildPolicyPrompt
-      taskTitle={actions.pendingTask.title}
-      action={actions.pendingAction}
-      busy={actions.pendingIds.has(actions.pendingTask.id)}
-      {...(actions.errors[actions.pendingTask.id] ? { error: actions.errors[actions.pendingTask.id] } : {})}
-      onChoose={actions.resolvePolicy}
-      onClose={actions.cancelPrompt}
-    />
+    </InteractiveWorkItemView>
   );
 }

@@ -22,7 +22,7 @@ import { IconActionGlyph } from "../components/IconActionButton";
 import { useVisibleRefreshInterval } from "../lib/refresh";
 import type { AttentionTone } from "../lib/attentionTone";
 import { useHomeAssistantStatus } from "../lib/useHomeAssistantStatus";
-import { flattenTasks } from "../lib/taskHelpers";
+import { compactTaskTrees, flattenTasks } from "../lib/taskHelpers";
 import { InteractiveWorkItemView } from "../components/InteractiveWorkItemView";
 import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
 import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
@@ -62,12 +62,17 @@ export function TodayPage() {
     refreshError,
     reload,
   } = useAsync(
-    async () => {
+    async signal => {
       const selectionDate = browserCalendarDate();
+      const [agenda, inventory] = await Promise.all([
+        api.getAgenda(currentMemberId, scope, selectionDate),
+        api.searchTasks({ includeTerminal: true }, signal, true),
+      ]);
       return {
         selectionKey: agendaSelectionKey,
         selectionDate,
-        agenda: await api.getAgenda(currentMemberId, scope, selectionDate),
+        agenda,
+        inventory,
       };
     },
     [currentMemberId, scope],
@@ -127,9 +132,14 @@ export function TodayPage() {
     [agenda],
   );
   const commandTasks = useMemo(
-    () => new Map(flattenTasks(visibleTasks).map(task => [task.id, task])),
-    [visibleTasks],
+    () => compactTaskTrees(loadedAgenda?.inventory ?? []),
+    [loadedAgenda?.inventory],
   );
+  // The two viewer-authorized projections can straddle a write. Never
+  // substitute an unseen revision or use the pruned agenda as a fallback.
+  const commandError = refreshError ?? (flattenTasks(visibleTasks).some(
+    task => commandTasks.get(task.id)?.revision !== task.revision,
+  ) ? strings.taskCommandUnavailable : null);
   const containsImportantTask = (task: Task): boolean =>
     (task.kind === "action" &&
       task.status === "actionable" &&
@@ -283,7 +293,7 @@ export function TodayPage() {
     <InteractiveWorkItemView
       accessResource={accessResource}
       enabled={agenda !== null}
-      readUnavailable={error !== null || refreshError !== null}
+      readUnavailable={error !== null || commandError !== null}
       visibleTasks={visibleTasks}
       commandTasks={commandTasks}
     >
@@ -351,12 +361,12 @@ export function TodayPage() {
         <ContributionPulse />
         {loading ? <LoadingState /> : null}
         {error ? <ErrorState message={error} onRetry={reload} /> : null}
-        {refreshError ? <ErrorState message={refreshError} onRetry={reload} /> : null}
+        {commandError ? <ErrorState message={commandError} onRetry={reload} /> : null}
         {handoffQueue}
         {agenda ? (
           <InterventionFocusStrip focus={agenda.interventions} />
         ) : null}
-        <div {...(refreshError ? { inert: "" } : {})}>
+        <div {...(commandError ? { inert: "" } : {})}>
         {agenda
           ? (() => {
               const total =

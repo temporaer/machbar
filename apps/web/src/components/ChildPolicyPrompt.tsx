@@ -1,6 +1,28 @@
+import { useLayoutEffect } from "react";
+import type { Task } from "@machbar/shared";
 import { useStrings } from "../lib/strings";
 import { BottomSheet } from "./BottomSheet";
-import type { ChildPolicy, PendingAction } from "../lib/useTaskActions";
+import { useTaskActions, type ChildPolicy, type PendingAction } from "../lib/useTaskActions";
+
+export function ChildPolicyHost({ currentTask, onChoose }: {
+  currentTask: (id: number) => Task | undefined;
+  onChoose?: (policy: ChildPolicy) => unknown;
+}) {
+  const actions = useTaskActions();
+  const { pendingTask, pendingAction, reconcileDecisions } = actions;
+  // Check held requests too: returning to the original tree must not revive them.
+  useLayoutEffect(() => reconcileDecisions(currentTask), [currentTask, reconcileDecisions]);
+  if (!pendingTask || !pendingAction) return null;
+  const error = actions.errors[pendingTask.id];
+  return <ChildPolicyPrompt
+    taskTitle={pendingTask.title}
+    action={pendingAction}
+    busy={actions.pendingIds.has(pendingTask.id)}
+    {...(error ? { error } : {})}
+    onChoose={onChoose ?? actions.resolvePolicy}
+    onClose={actions.cancelPrompt}
+  />;
+}
 
 /**
  * Shown whenever a task with open descendants is marked done/cancelled.

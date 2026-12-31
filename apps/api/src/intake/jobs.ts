@@ -30,6 +30,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { Env } from "../env.js";
 import { AppError } from "../errors.js";
+import { Graph } from "../domain/graph.js";
 import { activeHomeAssistantIntegration } from "../integrations/homeAssistant.js";
 import {
   enqueueHomeAssistantRequest,
@@ -397,6 +398,12 @@ export function getIntake(
     priority: number | null;
     size: "S" | "M" | "L" | "XL" | null;
   }> : [];
+  if (breakdownRows.length > 0) {
+    const graph = Graph.load(db, undefined, viewerMemberId ?? undefined);
+    if (breakdownRows.some(row => !graph.tasksById.has(row.id) && !graph.projectsById.has(row.id))) {
+      throw AppError.notFound("intake_not_found", "The intake was not found.");
+    }
+  }
   const breakdownSource = job.breakdownTaskId === null
     ? null
     : breakdownRows.find((row) => row.id === job.breakdownTaskId) ?? null;

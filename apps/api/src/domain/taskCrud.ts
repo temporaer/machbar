@@ -22,7 +22,6 @@ import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
-  getDirectChildren,
   getEffectiveOwners,
   neutralizeContribution,
   neutralizeEntityContributions,
@@ -40,6 +39,7 @@ import { assertActionTask } from "./taskKindGuard.js";
 import { assertAcceptanceCriteriaChecked } from "./acceptanceCriteria.js";
 import { insertTaskRow, nextTaskPosition, storedTaskStatus } from "./taskRowInsert.js";
 import { cascadeDescendantScope } from "./scopeCascade.js";
+import { assertTreePrivacy, taskSiblings } from "./treePrivacy.js";
 import {
   MutationContext,
   actor,
@@ -59,8 +59,8 @@ import {
 // Task read helpers
 // ---------------------------------------------------------------------------
 
-export function getTaskOrThrow(db: Db, id: number) {
-  const task = Graph.load(db).tasksById.get(id);
+export function getTaskOrThrow(db: Db, id: number, context?: MutationContext) {
+  const task = Graph.forMutation(db, context).tasksById.get(id);
   if (!task) {
     throw AppError.notFound(
       "task_not_found",
@@ -73,22 +73,12 @@ export function getTaskOrThrow(db: Db, id: number) {
 
 /** Lifecycle task descendants, excluding historical project subtrees. */
 export function listDescendants(db: Db, rootId: number, context?: MutationContext) {
-  const ids = repoGetDescendantIds(db, rootId, true);
-  const graph = context && "viewerMemberId" in context
-    ? Graph.load(db, undefined, context.viewerMemberId ?? undefined)
-    : Graph.load(db);
-  const inScope = (item: { scope: WorkItemScope }) =>
-    context?.viewerScope === undefined || item.scope === context.viewerScope;
-  if (ids.some((id) => {
-    const project = graph.projectsById.get(id);
-    return project !== undefined && inScope(project);
-  })) {
+  const graph = Graph.forMutation(db, context);
+  const ids = repoGetDescendantIds(db, rootId, [...graph.tasksById.keys(), ...graph.projectsById.keys()]);
+  if (ids.some((id) => graph.projectsById.has(id))) {
     throw AppError.conflict("task_transition_invalid", "Move this task's open child projects out before completing or cancelling its outline.", { taskId: rootId, reason: "project_descendants" });
   }
-  return ids.flatMap((id) => {
-    const task = graph.tasksById.get(id);
-    return task && inScope(task) ? [task] : [];
-  });
+  return ids.map((id) => graph.tasksById.get(id)!);
 }
 
 // ---------------------------------------------------------------------------
@@ -839,8 +829,14 @@ export function createTaskSuccessor(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const predecessor = getTaskOrThrow(txDb, taskId);
+    const predecessor = getTaskOrThrow(txDb, taskId, context);
+    assertTreePrivacy(txDb, taskId);
     assertActionTask(predecessor, "createSuccessor");
+    const privateRoot = predecessor.scope === "work" && predecessor.parentTaskId === null && predecessor.projectId === null;
+    if (privateRoot && (input.ownerInheritanceMode === "none" ||
+      (input.ownerMemberId != null && input.ownerMemberId !== predecessor.effectiveOwnerId))) {
+      throw AppError.conflict("scope_mismatch", "A private successor must keep the same owner.");
+    }
     const hadNextAction =
       predecessor.projectId === null
         ? true
@@ -850,7 +846,7 @@ export function createTaskSuccessor(
         ? true
         : projectHasTaskPlan(txDb, predecessor.projectId);
     const successorPosition = predecessor.position + 1;
-    const laterSiblings = getDirectChildren(txDb, predecessor.parentTaskId ?? predecessor.projectId)
+    const laterSiblings = taskSiblings(txDb, predecessor.parentTaskId ?? predecessor.projectId, predecessor)
       .filter((item) => item.position >= successorPosition);
     for (const sibling of laterSiblings) {
       tx
@@ -865,6 +861,10 @@ export function createTaskSuccessor(
     }
     const successor = insertTask(txDb, {
       ...input,
+      scope: predecessor.scope,
+      ...(predecessor.privacyOwnerMemberId != null ? { privacyOwnerMemberId: predecessor.privacyOwnerMemberId } : {}),
+      ...(privateRoot
+        ? { ownerMemberId: predecessor.effectiveOwnerId, ownerInheritanceMode: "explicit" as const } : {}),
       status: input.status ?? "actionable",
       projectId: predecessor.projectId,
       parentTaskId: predecessor.parentTaskId,
@@ -961,7 +961,7 @@ export function updateTask(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const currentTask = getTaskOrThrow(txDb, id);
+    const currentTask = getTaskOrThrow(txDb, id, context);
     if (currentTask.kind === "reference") {
       assertReferenceCapableInput(input as unknown as Record<string, unknown>);
     }
@@ -983,7 +983,9 @@ export function updateTask(
     }
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
-    const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined
+    const changesOwnership = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined;
+    if (changesOwnership) assertTreePrivacy(txDb, id);
+    const descendantOwnerIds = changesOwnership
       ? repoGetDescendantIds(txDb, id)
       : [];
     const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
@@ -1469,6 +1471,7 @@ export function updateTask(
         closePendingResponsibilityHandoffs(txDb, "project", clearedProjectIds, actor(context));
       }
     }
+    if (changesOwnership) assertTreePrivacy(txDb, id);
     if (removingExternalWait) {
       if (!changedFields.includes("externalWait")) {
         changedFields.push("externalWait");
@@ -1533,7 +1536,7 @@ export function updateTask(
     ) {
       touchTask(txDb, id);
     }
-    const updated = getTaskOrThrow(txDb, id);
+    const updated = getTaskOrThrow(txDb, id, context);
     if (effectiveOwnerBefore !== effectiveOwnerId(txDb, id) ||
       (patch.ownerMemberId !== undefined && patch.ownerMemberId !== currentTask.ownerMemberId) ||
       (patch.ownerInheritanceMode !== undefined && patch.ownerInheritanceMode !== currentTask.ownerInheritanceMode)) {
@@ -1954,7 +1957,8 @@ export function appendTaskNotes(
 export function deleteTask(db: Db, id: number, context?: MutationContext) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, id);
+    const task = getTaskOrThrow(txDb, id, context);
+    assertTreePrivacy(txDb, id);
     const descendantIds = repoGetDescendantIds(txDb, id);
     const affectedCount = descendantIds.length + 1;
     const projectHadNextAction =

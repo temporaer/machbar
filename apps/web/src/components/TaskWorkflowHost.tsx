@@ -7,7 +7,6 @@ import {
   TaskCommandEligibilityProvider,
   useChildPolicyOwner,
   useTaskActions,
-  useTaskCommandEligibility,
 } from "../lib/useTaskActions";
 import { useTaskWorkflow, type TaskWorkflowState } from "../lib/taskWorkflowContext";
 import { MoveTaskSheet } from "./MoveTaskSheet";
@@ -21,7 +20,7 @@ import { TaskTagsSheet } from "./TaskTagsSheet";
 import { TaskContextsSheet } from "./TaskContextsSheet";
 import { TaskConvertToProjectSheet } from "./TaskConvertToProjectSheet";
 import { CompleteWithCriteriaSheet } from "./CompleteWithCriteriaSheet";
-import { ChildPolicyPrompt } from "./ChildPolicyPrompt";
+import { ChildPolicyHost } from "./ChildPolicyPrompt";
 import { TaskClarificationSheet } from "./TaskClarificationSheet";
 import { useStrings } from "../lib/strings";
 import { useIdentity } from "../lib/identity";
@@ -53,7 +52,7 @@ export function TaskWorkflowHost() {
   const { currentMemberId } = useIdentity();
   const childPolicyOwner = useMemo(
     () => Symbol("task-workflow-child-policy"),
-    [workflow.currentOpeningId],
+    [workflow.currentOpeningId, currentMemberId],
   );
   useLayoutEffect(() => {
     if (previousLocationKey.current === location.key) return;
@@ -94,7 +93,6 @@ function TaskWorkflowContent({ state, openingId }: {
   const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const taskActions = useTaskActions();
   const decisionOwner = useChildPolicyOwner();
-  const commandEligibility = useTaskCommandEligibility();
   const handoffState = useResponsibilityHandoffs(authEnabled && authenticated && state.kind === "assignOwner", currentMemberId);
   const handoffActions = useResponsibilityHandoffActions();
   const taskDetail = useTaskDetail();
@@ -276,6 +274,7 @@ function TaskWorkflowContent({ state, openingId }: {
           <CompleteWithCriteriaSheet
             workItem={task}
             workItemType="task"
+            initialError={requirementsEpoch > 0 ? taskActions.errors[task.id] ?? null : null}
             onClose={close}
             onRefresh={reload}
             onComplete={(criteriaToCheck, childPolicy) => run(() => taskActions.complete(
@@ -285,22 +284,13 @@ function TaskWorkflowContent({ state, openingId }: {
                 true,
               ))}
           />
-          {taskActions.pendingTask?.id === task.id &&
-          taskActions.pendingDecisionOwner === decisionOwner &&
-          taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) &&
-          taskActions.pendingAction ? (
-            <ChildPolicyPrompt
-              taskTitle={taskActions.pendingTask.title}
-              action={taskActions.pendingAction}
-              busy={taskActions.pendingIds.has(task.id)}
-              {...(taskActions.errors[task.id] ? { error: taskActions.errors[task.id] } : {})}
-              onChoose={async policy => {
-                const result = await run(() => taskActions.resolvePolicy(policy));
-                if (result !== undefined && isCurrent()) close();
-              }}
-              onClose={taskActions.cancelPrompt}
-            />
-          ) : null}
+          <ChildPolicyHost
+            currentTask={id => id === task.id ? task : undefined}
+            onChoose={async policy => {
+              const result = await run(() => taskActions.resolvePolicy(policy));
+              if (result !== undefined && isCurrent()) close();
+            }}
+          />
         </>
       );
     default:

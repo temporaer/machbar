@@ -32,6 +32,8 @@ import {
   touchProject,
 } from "./workItemShared.js";
 import { cascadeDescendantScope } from "./scopeCascade.js";
+import { workItemVisibleToViewer } from "./workItemVisibility.js";
+import { assertTreePrivacy } from "./treePrivacy.js";
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -80,13 +82,15 @@ export interface CreateProjectInput {
   scope?: WorkItemScope;
 }
 
-export function getProjectOrThrow(db: Db, id: number) {
+export function getProjectOrThrow(db: Db, id: number, context?: MutationContext) {
   const project = db
     .select()
     .from(schema.workItems)
     .where(and(eq(schema.workItems.id, id), eq(schema.workItems.role, "story")))
     .get();
-  if (!project) {
+  if (!project || (context?.viewerScope !== undefined && project.scope !== context.viewerScope)
+    || (context && ("viewerMemberId" in context || context.viewerScope !== undefined)
+      && !workItemVisibleToViewer(project, context.viewerMemberId ?? undefined))) {
     throw AppError.notFound(
       "project_not_found",
       "The requested project was not found.",
@@ -118,7 +122,7 @@ export function createProject(
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
     const parentId = input.parentId ?? null;
-    const parent = parentId !== null ? getProjectOrThrow(txDb, parentId) : null;
+    const parent = parentId !== null ? getProjectOrThrow(txDb, parentId, context) : null;
     const scope: WorkItemScope =
       parent !== null ? (parent.scope as WorkItemScope) : input.scope ?? "household";
     const requestedStatus = input.status ?? "backlog";
@@ -135,9 +139,8 @@ export function createProject(
     // A "work" project is always owner-only; a root project with nobody set
     // as owner would be invisible to everyone including whoever just
     // created it, so default the owner to the creator when none was given.
-    const requestedOwnerMemberId =
-      input.ownerMemberId ?? (scope === "work" ? actor(context) : null);
-    const ownerMemberId = requestedOwnerMemberId;
+    const ownerMemberId =
+      input.ownerMemberId ?? (scope === "work" ? parent?.ownerMemberId ?? actor(context) : null);
     const maxPosition = getDirectChildren(txDb, parentId)
       .reduce((max, item) => Math.max(max, item.position), -1);
 
@@ -159,6 +162,7 @@ export function createProject(
       .returning()
       .get();
 
+    if (parentId !== null) assertTreePrivacy(txDb, project.id);
     if (input.tagIds && input.tagIds.length > 0) {
       for (const tagId of input.tagIds) {
         tx.insert(schema.workItemTags)
@@ -231,11 +235,12 @@ export function updateProject(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
+    const project = getProjectOrThrow(txDb, id, context);
     assertExpectedRevision("project", id, project.revision, input.expectedRevision);
     const mayChangeEffectiveOwners =
       (input.ownerMemberId !== undefined && input.ownerMemberId !== project.ownerMemberId) ||
       (input.scope !== undefined && input.scope !== project.scope);
+    if (mayChangeEffectiveOwners) assertTreePrivacy(txDb, id);
     const descendantIds = mayChangeEffectiveOwners
       ? repoGetDescendantIds(txDb, id)
       : [];
@@ -393,6 +398,7 @@ export function updateProject(
       }
     }
 
+    if (mayChangeEffectiveOwners) assertTreePrivacy(txDb, id);
     if (tagsChanged) {
       tx.delete(schema.workItemTags)
         .where(eq(schema.workItemTags.workItemId, id))
@@ -414,7 +420,7 @@ export function updateProject(
     if (Object.keys(patch).length > 0 || tagsChanged || contextsChanged) {
       touchProject(txDb, id);
     }
-    const updated = getProjectOrThrow(txDb, id);
+    const updated = getProjectOrThrow(txDb, id, context);
     if (patch.ownerMemberId !== undefined && patch.ownerMemberId !== project.ownerMemberId) {
       closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     }
@@ -547,8 +553,8 @@ export function deleteProject(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
-
+    const project = getProjectOrThrow(txDb, id, context);
+    assertTreePrivacy(txDb, id);
     if (!options.deleteTasks) {
       const detachedIds = repoGetDescendantIds(txDb, id);
       const ownersBefore = getEffectiveOwners(txDb);
@@ -569,6 +575,12 @@ export function deleteProject(
           },
         },
       });
+      if (project.scope === "work") {
+        tx.update(schema.workItems).set({
+          ownerMemberId: project.ownerMemberId, ownerInheritanceMode: "explicit",
+        }).where(and(eq(schema.workItems.parentId, id), eq(schema.workItems.role, "task"),
+          eq(schema.workItems.ownerInheritanceMode, "inherit"))).run();
+      }
       tx.update(schema.workItems)
         .set({
           parentId: null,
