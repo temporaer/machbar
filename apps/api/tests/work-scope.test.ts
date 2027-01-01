@@ -152,7 +152,8 @@ describe("work-task scope", () => {
       payload: { expectedRevision: root.revision, ownerMemberId: b.id },
     });
     expect(db.select().from(schema.workItems).all()).toEqual(before);
-    expect(response.statusCode, response.body).toBe(404);
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("scope_mismatch");
   });
 
   it("rejects conflicting private successors without changing sibling positions", async () => {
