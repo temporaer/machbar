@@ -474,20 +474,40 @@ WorkItem(role=story) ─── WorkItem(role=task)
   (`S | M | L | XL`); effort guides splitting and sorting only and never
   changes eligibility or workflow. Tasks may also carry optional structured
   SEPA transfer details in `work_items.sepa_transfer`; references cannot carry
-  payment details, and changes use the ordinary revision-checked task mutation.
+  payment details. API and MCP use the ordinary revision-checked task mutation.
+  Capture has no payment fields. `SepaTransferMaterial` only displays authorized
+  data, copies values and renders/exports the EPC code locally. Replacing or
+  clearing the material invalidates outstanding output work.
 - **Tags** are many-to-many with WorkItems via `work_item_tags`. Every tag has a
   persisted colour; newly created names map deterministically onto the
   application palette, so colours do not change between clients or renders.
 - **Scope** (`work_items.scope`, `"household" | "work"`, default
   `"household"`) separates household work from a member's own work tasks.
   Unlike owner/tags, scope is not a per-task inheritance override: only the
-  root of a subtree can set it, and it cascades unconditionally to every
+  root of a tree can set it, and it cascades atomically to every
   descendant; a non-root `scope` in a create/update input is ignored. Work
   items are strictly owner-only (never returned to any other member, in any
   list/search/dashboard/aggregate) and never mixed with household items in
   the same view. Work items never contribute to points/gamification. See
   `docs/architecture-rules.md`'s "Task/project `scope` and the `Graph.load`
   viewer contract" section for the enforcement mechanism.
+  `assertTreePrivacy` checks the affected tree inside structural transactions,
+  including effective task owners after inheritance and durable privacy triggers.
+  Ordinary household delegation is unrestricted; work needs one effective
+  owner even for a singleton. New children inherit durable privacy, but moves
+  cannot change it in either direction. Work handoffs transfer only roots
+  whose descendants all inherit ownership. Project-only deletion advances
+  each detached child's revision once; only current offers with unchanged
+  ownership can follow the new revision. Invalid
+  edits roll back rather than repairing or transferring descendants. Lifecycle
+  commands use `Graph.forMutation` and stop at inaccessible edges, including
+  credential scope restrictions. A viewer-authorized prerequisite outside
+  credential scope contributes only its resolution state, never its details.
+  Saved breakdowns distinguish deleted children (stale on Apply) from
+  inaccessible children (unreadable). Commands do not require an unrelated tree to pass
+  an integrity scan. To check an existing database from the repository root,
+  run `npx tsx apps/api/scripts/check-tree-privacy.ts /path/to/machbar.sqlite`.
+  The read-only check reports pass (0) or failure (1) without listing rows.
 
 ### Inheritance chains
 
@@ -798,10 +818,11 @@ task workflows inherit them. This removes owner/scope parameters from row,
 keyboard, detail, and workflow callers. `useTaskActions` validates the
 capability at the canonical mutation boundary and again when resolving
 child-policy decisions, so a stale portalled prompt cannot bypass view read
-failure. `ChildPolicyOwnerProvider` distinguishes a detail opening's decisions
-from its originating outline while preserving the same capability. Closing or
-replacing that detail retires its decision; a Later row decision also retires
-when its target leaves the rendered inventory. A null capability is allowed only for actions with no read-bound
+failure. `ChildPolicyOwnerProvider` distinguishes a detail or focused task-workflow
+opening's decisions from its originating outline while preserving the same
+capability. Closing or replacing either opening retires its decision and any
+unresolved server continuation; a Later row decision also retires when its
+target leaves the rendered inventory. A null capability is allowed only for actions with no read-bound
 originating view; independent task-detail entry points must load their own task
 before rendering commands and close on access denial. Actions opened from a
 guarded view retain its capability through detail/workflow handoffs, and a
@@ -822,6 +843,32 @@ contains only task ID/title, action, occurrence kind and expiry, never a task DT
 ancestor, sibling, section or destination. Its noninteractive body portal stays
 outside inert page/modal roots. A newer lifecycle confirmation replaces the notice and
 restarts its three-second timer; no notification backlog is stored.
+
+`InteractiveWorkItemView` composes those existing read/feedback owners with one
+local `InteractionScopeProvider`, keyboard registration, and a single
+child-policy prompt host for compiled outlines. All, Today and Later provide their
+visible selection and viewer-authorized command task map; the host checks
+current membership and `sameDecisionTree` for pending requests and prompts.
+Today fetches compact authorized inventory alongside the pruned agenda; Today
+and Later reconstruct command trees with `compactTaskTrees`. An observed
+change retires the affected attempt even if the previous tree reappears.
+Unrelated decisions retain their owner and capability.
+`TaskOutline` suppresses its local prompt only inside this composition, so
+multiple groups cannot mount competing dialogs. Interaction state remains
+view-local, and task-detail/workflow decisions retain their separate
+per-opening owner and eligibility handoff. Task detail reconciles the displayed
+task and direct child commands against their own subtrees, so a sibling edit
+does not invalidate a child's decision. Split uses the outline's host rather
+than running a second reconciliation.
+Compiled task trees may omit authorized descendants for presentation; they do
+not establish that lifecycle policy is unnecessary. When a completion or
+cancellation has no known open descendants, `useTaskActions` omits the
+policy and lets the canonical server command return
+`descendants_policy_required` if needed. That exact conflict opens the same
+prompt with the captured task revision and decision owner; selecting a policy
+is a new explicit command, never an automatic retry or a reread-based revision
+adoption. Capability retirement or decision-owner replacement makes the
+continuation inert.
 
 Identity, route, filter, member/scope, and access retirement normally clears the
 originating notice and retires the corresponding capability. A matching access
@@ -1468,8 +1515,13 @@ available when only the project read is incomplete.
 - Task completion with retained criteria is resolved centrally in
   `useWorkItemCommands()`: unchecked criteria open the shared
   `CompleteWithCriteriaSheet`, then dispatch the same `task.toggleDone`
-  command after the criteria are checked. The API independently validates
-  criteria inside the canonical task completion transaction.
+  command after the criteria are checked. If a newly open descendant is found
+  by the server after the focused read, the matching required-policy response
+  opens the task workflow's decision prompt without discarding the checked
+  criteria. The explicit policy continuation submits those criteria and the
+  captured revision together; the workflow closes only after the API confirms
+  the completion. The API independently validates criteria inside the
+  canonical task completion transaction.
 - Every row shows its server-confirmed status; pending actions disable conflicting controls.
 
 #### Filtering and ordering the list
@@ -1655,6 +1707,28 @@ owner/driver workflow; inherited task ownership identifies the parent-task or
 project source from `effectiveOwnerSource`. Project ancestry appears once in
 clickable breadcrumbs, not as a second ownership/property control. Scheduled dates
 and deadlines have separate buttons and target the same planning draft.
+
+Within one task-detail opening, `useTaskDetailEditingSession` is the shared
+revision and callback-identity owner for title and notes drafts. Checklist and
+attachment are one-shot writes, not registered drafts, and do not cache command
+receipts. Each dirty text draft retains its own captured
+revision and field baseline; an own confirmed write returns an immutable receipt
+that advances a sibling only when its captured revision equals the write's
+expected revision and its baseline field is unchanged in the confirmed result.
+SEPA material is read-only and does not participate in this session.
+Pending writes block classification and conversion. Dirty Inbox classification
+and conversion use the existing detail exit decision: Save advances only through
+contiguous confirmed text receipts, and Discard keeps the captured revision.
+Conversion carries that revision into its focused workflow, where both reads
+must agree before confirmation; a conflict requires a fresh explicit retry and
+confirmation. Clean conversion retains its ordinary workflow.
+An external same-field change remains conflicted until explicit resolution and
+does not authorize a stale retry or reload. An unchanged field in an
+authoritative read may advance a clean continuation, but ordinary uncertainty
+does not. Replaced openings, route/inspection replacement, access loss and
+retired writes invalidate sibling drafts and pending exits; the existing detail
+owner coordinates Save/Discard/Stay. Only a confirmed commit closes the
+corresponding editor or allows a guarded task action to continue.
 
 `DetailPropertyPill` remains the shared current-value control. Detail summary
 CSS makes it quiet and wraps long values while keeping 44px touch targets;
@@ -1869,13 +1943,23 @@ cover reload or cross-origin exits. AI proposal review remains a separate batch
 editor with independently editable items and its existing draft-versus-Apply
 boundary.
 
-The task-detail payment editor reports its dirty/saving state and save/discard
-operations to the detail owner. The workflow owner routes detail replacement,
-dismissal, queue advancement, and focused workflow openings through that
-decision; classification also waits for it and uses the confirmed payment
-revision. Dirty payment drafts block route/history navigation with
-Save/Discard/Stay, and unload uses the browser's native warning. Failed saves
-keep the decision and draft available; access loss still retires the editor.
+Detail text and planning retain independent draft/save owners, but register
+their exit handlers through `useTaskWorkflowNavigationGuard` in the existing
+task workflow owner. One task-specific router blocker sequences a dirty or
+pending planner's decision before the detail text decision; a clean planner
+cannot bypass dirty title/notes, and saving/discarding a planner cannot authorize
+discarding text. Stay cancels the navigation without clearing either remaining
+draft. Pending writes disable exit choices; failure requires an explicit retry
+or discard. Settled or retired continuations cannot navigate a replacement
+opening. Clean sheets do not warn on unload.
+
+The workflow owner also routes detail replacement, dismissal, queue advancement
+and replacing workflow openings through that same registered detail exit handler.
+The detail decision dialog renders its pending decision; it does not register
+another guard. Same-task
+planning, availability and waiting property opens preserve text normally, but
+explicit Save/Discard after a pending write fails still saves/discards that text.
+Read-only SEPA material has no editor draft or exit participant.
 
 | Transition | Event | Observable result |
 | --- | --- | --- |
@@ -1907,7 +1991,10 @@ attachment metadata is persisted outside notes.
 cursor insertion in an authored notes draft and immediate append through
 `useTaskActions`/`useProjectActions`. Once a file upload resolves, a failed
 notes mutation retries the resolved Markdown reference rather than uploading
-the bytes again. `MarkdownNotes` maps only valid positive IDs to same-origin
+the bytes again. Task detail blocks navigation during upload, insertion and
+retry, including in the notes and append editors, until delivery or explicit
+dismissal. Retiring the opening prevents late delivery into another session.
+`MarkdownNotes` maps only valid positive IDs to same-origin
 Machbar binary routes and keeps its existing scheme allowlist for all other
 links. Thumbnail responses use a short private browser cache; previews and
 downloads remain mediated authenticated routes. `PaperlessAttachmentStrip`
@@ -2307,7 +2394,11 @@ Open projects block task ancestors from candidacy; completed, cancelled or
 archived project subtrees stop traversal. Its projection supplies the same
 open-project container IDs to `Graph.taskContainsOpenProject`, ordinary Today
 selection (including standalone tasks) and lifecycle guards. Child projects keep
-their own normal next-action lane. Task lifecycle descendant collection skips
+their own normal next-action lane. Viewer-scoped projections traverse only
+connected authorized rows, so hidden legacy branches cannot alter visible
+container facts or join visible descendants across an inaccessible edge.
+Dependency resolution retains its separate member-authorized scope.
+Task lifecycle descendant collection skips
 terminal project subtrees entirely, preserving their statuses, revisions and
 history while allowing the containing task to complete or cancel.
 

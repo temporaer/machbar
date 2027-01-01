@@ -159,10 +159,19 @@ export async function applyIntake(
     return !newPlanningCheck;
   });
   if (issues.length > 0) throw AppError.badRequest("intake_draft_invalid", "The intake draft is invalid.", { issues });
-  if (stored.breakdownTaskId !== null) assertBreakdownDraft(draftToValidate);
+  if (stored.breakdownTaskId !== null) {
+    assertBreakdownDraft(draftToValidate);
+    if (stored.scope === "work" && draftToValidate.workItems.some(item =>
+      item.enabled && item.ownerMemberId !== null && item.ownerMemberId !== viewerMemberId &&
+      !committedWork.some(work => work.key === item.key))) {
+      throw AppError.conflict("scope_mismatch", "Private work must belong to the same owner.");
+    }
+  }
   else {
     try {
-      assertIntakeDestinations(db, draftToValidate, stored.scope, viewerMemberId, new Set(committedWork.map((work) => work.key)));
+      assertIntakeDestinations(db, draftToValidate, stored.scope, viewerMemberId,
+        new Set(committedWork.map(work => work.key)), new Map(committedWork.map(work => [work.key, work.workItemId])), context.actorMemberId ?? null,
+        attachments.length > 0 || (previousResults?.paperlessDocumentIds.length ?? 0) > 0);
     } catch (error) {
       if (error instanceof AppError && error.code === "intake_draft_invalid"
         && stored.status === "partially_applied"
@@ -209,7 +218,9 @@ export async function applyIntake(
     if (claimDraft === undefined) throw AppError.badRequest("intake_draft_invalid", "A draft is required for the initial apply.");
     if (current.breakdownTaskId === null) {
       const ledger = parse<IntakeApplyResults>(current.applyResultsJson)?.work ?? [];
-      assertIntakeDestinations(tx as unknown as Db, claimDraft, current.scope, viewerMemberId, new Set(ledger.map((work) => work.key)));
+      assertIntakeDestinations(tx as unknown as Db, claimDraft, current.scope, viewerMemberId,
+        new Set(ledger.map(work => work.key)), new Map(ledger.map(work => [work.key, work.workItemId])), context.actorMemberId ?? null,
+        attachments.length > 0 || (parse<IntakeApplyResults>(current.applyResultsJson)?.paperlessDocumentIds.length ?? 0) > 0);
     }
     const claimToken = randomUUID();
     const claimNow = nowIso();
@@ -260,7 +271,9 @@ export async function applyIntake(
       for (const attachment of attachments.slice(results.paperlessDocumentIds.length)) {
         const bytes = await readFile(attachmentPath(env, id, attachment.id));
         if (stored.breakdownTaskId === null) {
-          assertIntakeDestinations(db, draft, stored.scope, viewerMemberId, new Set(results.work.map((work) => work.key)));
+          assertIntakeDestinations(db, draft, stored.scope, viewerMemberId,
+            new Set(results.work.map(work => work.key)), new Map(results.work.map(work => [work.key, work.workItemId])), context.actorMemberId ?? null,
+            attachments.length > 0 || results.paperlessDocumentIds.length > 0);
         }
         const document = await uploadAndResolveDocument(paperless, {
           filename: attachment.filename,
@@ -284,7 +297,7 @@ export async function applyIntake(
         if (saved.changes !== 1) throw AppError.conflict("stale_write_conflict", "The intake apply claim was lost.");
       }
     } catch (error) {
-      if (error instanceof AppError && (error.code === "stale_write_conflict" || error.code === "intake_draft_invalid")) throw error;
+      if (error instanceof AppError && (error.code === "stale_write_conflict" || error.code === "intake_draft_invalid" || error.code === "scope_mismatch")) throw error;
       if (logger) logger.error({ err: error }, "Intake Paperless retention failed.");
       else console.error("Intake Paperless retention failed.", error);
       throw new AppError(502, "intake_source_retention_failed", "The source could not be retained in Paperless.");
@@ -315,7 +328,9 @@ export async function applyIntake(
       return;
     }
     const existingKeys = new Set(results.work.map((item) => item.key));
-    assertIntakeDestinations(tx as unknown as Db, draft, jobNow.scope, viewerMemberId, existingKeys);
+    assertIntakeDestinations(tx as unknown as Db, draft, jobNow.scope, viewerMemberId,
+      existingKeys, new Map(results.work.map(work => [work.key, work.workItemId])), context.actorMemberId ?? null,
+      attachments.length > 0 || results.paperlessDocumentIds.length > 0);
     const enabled = draft.workItems.filter((item) => item.enabled);
     const byKey = new Map(enabled.map((item) => [item.key, item]));
     const sorted: typeof enabled = [];

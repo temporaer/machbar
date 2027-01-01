@@ -40,6 +40,18 @@ export function sameDecisionTree(left: Task, right: Task): boolean {
     });
 }
 
+/** Compact search contains one viewer-authorized row per task, without nested copies. */
+export function compactTaskTrees(tasks: readonly Task[]) {
+  const byId = new Map(tasks.map(task => [task.id, { ...task, children: [] as Task[] }]));
+  for (const task of byId.values()) {
+    if (task.parentTaskId !== null) byId.get(task.parentTaskId)?.children.push(task);
+  }
+  for (const task of byId.values()) {
+    task.children.sort((a, b) => a.position - b.position || a.id - b.id);
+  }
+  return byId;
+}
+
 /**
  * Returns the highest open task on each descendant branch. Closed tasks may
  * still contain open descendants, so their branches must keep being searched.

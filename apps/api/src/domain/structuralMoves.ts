@@ -18,7 +18,7 @@ import { getProjectOrThrow } from "./storyCrud.js";
 import { assertParentAcceptsChildren, getTaskOrThrow } from "./taskCrud.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
 import { closePendingResponsibilityHandoffsForOwnerChanges } from "../repo/responsibilityHandoffRepo.js";
-import { Graph } from "./graph.js";
+import { assertTreePrivacy, taskSiblings } from "./treePrivacy.js";
 import {
   MutationContext,
   actor,
@@ -37,6 +37,16 @@ export interface MoveTaskInput {
   projectId?: number | null;
   position?: number;
   expectedRevision: number;
+}
+
+function assertMoveBoundary(
+  source: { scope: string; privacyOwnerMemberId?: number | null },
+  destination: { scope: string; privacyOwnerMemberId?: number | null },
+) {
+  if (source.scope !== destination.scope ||
+    (source.privacyOwnerMemberId ?? null) !== (destination.privacyOwnerMemberId ?? null)) {
+    throw AppError.conflict("scope_mismatch", "A move cannot cross a privacy boundary.");
+  }
 }
 
 function reindexGroup(tx: Db, orderedIds: number[], movingId: number) {
@@ -59,13 +69,6 @@ function reindexGroup(tx: Db, orderedIds: number[], movingId: number) {
  * concrete destination; this command validates concurrency and hierarchy
  * invariants, moves the whole subtree, and normalizes both sibling groups.
  */
-/** Keep private subtrees outside shared container lifecycle cascades. */
-function assertPrivateHierarchy(source: { privacyOwnerMemberId?: number | null }, destination: { privacyOwnerMemberId?: number | null } | null): void {
-  if (source.privacyOwnerMemberId != null && destination !== null && source.privacyOwnerMemberId !== destination.privacyOwnerMemberId) {
-    throw AppError.conflict("scope_mismatch", "Private work can only be nested within the same private owner's hierarchy or moved to top level.");
-  }
-}
-
 export function moveTask(
   db: Db,
   taskId: number,
@@ -74,7 +77,7 @@ export function moveTask(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, taskId);
+    const task = getTaskOrThrow(txDb, taskId, context);
     assertExpectedRevision(
       "task",
       taskId,
@@ -82,6 +85,7 @@ export function moveTask(
       input.expectedRevision,
     );
 
+    assertTreePrivacy(txDb, taskId);
     const newParentTaskId =
       "parentTaskId" in input ? input.parentTaskId ?? null : task.parentTaskId;
 
@@ -94,8 +98,7 @@ export function moveTask(
           { taskId },
         );
       }
-      const newParent = getTaskOrThrow(txDb, newParentTaskId);
-      assertPrivateHierarchy(task, newParent);
+      const newParent = getTaskOrThrow(txDb, newParentTaskId, context);
       assertParentAcceptsChildren(txDb, newParentTaskId);
       if (wouldCreateHierarchyCycle(txDb, taskId, newParentTaskId)) {
         throw AppError.conflict(
@@ -105,27 +108,15 @@ export function moveTask(
         );
       }
       newProjectId = newParent.projectId;
-      if (newParent.scope !== task.scope) {
-        throw AppError.conflict(
-          "scope_mismatch",
-          "A task cannot be moved across household/work scope.",
-          { taskId, parentTaskId: newParentTaskId },
-        );
-      }
+      assertMoveBoundary(task, newParent);
     } else {
       newProjectId = "projectId" in input ? input.projectId ?? null : task.projectId;
       if (newProjectId !== null && newProjectId !== task.projectId) {
-        const newProject = getProjectOrThrow(txDb, newProjectId);
+        const newProject = getProjectOrThrow(txDb, newProjectId, context);
         if (wouldCreateHierarchyCycle(txDb, taskId, newProjectId)) {
           throw AppError.conflict("task_hierarchy_cycle", "This move would create a cycle in the hierarchy.", { taskId, projectId: newProjectId });
         }
-        if (newProject.scope !== task.scope) {
-          throw AppError.conflict(
-            "scope_mismatch",
-            "A task cannot be moved across household/work scope.",
-            { taskId, projectId: newProjectId },
-          );
-        }
+        assertMoveBoundary(task, newProject);
       }
     }
     const refilesCapturedInboxItem =
@@ -160,10 +151,9 @@ export function moveTask(
     const affectedTaskIds = movingWithinSameGroup ? [] : [taskId, ...repoGetDescendantIds(txDb, taskId)];
     const ownersBefore = affectedTaskIds.length ? getEffectiveOwners(txDb) : null;
 
-    assertPrivateHierarchy(task, newParentTaskId !== null ? getTaskOrThrow(txDb, newParentTaskId) : newProjectId !== null ? getProjectOrThrow(txDb, newProjectId) : null);
-
-    const destinationSiblings = getDirectChildren(txDb, newParentTaskId ?? newProjectId)
-      .filter((item) => item.id !== taskId);
+    const destinationId = newParentTaskId ?? newProjectId;
+    if (destinationId !== null && !movingWithinSameGroup) assertTreePrivacy(txDb, destinationId);
+    const destinationSiblings = taskSiblings(txDb, destinationId, task);
     const rawIndex = input.position ?? destinationSiblings.length;
     const index = Math.max(0, Math.min(rawIndex, destinationSiblings.length));
     const destinationIds = destinationSiblings.map((t) => t.id);
@@ -171,7 +161,9 @@ export function moveTask(
 
     tx.update(schema.workItems)
       .set({
-        parentId: newParentTaskId ?? newProjectId,
+        parentId: destinationId,
+        ...(destinationId === null && task.scope === "work" && task.ownerInheritanceMode === "inherit"
+          ? { ownerMemberId: task.effectiveOwnerId, ownerInheritanceMode: "explicit" as const } : {}),
         revision: sql`${schema.workItems.revision} + 1`,
         updatedAt: nowIso(),
         ...(refilesCapturedInboxItem
@@ -181,11 +173,11 @@ export function moveTask(
       .where(eq(schema.workItems.id, taskId))
       .run();
 
+    assertTreePrivacy(txDb, taskId);
     reindexGroup(txDb, destinationIds, taskId);
 
     if (!movingWithinSameGroup) {
-      const sourceSiblings = getDirectChildren(txDb, task.parentTaskId ?? task.projectId)
-        .filter((item) => item.id !== taskId);
+      const sourceSiblings = taskSiblings(txDb, task.parentTaskId ?? task.projectId, task);
       reindexGroup(
         txDb,
         sourceSiblings.map((t) => t.id),
@@ -193,8 +185,12 @@ export function moveTask(
       );
     }
     if (ownersBefore) {
+      const ownersAfter = getEffectiveOwners(txDb);
+      if (task.scope === "work" && ownersAfter.get(taskId)?.ownerId !== task.effectiveOwnerId) {
+        throw AppError.conflict("scope_mismatch", "A move cannot change the private owner.");
+      }
       closePendingResponsibilityHandoffsForOwnerChanges(
-        txDb, affectedTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
+        txDb, affectedTaskIds, ownersBefore, ownersAfter, actor(context),
       );
     }
 
@@ -295,7 +291,8 @@ export function assertHierarchySnapshot(
   expected: Array<{ id: number; revision: number }>,
 ) {
   const revisions = new Map(expected.map((entry) => [entry.id, entry.revision]));
-  if (revisions.size !== expected.length || requiredIds.some((id) => !revisions.has(id))) {
+  if (revisions.size !== expected.length || revisions.size !== new Set(requiredIds).size ||
+    requiredIds.some((id) => !revisions.has(id))) {
     throw AppError.conflict("stale_write_conflict", "The hierarchy changed. Reload before continuing.");
   }
   const rows = db.select().from(schema.workItems).where(inArray(schema.workItems.id, [...revisions.keys()])).all();
@@ -314,15 +311,16 @@ export interface MoveProjectInput {
 export function moveProject(db: Db, projectId: number, input: MoveProjectInput, context?: MutationContext) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, projectId);
+    const project = getProjectOrThrow(txDb, projectId, context);
     assertExpectedRevision("project", projectId, project.revision, input.expectedRevision);
+    assertTreePrivacy(txDb, projectId);
     const descendants = repoGetDescendantIds(txDb, projectId);
     if (input.parentId !== null && wouldCreateHierarchyCycle(txDb, projectId, input.parentId)) {
       throw AppError.conflict("project_transition_invalid", "A project cannot move into itself or its descendants.");
     }
-    const destination = input.parentId === null ? null : getProjectOrThrow(txDb, input.parentId);
-    assertPrivateHierarchy(project, destination);
-    if (destination && destination.scope !== project.scope) throw AppError.conflict("scope_mismatch", "A project cannot move across household/work scope.");
+    const destination = input.parentId === null ? null : getProjectOrThrow(txDb, input.parentId, context);
+    if (destination) assertTreePrivacy(txDb, destination.id);
+    if (destination) assertMoveBoundary(project, destination);
     const requiredIds = [projectId, ...descendants, ...getAncestorIds(txDb, projectId),
       ...(destination ? [destination.id, ...getAncestorIds(txDb, destination.id)] : [])];
     assertHierarchySnapshot(txDb, requiredIds, input.expectedHierarchyRevisions);
@@ -334,6 +332,7 @@ export function moveProject(db: Db, projectId: number, input: MoveProjectInput, 
     const position = Math.max(-1, ...siblings.map((row) => row.position)) + 1;
     txDb.update(schema.workItems).set({ parentId: input.parentId, position,
       revision: sql`${schema.workItems.revision} + 1`, updatedAt: nowIso() }).where(eq(schema.workItems.id, projectId)).run();
+    assertTreePrivacy(txDb, projectId);
     const ownersAfter = getEffectiveOwners(txDb);
     if (subtreeIds.some((id) => ownersBefore.get(id)?.ownerId !== ownersAfter.get(id)?.ownerId)) {
       throw AppError.conflict("project_transition_invalid", "Choose a destination that preserves this project's ownership.");

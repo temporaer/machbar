@@ -64,17 +64,20 @@ function TestWrapper({ children }: { children: ReactNode }) {
 function DecisionHarness({
   scope,
   request,
+  prunedTask = false,
 }: {
   scope: TaskCommandEligibility;
   request: "complete" | "cancel";
+  prunedTask?: boolean;
 }) {
   const actions = useTaskActions();
   actionsByScope.set(scope.id, actions);
+  const commandTask = prunedTask ? { ...parent, children: [] } : parent;
   return (
     <>
       <button
         type="button"
-        onClick={() => request === "complete" ? actions.requestToggle(parent) : actions.requestCancel(parent)}
+        onClick={() => request === "complete" ? actions.requestToggle(commandTask) : actions.requestCancel(commandTask)}
       >
         Request {request}
       </button>
@@ -95,15 +98,17 @@ function Scope({
   scope,
   owner,
   request = "complete",
+  prunedTask,
 }: {
   scope: TaskCommandEligibility;
   owner: symbol;
   request?: "complete" | "cancel";
+  prunedTask?: boolean;
 }) {
   return (
     <CompletionFeedbackOwnerProvider owner={owner}>
       <TaskCommandEligibilityProvider scope={scope}>
-        <DecisionHarness scope={scope} request={request} />
+        <DecisionHarness scope={scope} request={request} {...(prunedTask ? { prunedTask } : {})} />
       </TaskCommandEligibilityProvider>
     </CompletionFeedbackOwnerProvider>
   );
@@ -113,10 +118,13 @@ function renderScopes(scopes: Array<{
   scope: TaskCommandEligibility;
   owner: symbol;
   request?: "complete" | "cancel";
+  prunedTask?: boolean;
 }>) {
   actionsByScope = new Map();
-  return render(scopes.map(({ scope, owner, request }, index) => (
-    <Scope key={index} scope={scope} owner={owner} {...(request ? { request } : {})} />
+  return render(scopes.map(({ scope, owner, request, prunedTask }, index) => (
+    <Scope key={index} scope={scope} owner={owner}
+      {...(request ? { request } : {})}
+      {...(prunedTask ? { prunedTask } : {})} />
   )), {
     wrapper: TestWrapper,
   });
@@ -271,6 +279,54 @@ function UnscopedResolver() {
 }
 describe("child-policy command eligibility", () => {
   afterEach(() => vi.clearAllMocks());
+
+  it("continues a server-required cancellation with the original decision owner and revision", async () => {
+    const scope = { id: Symbol("scope"), active: true };
+    mockedApi.cancelTask
+      .mockRejectedValueOnce(new ApiError(409, "Policy required", "descendants_policy_required", {
+        taskId: parent.id,
+        transition: "cancel",
+      }))
+      .mockResolvedValueOnce({ ...parent, status: "cancelled" });
+    renderScopes([{ scope, owner: Symbol("owner"), request: "cancel", prunedTask: true }]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Request cancel" }));
+    expect(await screen.findByText("Diese Aufgabe hat offene Teilaufgaben.")).toBeInTheDocument();
+    expect(mockedApi.cancelTask).toHaveBeenCalledWith(parent.id, undefined, parent.revision);
+
+    await userEvent.click(screen.getByRole("button", { name: "Teilaufgaben verwerfen" }));
+    await waitFor(() => expect(mockedApi.cancelTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.cancelTask).toHaveBeenLastCalledWith(
+      parent.id,
+      "cancel_children",
+      parent.revision,
+    );
+    expect(actionsByScope.get(scope.id)?.pendingTask).toBeNull();
+  });
+
+  it("retires a server-required decision when its read capability is revoked", async () => {
+    const scope = { id: Symbol("scope"), active: true };
+    mockedApi.cancelTask.mockRejectedValueOnce(new ApiError(
+      409,
+      "Policy required",
+      "descendants_policy_required",
+      { taskId: parent.id, transition: "cancel" },
+    ));
+    renderScopes([{ scope, owner: Symbol("owner"), request: "cancel", prunedTask: true }]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Request cancel" }));
+    expect(await screen.findByText("Diese Aufgabe hat offene Teilaufgaben.")).toBeInTheDocument();
+    const actions = actionsByScope.get(scope.id)!;
+    act(() => {
+      scope.active = false;
+      actions.retirePendingDecisions(scope);
+    });
+
+    expect(screen.queryByText("Diese Aufgabe hat offene Teilaufgaben.")).not.toBeInTheDocument();
+    await act(async () => actions.resolvePolicy("cancel_children"));
+    expect(mockedApi.cancelTask).toHaveBeenCalledOnce();
+    expect(actionsByScope.get(scope.id)?.pendingTask).toBeNull();
+  });
 
   it("confirms a pending cancellation after an ordinary same-scope read failure", async () => {
     let commit!: (task: typeof recoverableTask) => void;
@@ -433,6 +489,25 @@ describe("child-policy command eligibility", () => {
     });
     expect(other.pendingMessage).not.toHaveBeenCalled();
     expect(other.onCommitted).not.toHaveBeenCalled();
+  });
+
+  it("keeps a held request eligible when an independent view publishes and dismisses its decision", async () => {
+    const first = { id: Symbol("first-view"), active: true };
+    const second = { id: Symbol("second-view"), active: true };
+    renderScopes([
+      { scope: first, owner: Symbol("first-feedback") },
+      { scope: second, owner: Symbol("second-feedback") },
+    ]);
+    let reject!: (cause: Error) => void;
+    mockedApi.cancelTask.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    act(() => actionsByScope.get(first.id)!.requestCancel(recoverableTask));
+    act(() => actionsByScope.get(second.id)!.requestToggle(parent));
+    act(() => actionsByScope.get(second.id)!.cancelPrompt());
+    await act(async () => reject(new ApiError(409, "Policy required", "descendants_policy_required", {
+      taskId: recoverableTask.id, transition: "cancel", openChildrenCount: 1,
+    })));
+    expect(actionsByScope.get(first.id)?.pendingTask).toBe(recoverableTask);
+    expect(actionsByScope.get(second.id)?.pendingTask).toBeNull();
   });
 
   it("does not let one view retire or resolve another view's decision", async () => {

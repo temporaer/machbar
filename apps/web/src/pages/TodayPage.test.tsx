@@ -11,6 +11,7 @@ import {
   calendarDateForInstant,
   newDateOnlyRevisitAt,
   type Agenda,
+  type Task,
 } from "@machbar/shared";
 import { addIsoCalendarDays } from "../lib/naturalDate";
 import { TIMED_ELIGIBILITY_REFRESH_MS, useRefresh } from "../lib/refresh";
@@ -28,6 +29,7 @@ vi.mock("../lib/api", () => ({
     getMembers: vi.fn(),
     getAuthStatus: vi.fn(),
     getAgenda: vi.fn(),
+    searchTasks: vi.fn(),
     getResponsibilityHandoffs: vi.fn(),
     resolveResponsibilityHandoff: vi.fn(),
     getActivityDigest: vi.fn(),
@@ -65,6 +67,15 @@ describe("TodayPage", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     vi.clearAllMocks();
+    mockedApi.searchTasks.mockImplementation(async () => {
+      const agenda = await mockedApi.getAgenda.mock.results.at(-1)!.value as Agenda;
+      const compact = (tasks: Task[], parentTaskId: number | null = null): Task[] =>
+        tasks.flatMap(task => [{ ...task, parentTaskId, children: [] }, ...compact(task.children, task.id)]);
+      return compact([
+        ...agenda.missedPlans, ...agenda.planned, ...agenda.overdue, ...agenda.dueToday, ...agenda.dueSoon,
+        ...agenda.shared, ...agenda.unscheduled, ...agenda.revisit, ...agenda.completedToday,
+      ]);
+    });
     mockedApi.getMembers.mockResolvedValue([makeMember({ id: 1 })]);
     mockedApi.getAuthStatus.mockResolvedValue({ enabled: false, authenticated: false, member: null });
     mockedApi.getResponsibilityHandoffs.mockResolvedValue([]);
@@ -102,6 +113,35 @@ describe("TodayPage", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each(["complete", "cancel"] as const)("keeps %s failure on its Today row when another decision opens", async action => {
+    const first = makeTask({ id: 9601, title: "Independent Today task" });
+    const second = makeTask({ id: 9602, title: "Today decision", children: [
+      makeTask({ id: 9603, parentTaskId: 9602 }),
+    ] });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [first, second] });
+    let reject!: (error: Error) => void;
+    mockedApi[action === "complete" ? "completeTask" : "cancelTask"]
+      .mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    renderWithProviders(<TodayPage />);
+    const row = (await screen.findByText(first.title)).closest("li")!;
+    if (action === "complete") {
+      fireEvent.click(within(row).getByRole("button", { name: "Erledigt" }));
+    } else {
+      const content = row.querySelector(".task-row-content")!;
+      fireEvent.pointerDown(content, { clientX: 0, pointerId: 1 });
+      fireEvent.pointerMove(content, { clientX: 140, pointerId: 1 });
+      fireEvent.pointerUp(content, { clientX: 140, pointerId: 1 });
+      fireEvent.click(within(row).getByRole("button", { name: "Verworfen" }));
+    }
+    const otherRow = screen.getByText(second.title).closest("li")!;
+    fireEvent.click(otherRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const dialog = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await act(async () => reject(new Error("Independent Today failure")));
+    expect(within(row).getByText("Independent Today failure")).toBeVisible();
+    expect(within(dialog).getByText(second.title)).toBeVisible();
+    expect(within(dialog).queryByText("Independent Today failure")).not.toBeInTheDocument();
   });
 
   it("labels parked and privacy-uncertain deadline tasks without hiding their detail path", async () => {
@@ -413,6 +453,185 @@ describe("TodayPage", () => {
     expect(screen.getAllByText(task.title)).toHaveLength(1);
     expect(screen.getByText(task.title).closest(".section")).not.toBe(sourceSection);
     expect(sourceSection).not.toBeInTheDocument();
+  });
+
+  it("retires a Today policy when only a filtered descendant changes in the authorized inventory", async () => {
+    const parent = makeTask({ id: 9351, title: "Pruned parent" });
+    const child = makeTask({ id: 9352, parentTaskId: parent.id, title: "Filtered child" });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [parent] });
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    expect(screen.queryByText(child.title)).not.toBeInTheDocument();
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const prompt = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    mockedApi.searchTasks.mockResolvedValue([parent, child, makeTask({ id: 9353, parentTaskId: parent.id })]);
+    await act(async () => { await refresh(); });
+    await waitFor(() => expect(prompt).not.toBeInTheDocument());
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
+  it("shows an initially successful agenda without command authority until inventory retry succeeds", async () => {
+    const task = makeTask({ id: 9371, title: "Readable without inventory" });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [task] });
+    mockedApi.searchTasks.mockRejectedValueOnce(new Error("Offline")).mockResolvedValue([task]);
+    renderWithProviders(<TodayPage />);
+
+    const row = (await screen.findByText(task.title)).closest("li")!;
+    expect(await screen.findByText("Bitte aktualisiere die Ansicht, bevor du diese Aufgabe abschließt.")).toBeVisible();
+    expect(row.closest("fieldset")).toBeDisabled();
+    expect(within(row).getByRole("button", { name: /Readable without inventory/ })).toBeDisabled();
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await waitFor(() => expect(row.closest("fieldset")).not.toBeDisabled());
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalled());
+  });
+
+  it("retires an open decision and replaces stale inventory when refresh fails", async () => {
+    const parent = makeTask({ id: 9372, title: "Readable parent" });
+    const child = makeTask({ id: 9373, parentTaskId: parent.id });
+    const updated = { ...parent, title: "Fresh agenda despite inventory failure", revision: 2 };
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [parent] });
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const prompt = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [updated] });
+    mockedApi.searchTasks.mockRejectedValue(new Error("Offline"));
+    await act(async () => { await refresh(); });
+    expect(screen.getByText(updated.title)).toBeVisible();
+    expect(prompt).not.toBeInTheDocument();
+    expect(row.closest("fieldset")).toBeDisabled();
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+    fireEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await waitFor(() => expect(mockedApi.searchTasks.mock.calls.length).toBeGreaterThanOrEqual(3));
+    expect(row.closest("fieldset")).toBeDisabled();
+    mockedApi.searchTasks.mockResolvedValue([updated, child]);
+    fireEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await waitFor(() => expect(row.closest("fieldset")).not.toBeDisabled());
+    expect(screen.queryByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." })).not.toBeInTheDocument();
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an empty inventory failure from a successful empty inventory", async () => {
+    mockedApi.getAgenda.mockResolvedValue(makeEmptyAgenda());
+    mockedApi.searchTasks.mockRejectedValueOnce(new Error("Offline")).mockResolvedValue([]);
+    renderWithProviders(<TodayPage />, { locale: "en" });
+    expect(await screen.findByText("Refresh this view before completing the task.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText("Refresh this view before completing the task.")).not.toBeInTheDocument());
+  });
+
+  it.each([401, 403, 404])("removes retained agenda when inventory returns %s", async status => {
+    const task = makeTask({ id: 9374, title: "Access retired" });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [task] });
+    mockedApi.searchTasks.mockResolvedValueOnce([task]).mockRejectedValue(
+      Object.assign(new Error("Access denied"), { name: "ApiError", status }),
+    );
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    await screen.findByText(task.title);
+    await act(async () => { await refresh(); });
+    await waitFor(() => expect(screen.queryByText(task.title)).not.toBeInTheDocument());
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
+  });
+
+  it("does not publish an agenda when the inventory read aborts", async () => {
+    const task = makeTask({ id: 9377, title: "Aborted selection" });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [task] });
+    mockedApi.searchTasks.mockRejectedValue(Object.assign(new Error("Cancelled"), { name: "AbortError" }));
+    renderWithProviders(<TodayPage />);
+    await screen.findByText("Cancelled");
+    expect(screen.queryByText(task.title)).not.toBeInTheDocument();
+  });
+
+  it("retires the agenda when a held inventory denial follows an ordinary agenda failure", async () => {
+    const task = makeTask({ id: 9378, title: "Previously authorized" });
+    mockedApi.getAgenda.mockResolvedValueOnce({ ...makeEmptyAgenda(), planned: [task] })
+      .mockRejectedValue(new Error("Agenda offline"));
+    let deny!: (reason: Error) => void;
+    mockedApi.searchTasks.mockResolvedValueOnce([task])
+      .mockImplementation(() => new Promise((_resolve, reject) => { deny = reject; }));
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    await screen.findByText(task.title);
+    act(() => { void refresh(); });
+    await waitFor(() => expect(deny).toBeDefined());
+    await act(async () => { deny(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 })); });
+    await waitFor(() => expect(screen.queryByText(task.title)).not.toBeInTheDocument());
+  });
+
+  it.each(["agenda", "inventory"] as const)("retires promptly when %s denies access while the other read is held", async denied => {
+    const task = makeTask({ id: 9379, title: "Access must retire" });
+    const error = Object.assign(new Error("Denied"), { name: "ApiError", status: 403 });
+    const held = new Promise<never>(() => {});
+    mockedApi.getAgenda.mockResolvedValueOnce({ ...makeEmptyAgenda(), planned: [task] })
+      .mockImplementation(() => denied === "agenda" ? Promise.reject(error) : held);
+    mockedApi.searchTasks.mockResolvedValueOnce([task])
+      .mockImplementation(() => denied === "inventory" ? Promise.reject(error) : held);
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    await screen.findByText(task.title);
+    await act(async () => { await refresh(); });
+    expect(screen.queryByText(task.title)).not.toBeInTheDocument();
+  });
+
+  it("does not publish an old held inventory failure after switching scope", async () => {
+    const old = makeTask({ id: 9375, title: "Old selection" });
+    const current = makeTask({ id: 9376, title: "Current selection" });
+    let failOld!: (reason: Error) => void;
+    mockedApi.getAgenda.mockImplementation(async (_member, scope) => ({
+      ...makeEmptyAgenda(), planned: [scope === "all" ? current : old],
+    }));
+    mockedApi.searchTasks.mockImplementationOnce(() => new Promise((_resolve, reject) => { failOld = reject; }))
+      .mockResolvedValue([current]);
+    renderWithProviders(<TodayPage />);
+    await waitFor(() => expect(failOld).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Aufgaben aller Personen anzeigen" }));
+    await screen.findByText(current.title);
+    await act(async () => { failOld(new Error("Late failure")); });
+    expect(screen.queryByText(old.title)).not.toBeInTheDocument();
+    expect(screen.queryByText("Bitte aktualisiere die Ansicht, bevor du diese Aufgabe abschließt.")).not.toBeInTheDocument();
+    expect(screen.getByText(current.title).closest("fieldset")).not.toBeDisabled();
+  });
+
+  it("renders one child-policy decision across populated Today outlines", async () => {
+    const child = makeTask({ id: 9042, title: "Open child", parentTaskId: 9041 });
+    const parent = makeTask({
+      id: 9041,
+      title: "Parent in planned work",
+      children: [child],
+    });
+    const other = makeTask({ id: 9043, title: "Other Today work" });
+    mockedApi.getAgenda.mockResolvedValue({
+      ...makeEmptyAgenda(),
+      planned: [parent],
+      unscheduled: [other],
+    });
+    renderWithProviders(<TodayPage />);
+
+    expect(await screen.findByText(other.title)).toBeInTheDocument();
+    expect(document.querySelectorAll(".task-outline")).toHaveLength(2);
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+
+    const prompts = await screen.findAllByRole("dialog", {
+      name: "Diese Aufgabe hat offene Teilaufgaben.",
+    });
+    expect(prompts).toHaveLength(1);
+    expect(document.querySelectorAll(".sheet")).toHaveLength(1);
+    await userEvent.click(within(prompts[0]!).getByRole("button", { name: /^Abbrechen$/ }));
+    expect(mockedApi.completeTask).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("regroups open children independently of a completed parent, menu open: %s", async openMenu => {
@@ -780,7 +999,7 @@ describe("TodayPage", () => {
     act(() => window.dispatchEvent(new Event("focus")));
     expect(await screen.findByText("Agenda refresh unavailable")).toBeVisible();
     expect(screen.getByText("Still loaded agenda")).toBeVisible();
-    expect(screen.getByText("Still loaded agenda").closest("[inert]")).not.toBeNull();
+    expect(screen.getByText("Still loaded agenda").closest("fieldset")).toBeDisabled();
     expect(screen.getByText("Handoff during refresh error")).toBeVisible();
     const acceptButton = screen.getByRole("button", { name: "Übernehmen" });
     expect(acceptButton).toBeEnabled();

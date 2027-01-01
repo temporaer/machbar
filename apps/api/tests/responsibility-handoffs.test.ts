@@ -17,6 +17,7 @@ import { convertStoryToTask, convertTaskToStory } from "../src/domain/roleConver
 import { activateProject, completeProject, reopenProject, returnProjectToBacklog } from "../src/domain/storyWorkflow.js";
 import { completeTask, reopenTask } from "../src/domain/taskWorkflow.js";
 import { moveTask } from "../src/domain/structuralMoves.js";
+import { Graph } from "../src/domain/graph.js";
 
 describe("responsibility handoffs", () => {
   let ctx: TestContext;
@@ -124,6 +125,19 @@ describe("responsibility handoffs", () => {
       (event.metadata as { changedFields?: string[] }).changedFields?.includes("responsibility_handoff_accepted"))).toBe(true);
   });
 
+  it.each(["task", "project"] as const)("accepts an offered work %s together with its inherited branch", type => {
+    const db = ctx.handle.db;
+    const root = type === "task"
+      ? insertTestTask(db, { title: "Root", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" })
+      : insertTestProject(db, { title: "Root", scope: "work", ownerMemberId: sender });
+    const child = insertTestTask(db, { title: "Step", scope: "work", ownerInheritanceMode: "inherit",
+      ...(type === "task" ? { parentTaskId: root.id } : { projectId: root.id }) });
+    const offer = offerResponsibility(db, type, root.id, recipient, root.revision, { actorMemberId: sender });
+    expect(resolveResponsibilityHandoff(db, offer.id, "accept", { actorMemberId: recipient }).status).toBe("accepted");
+    expect(Graph.load(db, undefined, sender).tasksById.has(child.id)).toBe(false);
+    expect(Graph.load(db, undefined, recipient).tasksById.get(child.id)?.effectiveOwnerId).toBe(recipient);
+  });
+
   it("keeps ownership on decline and redacts private work from the recipient", () => {
     const task = insertTestTask(ctx.handle.db, { title: "Private task", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
@@ -210,6 +224,46 @@ describe("responsibility handoffs", () => {
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).all()).toHaveLength(0);
   });
 
+  it.each(["task", "project"] as const)("only offers a work %s when its whole tree can transfer", (type) => {
+    const db = ctx.handle.db;
+    const context = { actorMemberId: sender, viewerMemberId: sender };
+    const assignment = { scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" } as const;
+    const root = type === "task"
+      ? insertTestTask(db, { title: "Root", ...assignment })
+      : insertTestProject(db, { title: "Root", ...assignment });
+    const child = insertTestTask(db, { title: "Inherited", parentTaskId: root.id, scope: "work", ownerInheritanceMode: "inherit" });
+    const offer = (kind: "task" | "project", item: { id: number; revision: number }) =>
+      offerResponsibility(db, kind, item.id, recipient, item.revision, context);
+    const blocked = expect.objectContaining({ code: "handoff_not_actionable" });
+    expect(() => offer("task", child)).toThrow(blocked);
+    const nested = insertTestProject(db, { title: "Nested project", parentId: child.id, scope: "work", ownerMemberId: sender });
+    expect(() => offer("project", nested)).toThrow(blocked);
+    expect(() => offer(type, root)).toThrow(blocked);
+    db.delete(schema.workItems).where(eq(schema.workItems.id, nested.id)).run();
+    const explicit = insertTestTask(db, { title: "Explicit", parentTaskId: child.id, ...assignment });
+    expect(() => offer(type, root)).toThrow(blocked);
+    expect(db.select().from(schema.responsibilityHandoffs).all()).toHaveLength(0);
+    expect(db.select().from(schema.activityEvents).all()).toHaveLength(0);
+
+    db.delete(schema.workItems).where(eq(schema.workItems.id, explicit.id)).run();
+    const request = offer(type, root);
+    expect(resolveResponsibilityHandoff(db, request.id, "accept", { actorMemberId: recipient }).status).toBe("accepted");
+    expect(Graph.load(db, undefined, recipient).tasksById.get(child.id)?.effectiveOwnerId).toBe(recipient);
+  });
+
+  it.each(["list", "accept"] as const)("retires a work offer on %s if a new descendant cannot transfer", (action) => {
+    const db = ctx.handle.db;
+    const root = insertTestTask(db, { title: "Root", scope: "work", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const offer = offerResponsibility(db, "task", root.id, recipient, root.revision, { actorMemberId: sender });
+    insertTestProject(db, { title: "New project", parentId: root.id, scope: "work", ownerMemberId: sender });
+    const context = { actorMemberId: recipient };
+    const result = action === "list"
+      ? listResponsibilityHandoffs(db, context).find(row => row.id === offer.id)
+      : resolveResponsibilityHandoff(db, offer.id, "accept", context);
+    expect(result?.status).toBe("stale");
+    expect(Graph.load(db, undefined, recipient).tasksById.has(root.id)).toBe(false);
+  });
+
   it("replaces a same-recipient offer when the work revision changes", () => {
     const task = insertTestTask(ctx.handle.db, { title: "Revised task", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
     const first = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
@@ -267,6 +321,22 @@ describe("responsibility handoffs", () => {
     expect(enqueueOverdueResponsibilityHandoffs(ctx.handle.db, new Date("2026-12-25T12:00:00.000Z"))).toBe(0);
   });
 
+  it("advances detached work revisions once and rejects pre-deletion writes", () => {
+    const db = ctx.handle.db;
+    const context = { actorMemberId: sender, viewerMemberId: sender };
+    const project = insertTestProject(db, { title: "Project", scope: "work", ownerMemberId: sender });
+    const task = insertTestTask(db, { title: "Inherited", scope: "work", projectId: project.id, ownerInheritanceMode: "inherit" });
+    const child = insertTestTask(db, { title: "Child", scope: "work", parentTaskId: task.id, ownerInheritanceMode: "inherit" });
+    const nested = insertTestProject(db, { title: "Nested", scope: "work", parentId: project.id, ownerMemberId: sender });
+    deleteProject(db, project.id, {}, context);
+    const row = (id: number) => db.select().from(schema.workItems).where(eq(schema.workItems.id, id)).get();
+    expect(row(task.id)).toMatchObject({ parentId: null, revision: task.revision + 1, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    expect(row(nested.id)).toMatchObject({ parentId: null, revision: nested.revision + 1 });
+    expect(row(child.id)).toMatchObject({ parentId: task.id, revision: child.revision });
+    expect(() => updateTask(db, task.id, { title: "Old edit", expectedRevision: task.revision }, context))
+      .toThrow(expect.objectContaining({ code: "stale_write_conflict" }));
+  });
+
   it("preserves valid retained handoffs and attention on project-only deletion", () => {
     const db = ctx.handle.db;
     const context = { actorMemberId: sender, viewerMemberId: sender };
@@ -282,6 +352,10 @@ describe("responsibility handoffs", () => {
     const makeOffer = (type: "task" | "project", item: { id: number; revision: number }) =>
       offerResponsibility(db, type, item.id, recipient, item.revision, context);
     const deletedOffer = makeOffer("project", project);
+    const explicitOffer = makeOffer("task", explicit);
+    const edited = insertTestTask(db, { title: "Edited", projectId: project.id, ownerMemberId: sender, ownerInheritanceMode: "explicit" });
+    const staleOffer = makeOffer("task", edited);
+    updateTask(db, edited.id, { title: "New title", expectedRevision: edited.revision }, context);
     const changedOffer = makeOffer("task", changed);
     const changedDecline = makeOffer("task", changedDeclined);
     const retainedOffer = makeOffer("task", retained);
@@ -296,6 +370,7 @@ describe("responsibility handoffs", () => {
 
     const row = (id: number) => db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, id)).get();
     expect(row(deletedOffer.id)?.status).toBe("stale");
+    expect(row(explicitOffer.id)).toMatchObject({ status: "pending", revisionAtRequest: explicit.revision + 1 });
     expect(row(changedOffer.id)?.status).toBe("stale");
     expect(row(changedDecline.id)?.attentionAcknowledgedAt).toEqual(expect.any(String));
     expect(row(retainedOffer.id)?.status).toBe("pending");
@@ -304,11 +379,13 @@ describe("responsibility handoffs", () => {
     expect(row(nestedDecline.id)?.attentionAcknowledgedAt).toBeNull();
     expect(listResponsibilityHandoffs(db, context).find((item) => item.id === retainedDecline.id)?.needsAttention).toBe(true);
     expect(listResponsibilityHandoffs(db, context).find((item) => item.id === nestedDecline.id)?.needsAttention).toBe(true);
+    expect(row(staleOffer.id)?.status).toBe("stale");
     expect(resolveResponsibilityHandoff(db, retainedOffer.id, "accept", { actorMemberId: recipient }).status).toBe("accepted");
     expect(resolveResponsibilityHandoff(db, nestedOffer.id, "decline", { actorMemberId: recipient }).status).toBe("declined");
+    expect(resolveResponsibilityHandoff(db, explicitOffer.id, "accept", { actorMemberId: recipient }).status).toBe("accepted");
 
     const destination = insertTestTask(db, { title: "Restore owner", ownerMemberId: sender, ownerInheritanceMode: "explicit" });
-    moveTask(db, inherited.id, { parentTaskId: destination.id, expectedRevision: inherited.revision }, context);
+    moveTask(db, inherited.id, { parentTaskId: destination.id, expectedRevision: inherited.revision + 1 }, context);
     expect(row(changedOffer.id)?.status).toBe("stale");
     expect(row(changedDecline.id)?.attentionAcknowledgedAt).toEqual(expect.any(String));
   });
@@ -382,9 +459,11 @@ describe("responsibility handoffs", () => {
       return { destination, root, explicitDescendant, revisionBeforeMove, offer };
     };
     const moveOfferIntoPrivateParent = (fixture: ReturnType<typeof createOffer>) => {
-      const moved = moveTask(ctx.handle.db, fixture.root.id, { parentTaskId: fixture.destination.id, expectedRevision: fixture.root.revision }, { actorMemberId: sender });
+      // Reproduce the legacy transition directly; new moves cannot change privacy.
+      const moved = ctx.handle.db.update(schema.workItems).set({ parentId: fixture.destination.id })
+        .where(eq(schema.workItems.id, fixture.root.id)).returning().get();
       const afterMove = ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, fixture.explicitDescendant.id)).get();
-      expect(moved.parentTaskId).toBe(fixture.destination.id);
+      expect(moved.parentId).toBe(fixture.destination.id);
       expect(afterMove).toMatchObject({
         revision: fixture.revisionBeforeMove,
         ownerMemberId: sender,
@@ -451,7 +530,11 @@ describe("responsibility handoffs", () => {
   it("retires inherited offers on scope-driven driver clearing and never revives them", () => {
     const project = insertTestProject(ctx.handle.db, { title: "Work backlog", scope: "work", ownerMemberId: sender });
     const task = insertTestTask(ctx.handle.db, { title: "Inherited work", projectId: project.id, scope: "work", ownerInheritanceMode: "inherit" });
-    const offer = offerResponsibility(ctx.handle.db, "task", task.id, recipient, task.revision, { actorMemberId: sender });
+    // Legacy offers predate the prohibition on handing off nested work.
+    const offer = ctx.handle.db.insert(schema.responsibilityHandoffs).values({
+      entityType: "task", workItemId: task.id, revisionAtRequest: task.revision,
+      requesterMemberId: sender, recipientMemberId: recipient, requestedAt: new Date().toISOString(), status: "pending",
+    }).returning().get();
 
     const converted = updateProject(ctx.handle.db, project.id, { scope: "household", expectedRevision: project.revision }, { actorMemberId: sender, viewerMemberId: sender });
     expect(ctx.handle.db.select().from(schema.responsibilityHandoffs).where(eq(schema.responsibilityHandoffs.id, offer.id)).get()?.status).toBe("stale");

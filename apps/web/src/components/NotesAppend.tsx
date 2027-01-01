@@ -9,10 +9,12 @@ import { isReadAccessError, localizedErrorMessage } from "../lib/errorMessage";
 /** A draft-only composer; task/project actions own persistence and invalidation. */
 export function NotesAppend({
   onAppend,
+  onAttachmentPendingChange,
   primaryActionContainer,
   disabled = false,
 }: {
   onAppend: (content: string) => Promise<unknown>;
+  onAttachmentPendingChange?: (pending: boolean) => void;
   primaryActionContainer?: HTMLElement | null;
   disabled?: boolean;
 }) {
@@ -75,6 +77,7 @@ export function NotesAppend({
       ) : (
         <>
           <MarkdownEditor
+            onAttachmentPendingChange={onAttachmentPendingChange}
             aria-label={strings.appendNote}
             value={draft}
             onChange={setDraft}

@@ -69,6 +69,22 @@ describe("MarkdownAttachmentSheet", () => {
     expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledTimes(1);
   });
 
+  it("offers retry without reuploading when delivery is unconfirmed", async () => {
+    mockedApi.uploadPaperlessDocument.mockResolvedValue({
+      id: 42, title: "Receipt", originalFileName: "receipt.jpg", mimeType: "image/jpeg",
+    });
+    const onInsert = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const onClose = vi.fn();
+    render(<MarkdownAttachmentSheet onInsert={onInsert} onClose={onClose} />);
+    await userEvent.upload(screen.getByLabelText("Bild auswählen"), new File(["image"], "receipt.jpg", { type: "image/jpeg" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Erneut versuchen" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onInsert).toHaveBeenCalledTimes(2);
+    expect(mockedApi.uploadPaperlessDocument).toHaveBeenCalledTimes(1);
+  });
+
   it("offers cropping before uploading a newly captured photo", async () => {
     mockedApi.preparePaperlessImageForCrop.mockReturnValue(
       new Promise(() => undefined),

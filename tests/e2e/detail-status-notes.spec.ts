@@ -16,6 +16,60 @@ async function create(page: Page, role: "task" | "project", notes = "") {
   return { item: await response.json(), path };
 }
 
+test("task title conflict retries only explicitly after a compatible authoritative read", async ({ page }) => {
+  const { item, path } = await create(page, "task", "Original notes");
+  let releaseReads: () => void = () => {};
+  try {
+    await page.goto(`/#/tasks/${item.id}`);
+    const titleField = page.locator(".task-detail-title-field");
+    await titleField.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+    const title = titleField.locator("#task-title");
+    const draft = `${item.title} draft`;
+    await title.fill(draft);
+
+    const readsHeld = new Promise<void>(resolve => { releaseReads = resolve; });
+    let holdReads = true;
+    const writes: number[] = [];
+    await page.route(`**${path}/${item.id}`, async route => {
+      if (route.request().method() === "GET" && holdReads) await readsHeld;
+      if (route.request().method() === "PATCH") writes.push(route.request().postDataJSON().expectedRevision);
+      await route.continue();
+    });
+    const remoteResponse = await page.request.patch(`${path}/${item.id}`, {
+      data: { priority: 2, expectedRevision: item.revision },
+    });
+    expect(remoteResponse.ok()).toBe(true);
+    const remote = await remoteResponse.json();
+    const save = page.locator(".sheet-header").getByRole("button", { name: "Speichern", exact: true });
+    const firstWrite = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `${path}/${item.id}` &&
+      response.request().method() === "PATCH",
+    );
+    await save.click();
+    expect((await firstWrite).status()).toBe(409);
+    expect(writes).toEqual([item.revision]);
+    await expect(title).toHaveValue(draft);
+    await expect(save).toBeDisabled();
+
+    holdReads = false;
+    releaseReads();
+    await expect(save).toBeEnabled();
+    expect(writes).toEqual([item.revision]);
+    const retry = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `${path}/${item.id}` &&
+      response.request().method() === "PATCH",
+    );
+    await save.click();
+    expect((await retry).status()).toBe(200);
+    expect(writes).toEqual([item.revision, remote.revision]);
+    const final = await (await page.request.get(`${path}/${item.id}`)).json();
+    expect(final).toMatchObject({ title: draft, priority: 2, revision: remote.revision + 1 });
+  } finally {
+    releaseReads();
+    expect((await page.request.delete(`${path}/${item.id}`)).ok()).toBe(true);
+  }
+});
+
 for (const role of ["task", "project"] as const) {
   test(`${role} checklist toggles persist only the chosen marker`, async ({ page }) => {
     const notes = "- [ ] Same\n  - [X] Same\n- [ ] Same\n\n[Reference](https://example.com/)";
@@ -94,8 +148,10 @@ for (const role of ["task", "project"] as const) {
     await checkbox.click();
     await expect(page.getByRole("alert")).toContainText("Details konnten nicht aktualisiert werden");
     await expect(checkbox).toHaveAttribute("aria-disabled", "true");
+    const retry = page.getByRole("button", { name: "Erneut versuchen", exact: true });
+    await expect(retry).toBeEnabled();
     failRead = false;
-    await page.getByRole("button", { name: "Erneut versuchen", exact: true }).click();
+    await retry.click();
     await expect(checkbox).toBeChecked();
     await expect(checkbox).toHaveAttribute("aria-disabled", "false");
   });

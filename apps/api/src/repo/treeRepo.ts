@@ -18,22 +18,22 @@ export function getDirectChildren(db: Db, parentId: number | null) {
     .all();
 }
 
-/** Every descendant work item, excluding the root. Task lifecycle commands
- * stop at terminal projects to preserve those historical subtrees untouched. */
-export function getDescendantIds(db: Db, rootId: number, stopAtTerminalProjects = false): number[] {
+/** Lifecycle traversal must stop at inaccessible edges, not just filter
+ * the result: a grandchild can be visible again in a legacy tree. */
+export function getDescendantIds(db: Db, rootId: number, lifecycleVisibleIds?: number[]): number[] {
+  const eligible = lifecycleVisibleIds === undefined ? sql`` : sql`
+    AND child.id IN (SELECT value FROM json_each(${JSON.stringify(lifecycleVisibleIds)}))
+    AND (child.role != 'story' OR (child.archived_at IS NULL AND child.status NOT IN ('done', 'cancelled')))`;
   const rows = db.all<{ id: number }>(sql`
     WITH RECURSIVE descendants(id) AS (
-      SELECT id FROM work_items WHERE parent_id = ${rootId}
-        AND (${stopAtTerminalProjects ? 1 : 0} = 0 OR role != 'story'
-          OR (archived_at IS NULL AND status NOT IN ('done', 'cancelled')))
+      SELECT ${rootId}
       UNION ALL
       SELECT child.id
       FROM work_items child
       JOIN descendants d ON child.parent_id = d.id
-      WHERE (${stopAtTerminalProjects ? 1 : 0} = 0 OR child.role != 'story'
-        OR (child.archived_at IS NULL AND child.status NOT IN ('done', 'cancelled')))
+      ${eligible}
     )
-    SELECT id FROM descendants
+    SELECT id FROM descendants WHERE id != ${rootId}
   `);
   return rows.map((r) => r.id);
 }
@@ -85,7 +85,8 @@ export function wouldCreateHierarchyCycle(
 }
 
 /** Nearest ancestor story for each task, preserving the legacy `Task.projectId` projection. */
-export function getTaskProjectIds(db: Db): Map<number, number | null> {
+export function getTaskProjectIds(db: Db, hiddenIds: number[] = []): Map<number, number | null> {
+  const hidden = JSON.stringify(hiddenIds);
   const rows = db.all<{ task_id: number; project_id: number | null }>(sql`
     WITH RECURSIVE ancestors(task_id, ancestor_id, depth) AS (
       SELECT child.id, child.parent_id, 1
@@ -96,6 +97,7 @@ export function getTaskProjectIds(db: Db): Map<number, number | null> {
       FROM ancestors
       JOIN work_items parent ON parent.id = ancestors.ancestor_id
       WHERE ancestors.ancestor_id IS NOT NULL
+      ${hiddenIds.length ? sql`AND parent.id NOT IN (SELECT value FROM json_each(${hidden}))` : sql``}
     ),
     nearest_story AS (
       SELECT
@@ -108,6 +110,7 @@ export function getTaskProjectIds(db: Db): Map<number, number | null> {
       FROM ancestors
       JOIN work_items story ON story.id = ancestors.ancestor_id
       WHERE story.role = 'story'
+      ${hiddenIds.length ? sql`AND story.id NOT IN (SELECT value FROM json_each(${hidden}))` : sql``}
     )
     SELECT task.id AS task_id, nearest_story.project_id
     FROM work_items task

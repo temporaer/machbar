@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { AcceptanceCriterion, Project, Task } from "@machbar/shared";
 import { useStrings } from "../lib/strings";
-import { hasOpenDescendants } from "../lib/taskHelpers";
+import { hasOpenDescendants, sameDecisionTree } from "../lib/taskHelpers";
 import type { ChildPolicy } from "../lib/useTaskActions";
 import { BottomSheet } from "./BottomSheet";
 import { localizedErrorMessage } from "../lib/errorMessage";
@@ -18,21 +18,29 @@ export function CompleteWithCriteriaSheet({
   onClose,
   onComplete,
   onRefresh,
+  initialError = null,
 }: {
   workItem: (Pick<Project, "id" | "title"> & { acceptanceCriteria: AcceptanceCriterion[] }) | Task;
   workItemType: "project" | "task";
   onClose: () => void;
-  onComplete: (criteriaToCheck: number[], childPolicy?: ChildPolicy) => Promise<void>;
+  onComplete: (criteriaToCheck: number[], childPolicy?: ChildPolicy) => Promise<unknown | undefined>;
   onRefresh?: () => void;
+  initialError?: string | null;
 }) {
   const strings = useStrings();
   const criteria = workItem.acceptanceCriteria ?? [];
   const [checkedIds, setCheckedIds] = useState<Set<number>>(() => new Set(criteria.filter((criterion) => criterion.checked).map((criterion) => criterion.id)));
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
   const allChecked = criteria.every((criterion) => checkedIds.has(criterion.id));
-  const taskHasOpenDescendants = workItemType === "task" && hasOpenDescendants(workItem as Task);
-  const [childPolicy, setChildPolicy] = useState<ChildPolicy | null>(null);
+  const task = workItemType === "task" ? workItem as Task : null;
+  const taskHasOpenDescendants = task && hasOpenDescendants(task);
+  const [choice, setChoice] = useState<{ task: Task; policy: ChildPolicy } | null>(null);
+  useLayoutEffect(() => {
+    if (choice && (!task || !sameDecisionTree(choice.task, task))) setChoice(null);
+  }, [choice, task]);
+  const childPolicy = choice?.policy;
+  const setChildPolicy = (policy: ChildPolicy) => { if (task) setChoice({ task, policy }); };
   useEffect(() => {
     const checked = criteria.filter((criterion) => criterion.checked).map((criterion) => criterion.id);
     setCheckedIds((previous) => new Set([...previous, ...checked]));
@@ -42,11 +50,11 @@ export function CompleteWithCriteriaSheet({
     setBusy(true);
     setError(null);
     try {
-      await onComplete(
-        [...checkedIds].filter((id) => !criteria.find((criterion) => criterion.id === id)?.checked),
-        taskHasOpenDescendants ? childPolicy ?? undefined : undefined,
+      const result = await onComplete(
+        criteria.filter(criterion => !criterion.checked && checkedIds.has(criterion.id)).map(criterion => criterion.id),
+        taskHasOpenDescendants ? childPolicy : undefined,
       );
-      onClose();
+      if (result !== undefined) onClose();
     } catch (cause) {
       setError(localizedErrorMessage(cause, strings));
       onRefresh?.();
@@ -64,7 +72,7 @@ export function CompleteWithCriteriaSheet({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!allChecked || busy || (taskHasOpenDescendants && childPolicy === null)}
+          disabled={!allChecked || busy || (!!taskHasOpenDescendants && !childPolicy)}
           onClick={() => void complete()}
         >
           {busy ? strings.saving : workItemType === "project" ? strings.completeProjectAction : strings.completeTaskAction}

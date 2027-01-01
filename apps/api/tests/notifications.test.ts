@@ -364,15 +364,13 @@ describe("notification event creation", () => {
   it("does not emit project assignment pushes when assigning a project", () => {
     const hannes = addMember(ctx, "Hannes");
     const sarah = addMember(ctx, "Sarah");
-    const project = createProject(ctx.handle.db, { title: "Kinderzimmer", scope: "work" });
-    createTask(ctx.handle.db, { title: "Streichen", projectId: project.id });
-    createTask(ctx.handle.db, { title: "Möbel", projectId: project.id });
+    const project = createProject(ctx.handle.db, { title: "Kinderzimmer" });
     ctx.handle.db.delete(schema.notificationEvents).run();
 
     updateProject(
       ctx.handle.db,
       project.id,
-      { ownerMemberId: hannes.id },
+      { scope: "work", ownerMemberId: hannes.id },
       { actorMemberId: sarah.id },
     );
     expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual([]);
@@ -386,6 +384,8 @@ describe("notification event creation", () => {
       scope: "work",
       ownerMemberId: sarah.id,
     });
+    createTask(ctx.handle.db, { title: "Streichen", projectId: project.id });
+    createTask(ctx.handle.db, { title: "Möbel", projectId: project.id });
     ctx.handle.db.delete(schema.notificationEvents).run();
     updateProject(
       ctx.handle.db,

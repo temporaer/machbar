@@ -2,13 +2,14 @@ import { useMemo } from "react";
 import type { Task } from "@machbar/shared";
 import { useStrings } from "../lib/strings";
 import { flattenTasks, orderTaskTree } from "../lib/taskHelpers";
-import { useChildPolicyOwner, useTaskActions, useTaskCommandEligibility } from "../lib/useTaskActions";
+import { ChildPolicyOwnerProvider, useChildPolicyOwner } from "../lib/useTaskActions";
 import { OutlineOrganizeProvider, useOutlineOrganize } from "../lib/useOutlineOrganize";
 import { NextActionBadgeProvider, type NextActionBadgeInfo } from "../lib/nextActionBadge";
 import { TaskRow } from "./TaskRow";
-import { ChildPolicyPrompt } from "./ChildPolicyPrompt";
+import { ChildPolicyHost } from "./ChildPolicyPrompt";
 import { EmptyState } from "./AsyncStates";
 import type { AttentionTone } from "../lib/attentionTone";
+import { useViewCommandTasks } from "./InteractiveWorkItemView";
 
 export interface TaskOutlineProps {
   tasks: Task[];
@@ -49,10 +50,6 @@ export interface TaskOutlineProps {
   attentionTone?: AttentionTone;
   /** Calendar date used by the loaded Today agenda projection. */
   attentionDate?: string;
-  /** Render the shared child-policy prompt here; compiled multi-outline views may own it once above their groups. */
-  renderChildPolicyPrompt?: boolean;
-  /** Viewer-authorized task data used by lifecycle decisions independently of the rendered tree projection. */
-  commandTasks?: ReadonlyMap<number, Task>;
 }
 
 export function TaskOutline({
@@ -66,13 +63,12 @@ export function TaskOutline({
   compactDescendants = false,
   attentionTone,
   attentionDate,
-  renderChildPolicyPrompt = true,
-  commandTasks,
 }: TaskOutlineProps) {
   const strings = useStrings();
-  const taskActions = useTaskActions();
-  const commandEligibility = useTaskCommandEligibility();
-  const decisionOwner = useChildPolicyOwner();
+  const owner = useMemo(() => Symbol("outline-child-policy"), []);
+  const opening = useChildPolicyOwner();
+  const viewCommandTasks = useViewCommandTasks();
+  const commandTasks = opening ? undefined : viewCommandTasks;
   const organize = useOutlineOrganize(tasks, organizable);
 
   const sorted = useMemo(() => orderTaskTree(organize.tasks, preserveRootOrder, compactDescendants), [organize.tasks, preserveRootOrder, compactDescendants]);
@@ -116,22 +112,20 @@ export function TaskOutline({
       <p className="visually-hidden" role="status" aria-live="polite">
         {organize.announcement}
       </p>
-      {renderChildPolicyPrompt && taskActions.pendingTask &&
-      taskActions.pendingDecisionOwner === decisionOwner &&
-      taskActions.pendingCommandEligibilityId === (commandEligibility?.id ?? null) ? (
-        <ChildPolicyPrompt
-          taskTitle={taskActions.pendingTask.title}
-          action={taskActions.pendingAction ?? "complete"}
-          onChoose={taskActions.resolvePolicy}
-          onClose={taskActions.cancelPrompt}
-        />
-      ) : null}
     </div>
   );
 
-  return nextActionInfo ? (
+  const outline = nextActionInfo ? (
     <NextActionBadgeProvider value={nextActionInfo}>{content}</NextActionBadgeProvider>
   ) : (
     content
   );
+  if (commandTasks) return outline;
+  const hosted = (
+    <>
+      {outline}
+      <ChildPolicyHost currentTask={id => flattenTasks(tasks).find(task => task.id === id)} />
+    </>
+  );
+  return opening ? hosted : <ChildPolicyOwnerProvider owner={owner}>{hosted}</ChildPolicyOwnerProvider>;
 }

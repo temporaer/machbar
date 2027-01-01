@@ -388,6 +388,34 @@ describe("reviewed task breakdown", () => {
     expect(breakdownTask(ctx.handle.db, task.id, owner.id).id).toBe(task.id);
   });
 
+  it("keeps a reviewed proposal readable after child deletion but rejects stale Apply", async () => {
+    const db = ctx.handle.db;
+    const source = createTask(db, { title: "Source", status: "actionable" });
+    const child = createChildTask(db, source.id, { title: "Removed step" });
+    const { id, draft } = prepare(source.id);
+    expect((await ctx.app.inject({ method: "DELETE", url: `/api/tasks/${child.id}` })).statusCode).toBe(204);
+    const read = await ctx.app.inject({ method: "GET", url: `/api/intake/${id}` });
+    expect(read.statusCode, read.body).toBe(200);
+    expect(read.json().status).toBe("ready");
+    await expect(apply(id, draft)).rejects.toMatchObject({ code: "stale_write_conflict" });
+    expect(getTaskOrThrow(db, source.id).children).toHaveLength(0);
+  });
+
+  it("never publishes an inaccessible child from a saved breakdown snapshot", async () => {
+    const db = ctx.handle.db;
+    const task = createTask(db, { title: "Shared", status: "actionable" });
+    const child = createChildTask(db, task.id, { title: "Hidden step" });
+    const { id } = prepare(task.id);
+    const owner = db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+    db.update(schema.workItems).set({ privacyOwnerMemberId: owner.id }).where(eq(schema.workItems.id, child.id)).run();
+    const before = db.select().from(schema.workItems).all();
+    const response = await ctx.app.inject({ method: "GET", url: `/api/intake/${id}` });
+    expect(response.statusCode).toBe(404);
+    expect(response.body).not.toContain(child.title);
+    expect(() => breakdownTask(db, task.id, null)).toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(db.select().from(schema.workItems).all()).toEqual(before);
+  });
+
   it("rejects invented roots, calendar side effects, and nested structures", () => {
     const task = createTask(ctx.handle.db, { title: "Room", status: "actionable" });
     const { draft } = prepare(task.id);

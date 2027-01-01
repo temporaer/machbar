@@ -31,6 +31,7 @@ import { moveTask } from "./structuralMoves.js";
 import { cancelTask } from "./taskWorkflow.js";
 import { checkCriteriaForCompletion } from "./acceptanceCriteria.js";
 import { getTaskIdsForStory } from "../repo/treeRepo.js";
+import { assertTreePrivacy } from "./treePrivacy.js";
 
 // ---------------------------------------------------------------------------
 // Explicit workflow transitions
@@ -105,7 +106,7 @@ export function activateProject(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
+    const project = getProjectOrThrow(txDb, id, context);
     assertExpectedRevision("project", id, project.revision, input.expectedRevision);
     assertWorkflowAction(project, "activate");
     const descendantTaskIds = getTaskIdsForStory(txDb, id);
@@ -114,7 +115,7 @@ export function activateProject(
       ? input.ownerMemberId
       : project.ownerMemberId;
     activateProjectFromWorkflow(txDb, id, ownerMemberId, context, input.nextActionTitle);
-    const updated = getProjectOrThrow(txDb, id);
+    const updated = getProjectOrThrow(txDb, id, context);
     closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     closePendingResponsibilityHandoffsForOwnerChanges(
       txDb, descendantTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
@@ -136,9 +137,10 @@ export function returnProjectToBacklog(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
+    const project = getProjectOrThrow(txDb, id, context);
     assertExpectedRevision("project", id, project.revision, expectedRevision);
     assertWorkflowAction(project, "return_to_backlog");
+    if (project.scope === "household" && project.ownerMemberId !== null) assertTreePrivacy(txDb, id);
     const descendantTaskIds = getTaskIdsForStory(txDb, id);
     const ownersBefore = getEffectiveOwners(txDb);
     tx.update(schema.workItems)
@@ -203,11 +205,11 @@ export function completeProject(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
+    const project = getProjectOrThrow(txDb, id, context);
     assertExpectedRevision("project", id, project.revision, expectedRevision);
     assertWorkflowAction(project, "complete");
-    const graph = Graph.load(txDb);
-    const projectTasks = graph.allTasks().filter((task) => task.projectId === id);
+    const graph = Graph.forMutation(txDb, context);
+    const projectTasks = graph.tasksForProject(id);
     const openActions = graph.actionsForProject(id).filter((task) => task.status !== "done" && task.status !== "cancelled");
     const openIds = new Set(openActions.map((task) => task.id));
     const branches = openActions.filter((task) => !graph.taskAncestorsFor(task.id)
@@ -297,7 +299,7 @@ export function reopenProject(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
+    const project = getProjectOrThrow(txDb, id, context);
     assertExpectedRevision("project", id, project.revision, expectedRevision);
     assertWorkflowAction(project, "reopen");
     const descendantTaskIds = getTaskIdsForStory(txDb, id);
@@ -306,7 +308,7 @@ export function reopenProject(
       ? ownerMemberId
       : project.ownerMemberId;
     const activityEventId = activateProjectFromWorkflow(txDb, id, nextOwnerMemberId, context, nextActionTitle);
-    const updated = getProjectOrThrow(txDb, id);
+    const updated = getProjectOrThrow(txDb, id, context);
     closePendingResponsibilityHandoffs(txDb, "project", id, actor(context));
     closePendingResponsibilityHandoffsForOwnerChanges(
       txDb, descendantTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
@@ -333,7 +335,7 @@ export function archiveProject(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
+    const project = getProjectOrThrow(txDb, id, context);
     assertExpectedRevision("project", id, project.revision, expectedRevision);
     assertWorkflowAction(project, "archive");
     tx.update(schema.workItems)
@@ -378,7 +380,7 @@ export function acknowledgeProjectReview(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const project = getProjectOrThrow(txDb, id);
+    const project = getProjectOrThrow(txDb, id, context);
     assertExpectedRevision("project", id, project.revision, expectedRevision);
     const updated = tx
       .update(schema.workItems)

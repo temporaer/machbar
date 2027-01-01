@@ -51,6 +51,96 @@ async function task(page: Page, extra: object = {}) {
   return result.json();
 }
 
+test("Work Today uses the selected member's real inventory for commands", async ({ page, request, isMobile }) => {
+  const memberId = memberIds.get(page)!;
+  const other = await (await request.post("/api/members", { data: { name: `Other ${randomUUID()}` } })).json();
+  const createWork = async (ownerId: number) => {
+    const created = await request.post("/api/tasks", {
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(ownerId) },
+      data: { title: `Work ${randomUUID()}`, status: "actionable", scope: "work", ownerMemberId: ownerId, ownerInheritanceMode: "explicit", dueDate: "2000-01-01" },
+    });
+    expect(created.status()).toBe(201);
+    return created.json();
+  };
+  const own = await createWork(memberId);
+  const foreign = await createWork(other.id);
+  await page.addInitScript(() => sessionStorage.setItem("machbar:today-scope", "work"));
+  const inventories: Array<Array<{ id: number; revision: number }>> = [];
+  page.on("response", async response => {
+    if (new URL(response.url()).pathname === "/api/search" && response.ok()) {
+      try { inventories.push(await response.json()); } catch { /* Navigation can cancel the initial read. */ }
+    }
+  });
+  await page.goto("/#/today");
+  const row = page.locator("li").filter({ hasText: own.title });
+  await expect(row).toBeVisible();
+  await expect.poll(() => inventories.at(-1)?.find(item => item.id === own.id)?.revision).toBe(own.revision);
+  expect(inventories.at(-1)?.find(item => item.id === foreign.id)).toBeUndefined();
+  const completed = page.waitForResponse(r => new URL(r.url()).pathname === `/api/tasks/${own.id}/complete`);
+  if (isMobile) {
+    const box = await row.locator(".task-row-content").boundingBox();
+    expect(box).not.toBeNull();
+    const x = box!.x + 50, y = box!.y + box!.height / 2;
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (const distance of [25, 50, 75, 96]) {
+      await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + distance, y }] });
+    }
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await touch.detach();
+  } else {
+    await row.locator(".task-row-checkbox").click();
+  }
+  expect((await completed).status()).toBe(200);
+  const detail = await request.get(`/api/tasks/${own.id}`, { headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) } });
+  expect((await detail.json()).status).toBe("done");
+});
+
+test("Today keeps the agenda readable and commands disabled when inventory fails", async ({ page, isMobile }) => {
+  const item = await task(page, { dueDate: "2000-01-01" });
+  const additional = await task(page);
+  try {
+  let unavailable = true, writes = 0;
+  await page.route("**/api/search?**", route => unavailable
+    ? route.fulfill({ status: 503, json: { error: { message: "Offline" } } })
+    : route.continue());
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === `/api/tasks/${item.id}/complete` && request.method() === "POST") writes++;
+  });
+  await page.goto("/#/today");
+  const row = page.locator(`[data-workitem-id="${item.id}"]`).first();
+  await expect(row).toBeVisible();
+  await expect(page.getByRole("group", { name: "Heute" })).toBeVisible();
+  await page.getByText(/^Weitere machbare Aufgaben/).click();
+  await expect(page.locator(`[data-workitem-id="${additional.id}"]`).first()).toBeVisible();
+  await expect(row.getByRole("button", { name: new RegExp(item.title) })).toBeDisabled();
+  await expect(page.getByText("Bitte aktualisiere die Ansicht, bevor du diese Aufgabe abschließt.")).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  const box = await row.boundingBox();
+  expect(box).not.toBeNull();
+  const x = box!.x + 50, y = box!.y + box!.height / 2;
+  if (isMobile) {
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (const distance of [25, 50, 75, 96]) {
+      await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + distance, y }] });
+    }
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await touch.detach();
+  } else {
+    await page.mouse.click(x, y);
+  }
+  expect(writes).toBe(0);
+  unavailable = false;
+  await page.getByRole("button", { name: "Erneut versuchen" }).click();
+  await expect(row.getByRole("button", { name: new RegExp(item.title) })).toBeEnabled();
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
+    expect((await page.request.delete(`/api/tasks/${additional.id}`)).ok()).toBe(true);
+  }
+});
+
 test("guided capture refreshes Inbox when a pending save finishes after navigation", async ({ page }) => {
   const title = `Pending thought ${randomUUID()}`;
   let release!: () => void;
@@ -1128,9 +1218,17 @@ test("detail documents retain heading actions, ownership and breadcrumb navigati
       }
       for (const section of await page.locator(".detail-disclosure-with-actions").all()) {
         const actionGroup = section.locator(".detail-disclosure-actions");
-        const actionBounds = await actionGroup.boundingBox();
-        const headingBounds = await section.locator(".task-detail-disclosure-heading").boundingBox();
-        const summaryBounds = await section.locator("summary").boundingBox();
+        const { actionBounds, headingBounds, summaryBounds } = await section.evaluate(node => {
+          const bounds = (selector: string) => {
+            const rect = node.querySelector(selector)!.getBoundingClientRect();
+            return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+          };
+          return {
+            actionBounds: bounds(".detail-disclosure-actions"),
+            headingBounds: bounds(".task-detail-disclosure-heading"),
+            summaryBounds: bounds("summary"),
+          };
+        });
         expect(actionBounds!.height).toBeGreaterThanOrEqual(44);
         expect(actionBounds!.width).toBeGreaterThanOrEqual(44);
         expect(headingBounds!.x + headingBounds!.width).toBeLessThanOrEqual(actionBounds!.x);
@@ -1280,7 +1378,7 @@ test("project AI prompt shares and copies only selected material", async ({ page
     expect(response.status()).toBe(201);
   }
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: "http://127.0.0.1:4173",
+    origin: new URL(projectResponse.url()).origin,
   });
   await page.addInitScript(() => {
     const testWindow = window as unknown as {
@@ -1658,6 +1756,46 @@ test("attachment dialog returns focus to the stable actions trigger", async ({ p
   await expect(actions).toBeFocused();
 });
 
+test("a direct attachment and subsequent checklist toggle use consecutive task revisions", async ({ page }) => {
+  const item = await task(page, { notes: "- [ ] Check receipt" });
+  await page.route("**/api/integrations/paperless/documents", route => route.fulfill({
+    json: { id: 91, title: "receipt", originalFileName: "receipt.pdf", mimeType: "application/pdf" },
+  }));
+  try {
+    await page.goto(`/#/tasks/${item.id}`);
+    await page.getByRole("button", { name: "Weitere Aktionen", exact: true }).click();
+    await page.getByRole("button", { name: "Anhang hinzufügen", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Anhang" });
+    const attachmentWrite = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}` && response.request().method() === "PATCH");
+    await dialog.getByLabel("Datei auswählen").setInputFiles({
+      name: "receipt.pdf", mimeType: "application/pdf", buffer: Buffer.from("sample"),
+    });
+    const attachmentResponse = await attachmentWrite;
+    expect(attachmentResponse.status()).toBe(200);
+    expect(attachmentResponse.request().postDataJSON().expectedRevision).toBe(item.revision);
+    const attached = await attachmentResponse.json();
+    expect(attached.revision).toBe(item.revision + 1);
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(async () => (await (await page.request.get(`/api/tasks/${item.id}`)).json()).revision)
+      .toBe(attached.revision);
+    const checkbox = page.getByRole("checkbox", { name: "Check receipt" });
+    await expect(checkbox).toBeEnabled();
+    const checklistWrite = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}` && response.request().method() === "PATCH");
+    await checkbox.click();
+    const checklistResponse = await checklistWrite;
+    expect(checklistResponse.status()).toBe(200);
+    expect(checklistResponse.request().postDataJSON().expectedRevision).toBe(attached.revision);
+    const checked = await (await page.request.get(`/api/tasks/${item.id}`)).json();
+    expect(checked.revision).toBe(attached.revision + 1);
+    expect(checked.notes).toContain("- [x] Check receipt");
+    expect(checked.notes).toContain("[receipt.pdf](paperless:91)");
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
+  }
+});
+
 test("two real app sessions converge after another client saves", async ({ page, browser }) => {
   const item = await task(page);
   await page.goto(`/#/tasks/${item.id}`);
@@ -1667,7 +1805,7 @@ test("two real app sessions converge after another client saves", async ({ page,
     const other = await second.newPage();
     const member = await page.evaluate(() => localStorage.getItem("machbar:identity-member-id"));
     await other.addInitScript(id => { localStorage.setItem("machbar:identity-member-id", id!); localStorage.setItem("machbar:locale", "de"); }, member);
-    await other.goto(`http://127.0.0.1:4173/#/tasks/${item.id}`);
+    await other.goto(page.url());
     await expect(other.getByRole("heading", { name: item.title, exact: true })).toBeVisible();
     const changed = `Changed in another session ${randomUUID()}`;
     await other.evaluate(async ({ id, title, revision }) => {
@@ -2321,7 +2459,7 @@ test("Quick Add files literal material under the exact nested target without rep
   await expect(dialog.locator("#capture-title")).toHaveValue("Task draft");
 });
 
-test("creates, edits, copies, displays, and downloads a locally generated SEPA GiroCode", async ({ page, context }) => {
+test("creates, copies, displays, downloads, and observes authoritative SEPA changes and clear", async ({ page, context }) => {
   const iban = "DE36000000000000000000";
   const title = `SEPA task ${randomUUID()}`;
   const createdIds: number[] = [];
@@ -2331,31 +2469,33 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
     await page.getByRole("button", { name: "Schnell hinzufügen", exact: true }).click();
     const capture = page.getByRole("dialog").last();
     await capture.locator("#capture-title").fill(title);
-    await capture.locator(".sepa-transfer-capture > summary").click();
-    await capture.getByLabel("Empfänger", { exact: true }).fill("Synthetic Example");
-    await capture.getByLabel("IBAN", { exact: true }).fill(iban);
-    await capture.getByLabel("Betrag in EUR", { exact: true }).fill("123.45");
-    await capture.getByLabel("Verwendungszweck", { exact: true }).fill("Rechnung Ä-17");
+    await expect(capture.getByText("SEPA-Überweisung")).toHaveCount(0);
+    await expect(capture.getByLabel("IBAN", { exact: true })).toHaveCount(0);
     await capture.getByRole("button", { name: "Aktiv", exact: true }).click();
     const createResponse = page.waitForResponse(response =>
-      new URL(response.url()).pathname === "/api/tasks" &&
-      response.request().method() === "POST",
+      new URL(response.url()).pathname === "/api/tasks" && response.request().method() === "POST",
     );
     await capture.getByRole("button", { name: "Erstellen", exact: true }).click();
-    const created = await (await createResponse).json();
-    createdIds.push(created.id);
-    const expected = {
-      recipient: "Synthetic Example",
-      iban,
-      amountCents: 12345,
-      remittance: "Rechnung Ä-17",
-    };
-    expect(created.sepaTransfer).toEqual(expected);
+    const captured = await (await createResponse).json();
+    createdIds.push(captured.id);
+    expect(captured.sepaTransfer).toBeNull();
     await capture.getByRole("button", { name: "Öffnen", exact: true }).click();
 
     const detail = page.getByRole("dialog").last();
     const payment = detail.locator(".sepa-transfer");
+    await expect(detail.getByText(title, { exact: true })).toBeVisible();
+    await expect(payment).toHaveCount(0);
+    await expect(detail.getByText("Zahlungsdaten hinzufügen")).toHaveCount(0);
+    const added = await page.request.patch(`/api/tasks/${captured.id}`, {
+      data: { expectedRevision: captured.revision, sepaTransfer: {
+        recipient: "Synthetic Example", iban, amountCents: 12345, remittance: "Rechnung Ä-17",
+      } },
+    });
+    expect(added.status()).toBe(200);
+    const created = await added.json();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(payment).toContainText("Synthetic Example");
+    await expect(payment.getByRole("textbox")).toHaveCount(0);
     await payment.getByText("Zahlungsdetails anzeigen").click();
     for (const [label, expectedText] of [
       ["Empfänger", "Synthetic Example"],
@@ -2365,15 +2505,12 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
     ]) {
       const copyButton = payment.getByRole("button", { name: `${label} kopieren` });
       await copyButton.click();
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
-        .toBe(expectedText);
-      await expect(payment.getByRole("button", { name: `${label} kopieren: Kopiert` })).toBeVisible();
-      await expect(payment.getByRole("status")).toHaveText(`${label}: Kopiert`);
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expectedText);
     }
 
     await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
-    const firstCodeDialog = page.getByRole("dialog").last();
-    await expect(firstCodeDialog.getByRole("img")).toBeVisible();
+    const codeDialog = page.getByRole("dialog", { name: "GiroCode anzeigen" });
+    await expect(codeDialog.getByRole("img")).toBeVisible();
     let releaseRead!: () => void;
     const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
     const holdPaymentRead = async (route: import("@playwright/test").Route) => {
@@ -2382,240 +2519,200 @@ test("creates, edits, copies, displays, and downloads a locally generated SEPA G
     };
     await page.route(`**/api/tasks/${created.id}`, holdPaymentRead);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByRole("dialog", { name: "GiroCode anzeigen" })).toHaveCount(0);
-    await expect(page.locator(".sepa-transfer")).not.toContainText("Synthetic Example");
+    await expect(codeDialog).toHaveCount(0);
+    await expect(payment).not.toContainText("Synthetic Example");
     releaseRead();
-    await expect(firstCodeDialog.getByRole("img")).toBeVisible();
+    await expect(codeDialog.getByRole("img")).toBeVisible();
     await expect(page.locator(".sepa-transfer-details")).toHaveAttribute("open", "");
     await page.unroute(`**/api/tasks/${created.id}`, holdPaymentRead);
-    const oldImage = await firstCodeDialog.getByRole("img").getAttribute("src");
-    await firstCodeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
-
-    const firstDownloadPromise = page.waitForEvent("download");
-    await payment.getByRole("button", { name: "PNG speichern" }).click();
-    const firstImage = PNG.sync.read(await readFile((await (await firstDownloadPromise).path())!));
-    const firstDecoded = jsQR(new Uint8ClampedArray(firstImage.data), firstImage.width, firstImage.height);
-    expect(firstDecoded?.data).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
-
-    await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
-    await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Unsent draft");
-    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
-    const exitPrompt = page.getByRole("dialog", { name: "Verwerfen", exact: true });
-    await expect(exitPrompt).toContainText("Die Zahlungsdaten enthalten ungespeicherte Änderungen");
-    await exitPrompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
-    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
-    const rejectPaymentSave = async (route: import("@playwright/test").Route) => {
-      if (route.request().method() === "PATCH") {
-        await route.fulfill({ status: 503, json: { error: { code: "service_unavailable", message: "Synthetic save failure" } } });
-      } else {
-        await route.continue();
-      }
-    };
-    await page.route(`**/api/tasks/${created.id}`, rejectPaymentSave);
-    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
-    await exitPrompt.getByRole("button", { name: "Speichern", exact: true }).click();
-    await expect(exitPrompt.getByRole("alert")).toContainText("Die Zahlungsdaten konnten nicht sicher gespeichert werden");
-    await exitPrompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
-    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
-    await page.unroute(`**/api/tasks/${created.id}`, rejectPaymentSave);
-    const remoteBefore = await (await page.request.get(`/api/tasks/${created.id}`)).json();
-    const remoteUpdate = await page.request.patch(`/api/tasks/${created.id}`, {
-      data: { expectedRevision: remoteBefore.revision, sepaTransfer: { ...expected, amountCents: 12347 } },
-    });
-    expect(remoteUpdate.status()).toBe(200);
-    await expect(payment.getByRole("button", { name: "Zahlungsdaten speichern" })).toBeDisabled();
-    await expect(payment.getByRole("textbox", { name: "Verwendungszweck", exact: true })).toHaveValue("Unsent draft");
-    await payment.getByRole("button", { name: "Entwurf verwerfen und Zahlungsdaten neu laden" }).click();
-    await expect(payment.getByLabel("Betrag in EUR", { exact: true })).toHaveValue("123.47");
-    await payment.getByLabel("BIC (optional)", { exact: true }).fill("TESTDEXX");
-    await payment.getByLabel("Betrag in EUR", { exact: true }).fill("123.46");
-    await payment.getByRole("textbox", { name: "Verwendungszweck", exact: true }).fill("Rechnung Ä-18");
-    const updateResponse = page.waitForResponse(response =>
-      new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
-      response.request().method() === "PATCH",
-    );
-    await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
-    expect((await updateResponse).status()).toBe(200);
-    const current = await (await page.request.get(`/api/tasks/${created.id}`)).json();
-    expect(current.sepaTransfer).toEqual({
-      ...expected,
-      amountCents: 12346,
-      bic: "TESTDEXX",
-      remittance: "Rechnung Ä-18",
-    });
-
-    await payment.getByRole("button", { name: "GiroCode anzeigen" }).click();
-    const codeDialog = page.getByRole("dialog").last();
-    await expect(codeDialog.getByRole("img")).toBeVisible();
-    const newImage = await codeDialog.getByRole("img").getAttribute("src");
-    expect(newImage).not.toBe(oldImage);
     await codeDialog.getByRole("button", { name: "Schließen", exact: true }).last().click();
-    const downloadPromise = page.waitForEvent("download");
-    await payment.getByRole("button", { name: "PNG speichern" }).click();
-    const download = await downloadPromise;
-    expect(download.suggestedFilename()).toMatch(/^girocode-synthetic-example\.png$/i);
-    const image = PNG.sync.read(await readFile((await download.path())!));
-    const decoded = jsQR(
-      new Uint8ClampedArray(image.data),
-      image.width,
-      image.height,
-    );
-    expect(decoded?.data).toBe("BCD\n002\n1\nSCT\nTESTDEXX\nSynthetic Example\nDE36000000000000000000\nEUR123.46\n\n\nRechnung Ä-18");
+
+    const downloadPayload = async () => {
+      const download = page.waitForEvent("download");
+      await payment.getByRole("button", { name: "PNG speichern" }).click();
+      const image = PNG.sync.read(await readFile((await (await download).path())!));
+      return jsQR(new Uint8ClampedArray(image.data), image.width, image.height)?.data;
+    };
+    expect(await downloadPayload()).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
 
     let failReads = false;
-    await page.route(`**/api/tasks/${created.id}`, async route => {
+    const failPaymentRead = async (route: import("@playwright/test").Route) => {
       if (failReads && route.request().method() === "GET") {
         await route.fulfill({ status: 503, json: { error: { code: "service_unavailable", message: "Synthetic read failure" } } });
       } else {
         await route.continue();
       }
-    });
+    };
+    await page.route(`**/api/tasks/${created.id}`, failPaymentRead);
     await page.evaluate(() => {
       const original = HTMLCanvasElement.prototype.toBlob;
       const state = window as typeof window & { releasePaymentExport?: () => void };
       HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+        HTMLCanvasElement.prototype.toBlob = original;
         original.call(this, blob => {
           state.releasePaymentExport = () => callback(blob);
         }, ...args);
       };
     });
-    const unexpectedDownloads: string[] = [];
-    page.on("download", download => unexpectedDownloads.push(download.suggestedFilename()));
+    const downloads: string[] = [];
+    page.on("download", download => downloads.push(download.suggestedFilename()));
     await payment.getByRole("button", { name: "PNG speichern" }).click();
     await expect.poll(() => page.evaluate(() =>
       typeof (window as typeof window & { releasePaymentExport?: () => void }).releasePaymentExport,
     )).toBe("function");
-    for (const clear of [false, true]) {
-      const before = await (await page.request.get(`/api/tasks/${created.id}`)).json();
-      failReads = true;
-      const failedRead = page.waitForResponse(response =>
-        new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
-        response.request().method() === "GET" && response.status() === 503,
-      );
-      const remote = await page.request.patch(`/api/tasks/${created.id}`, {
-        data: {
-          expectedRevision: before.revision,
-          sepaTransfer: clear ? null : { ...before.sepaTransfer, amountCents: 12500 },
-        },
-      });
-      expect(remote.status()).toBe(200);
-      await failedRead;
-      await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
-      await expect(payment.getByText("Synthetic Example")).toHaveCount(0);
-      await expect(payment.getByRole("button", { name: /kopieren|GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
-      if (!clear) {
-        await page.evaluate(() => (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport());
-        await expect.poll(() => unexpectedDownloads.length).toBe(0);
-      }
-      failReads = false;
-      await detail.getByRole("button", { name: "Erneut versuchen" }).click();
-      if (clear) {
-        await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
-      } else {
-        await expect(payment).toContainText("125,00");
-      }
-    }
+    failReads = true;
+    const failedRead = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${created.id}` &&
+      response.request().method() === "GET" && response.status() === 503,
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await failedRead;
+    await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
+    await expect(payment).not.toContainText("Synthetic Example");
+    await expect(payment.getByRole("button", { name: /kopieren|GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
+    await page.evaluate(() => (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport());
+    failReads = false;
+    await detail.getByRole("button", { name: "Erneut versuchen" }).click();
+    await expect(payment).toContainText("123,45");
+    await page.unroute(`**/api/tasks/${created.id}`, failPaymentRead);
+
+    const beforeChange = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    const changed = await page.request.patch(`/api/tasks/${created.id}`, {
+      data: {
+        expectedRevision: beforeChange.revision,
+        sepaTransfer: { ...beforeChange.sepaTransfer, amountCents: 12500 },
+      },
+    });
+    expect(changed.status()).toBe(200);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(payment).toContainText("125,00");
+    expect(downloads).toHaveLength(0);
+    expect(await downloadPayload()).toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR125.00\n\n\nRechnung Ä-17");
+    expect(downloads).toHaveLength(1);
+
+    const beforeClear = await (await page.request.get(`/api/tasks/${created.id}`)).json();
+    const cleared = await page.request.patch(`/api/tasks/${created.id}`, {
+      data: { expectedRevision: beforeClear.revision, sepaTransfer: null },
+    });
+    expect(cleared.status()).toBe(200);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(payment).toHaveCount(0);
+
     const afterClear = await (await page.request.get(`/api/tasks/${created.id}`)).json();
-    expect((await page.request.patch(`/api/tasks/${created.id}`, {
-      data: { expectedRevision: afterClear.revision, sepaTransfer: current.sepaTransfer },
-    })).status()).toBe(200);
+    const restored = await page.request.patch(`/api/tasks/${created.id}`, {
+      data: {
+        expectedRevision: afterClear.revision,
+        sepaTransfer: { ...created.sepaTransfer, amountCents: 12346 },
+      },
+    });
+    expect(restored.status()).toBe(200);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(payment).toContainText("123,46");
-    expect(unexpectedDownloads).toEqual([]);
-    for (const clear of [false, true]) {
-      await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
-      if (clear) {
-        for (const label of ["Empfänger", "IBAN", "BIC (optional)", "Betrag in EUR", "Verwendungszweck"]) {
-          await payment.getByRole("textbox", { name: label, exact: true }).fill("");
-        }
-      } else {
-        const beforeInvalidSave = await (await page.request.get(`/api/tasks/${created.id}`)).json();
-        expect(beforeInvalidSave.sepaTransfer).toEqual(current.sepaTransfer);
-        const invalidPatches: string[] = [];
-        const recordPatch = (request: import("@playwright/test").Request) => {
-          if (new URL(request.url()).pathname === `/api/tasks/${created.id}` && request.method() === "PATCH") {
-            invalidPatches.push(request.url());
-          }
-        };
-        page.on("request", recordPatch);
-        for (const [label, invalid, original, message] of [
-          ["IBAN", "DE58A00000000000000000", iban, /länderspezifischen Aufbau/],
-          ["IBAN", "DE00000000000000000066", iban, /Prüfsumme/],
-          ["IBAN", "AE070000000000000000000", iban, /nicht unterstützt/],
-          ["BIC (optional)", "TESTZZXX", "TESTDEXX", /zugewiesenem Ländercode/],
-          ["Verwendungszweck", "💶".repeat(100), "Rechnung Ä-18", /331 UTF-8-Bytes/],
-        ] as const) {
-          await payment.getByRole("textbox", { name: label, exact: true }).fill(invalid);
-          await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
-          await expect(payment.getByRole("alert")).toHaveText(message);
-          await expect(payment.getByRole("button", { name: /GiroCode anzeigen|PNG speichern/ })).toHaveCount(0);
-          await payment.getByRole("textbox", { name: label, exact: true }).fill(original);
-        }
-        await payment.getByLabel("Betrag in EUR", { exact: true }).fill("0");
-        await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
-        await expect(payment.getByRole("alert")).toBeVisible();
-        const afterInvalidSave = await (await page.request.get(`/api/tasks/${created.id}`)).json();
-        expect(afterInvalidSave.revision).toBe(beforeInvalidSave.revision);
-        expect(afterInvalidSave.sepaTransfer).toEqual(beforeInvalidSave.sepaTransfer);
-        expect(invalidPatches).toEqual([]);
-        page.off("request", recordPatch);
-        await payment.getByLabel("Betrag in EUR", { exact: true }).fill("124.00");
-      }
-      failReads = true;
-      const patch = page.waitForResponse(response => new URL(response.url()).pathname === `/api/tasks/${created.id}` && response.request().method() === "PATCH");
-      await payment.getByRole("button", { name: "Zahlungsdaten speichern" }).click();
-      expect((await patch).status()).toBe(200);
-      await expect(detail.getByText("Details konnten nicht aktualisiert werden.", { exact: false })).toBeVisible();
-      await expect(payment.getByText("Zahlungsdaten gespeichert.", { exact: false })).toBeVisible();
-      await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
-      await expect(payment.getByRole("button", { name: "PNG speichern" })).toHaveCount(0);
-      await expect(payment.getByText("Synthetic Example")).toHaveCount(0);
-      failReads = false;
-      await detail.getByRole("button", { name: "Erneut versuchen" }).click();
-      if (clear) await expect(payment.getByRole("button", { name: "GiroCode anzeigen" })).toHaveCount(0);
-      else await expect(payment).toContainText("124,00");
-    }
+    await expect(codeDialog).toHaveCount(0);
+    await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   } finally {
     for (const id of createdIds) await page.request.delete(`/api/tasks/${id}`);
   }
 });
 
-test("classifying after discarding a payment draft preserves the requested revision", async ({ page }) => {
+test("held payment exports retire with their detail opening or denied access", async ({ page }) => {
   const item = await task(page, {
-    status: "captured",
-    sepaTransfer: { recipient: "Synthetic Example", iban: "DE36000000000000000000", amountCents: 123 },
+    dueDate: "2000-01-01",
+    sepaTransfer: {
+      recipient: "Synthetic Example", iban: "DE36000000000000000000",
+      amountCents: 12345, remittance: "Rechnung Ä-17",
+    },
   });
   try {
-    await page.goto(`/#/tasks/${item.id}`);
-    const detail = page.getByRole("dialog").last();
+    await page.goto("/#/today");
+    const row = page.locator(`[data-workitem-id="${item.id}"]`).first();
+    const detail = page.getByRole("dialog", { name: "Details" });
     const payment = detail.locator(".sepa-transfer");
-    await payment.getByRole("button", { name: "Zahlungsdaten bearbeiten" }).click();
-    await payment.getByLabel("Empfänger", { exact: true }).fill("Unsaved recipient");
-    await detail.getByRole("button", { name: "Machbar", exact: true }).click();
-    const decision = page.getByRole("dialog", { name: "Verwerfen", exact: true });
-    await expect(decision).toBeVisible();
-    let rereadLatest = false;
-    await page.route(`**/api/tasks/${item.id}`, async route => {
-      if (route.request().method() === "GET" && !rereadLatest) {
-        await route.fulfill({ json: item });
+    const open = async () => {
+      await row.locator(".task-row-main").click();
+      await expect(payment).toContainText("Synthetic Example");
+      await expect(payment.getByRole("textbox")).toHaveCount(0);
+    };
+    const close = async () => {
+      await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    };
+    const holdExport = async () => {
+      await page.evaluate(() => {
+        const original = HTMLCanvasElement.prototype.toBlob;
+        const state = window as typeof window & { releasePaymentExport?: () => void };
+        delete state.releasePaymentExport;
+        HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+          HTMLCanvasElement.prototype.toBlob = original;
+          original.call(this, blob => { state.releasePaymentExport = () => callback(blob); }, ...args);
+        };
+      });
+      await payment.getByRole("button", { name: "PNG speichern" }).click();
+      await expect.poll(() => page.evaluate(() =>
+        typeof (window as typeof window & { releasePaymentExport?: () => void }).releasePaymentExport,
+      )).toBe("function");
+    };
+    const releaseExport = async () => {
+      await page.evaluate(async () => {
+        (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport();
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    };
+    const downloads: string[] = [];
+    page.on("download", download => downloads.push(download.suggestedFilename()));
+    await page.evaluate(() => {
+      const state = window as typeof window & { paymentAnchorClicks: number };
+      state.paymentAnchorClicks = 0;
+      const original = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download.startsWith("girocode-")) state.paymentAnchorClicks++;
+        return original.call(this);
+      };
+    });
+    const expectNoExport = async () => {
+      expect(await page.evaluate(() => (window as typeof window & { paymentAnchorClicks: number }).paymentAnchorClicks)).toBe(0);
+      expect(downloads).toEqual([]);
+      await expect(page.locator(".sepa-transfer [role=alert], .sepa-transfer [role=status]")).toHaveCount(0);
+    };
+
+    await open();
+    await holdExport();
+    await close();
+    await open();
+    await releaseExport();
+    await expectNoExport();
+
+    await holdExport();
+    const denyRead = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({ status: 403, json: { error: { code: "forbidden", message: "Access denied." } } });
       } else {
         await route.continue();
       }
-    });
-    const concurrent = await page.request.patch(`/api/tasks/${item.id}`, {
-      data: { expectedRevision: item.revision, notes: "Concurrent update" },
-    });
-    expect(concurrent.ok()).toBe(true);
-    rereadLatest = true;
-    const classification = page.waitForResponse(response =>
-      new URL(response.url()).pathname === `/api/tasks/${item.id}/clarify` &&
-      response.request().method() === "POST",
+    };
+    await page.route(`**/api/tasks/${item.id}`, denyRead);
+    const denied = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}` &&
+      response.request().method() === "GET" && response.status() === 403,
     );
-    await decision.getByRole("button", { name: "Verwerfen", exact: true }).click();
-    const response = await classification;
-    expect(response.request().postDataJSON().expectedRevision).toBe(item.revision);
-    expect(response.status()).toBe(409);
-    const latest = await (await page.request.get(`/api/tasks/${item.id}`)).json();
-    expect(latest).toMatchObject({ status: "captured", notes: "Concurrent update" });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await denied;
+    await expect(detail.getByRole("alert")).toBeVisible();
+    await expect(payment).toHaveCount(0);
+    await releaseExport();
+    await expectNoExport();
+    await close();
+    await page.unroute(`**/api/tasks/${item.id}`, denyRead);
+    await open();
+
+    const download = page.waitForEvent("download");
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    const image = PNG.sync.read(await readFile((await (await download).path())!));
+    expect(jsQR(new Uint8ClampedArray(image.data), image.width, image.height)?.data)
+      .toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
+    expect(downloads).toHaveLength(1);
+    await close();
   } finally {
     expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
   }
@@ -3404,6 +3501,81 @@ test("waiting is directly reachable and revisit precedes the single follow-up co
   expect(stored.notes).toContain("Supplier confirmed the new delivery window.");
 });
 
+for (const plannerChoice of ["clean", "discard", "save"] as const) {
+test(`browser Back preserves authored detail drafts through a ${plannerChoice} planner decision`, async ({ page }) => {
+  const item = await task(page, { notes: "Original notes", scheduledDate: "2099-05-01" });
+  try {
+    await page.goto("/#/more/activity");
+    await page.getByRole("link", { name: item.title, exact: true }).first().click();
+    await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+    const titleField = page.locator(".task-detail-title-field");
+    await titleField.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+    const title = titleField.locator("#task-title");
+    await title.fill(`${item.title} draft`);
+    const notesSection = page.locator(".task-notes-section");
+    await notesSection.getByRole("button", { name: "Bearbeiten", exact: true }).click();
+    const notes = notesSection.locator("#task-notes");
+    await notes.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Draft notes");
+    await expect(notes).toHaveText("Draft notes");
+    await page.getByRole("button", { name: /Geplant.*01\.05\.2099/ }).click();
+    const planning = page.getByRole("dialog", { name: "Planung", exact: true });
+    const date = planning.getByLabel("Geplant für", { exact: true });
+    await expect(date).toHaveValue("01.05.2099");
+    if (plannerChoice !== "clean") {
+      await date.fill("10.05.2099");
+      await date.press("Tab");
+    }
+
+    await page.goBack();
+    const prompt = page.getByRole("dialog", { name: "Verwerfen", exact: true });
+    await expect(prompt).toContainText(plannerChoice === "clean"
+      ? "Es gibt ungespeicherte Änderungen."
+      : "Hier sind noch ungespeicherte Gedanken.");
+    await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+    await expect(title).toHaveValue(`${item.title} draft`);
+    await expect(notes).toHaveText("Draft notes");
+    await expect(date).toHaveValue(plannerChoice === "clean" ? "01.05.2099" : "10.05.2099");
+
+    await page.goBack();
+    if (plannerChoice !== "clean") {
+      const saved = plannerChoice === "save" ? page.waitForResponse(response =>
+        response.url().endsWith(`/api/tasks/${item.id}`) && response.request().method() === "PATCH",
+      ) : null;
+      await prompt.getByRole("button", {
+        name: plannerChoice === "save" ? "Speichern" : "Verwerfen", exact: true,
+      }).click();
+      if (saved) expect((await saved).ok()).toBeTruthy();
+    }
+    await expect(prompt).toContainText("Es gibt ungespeicherte Änderungen.");
+    if (plannerChoice === "save") {
+      await prompt.getByRole("button", { name: "Abbrechen", exact: true }).click();
+      await expect(prompt).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+      await expect(date).toHaveValue("10.05.2099");
+      await page.goBack();
+      await expect(prompt).toContainText("Es gibt ungespeicherte Änderungen.");
+    }
+    await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
+    await expect(title).toHaveValue(`${item.title} draft`);
+    await expect(notes).toHaveText("Draft notes");
+    const saveText = plannerChoice === "clean";
+    await prompt.getByRole("button", { name: saveText ? "Speichern" : "Verwerfen", exact: true }).click();
+    await expect(page).toHaveURL(/#\/more\/activity$/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const stored = await (await page.request.get(`/api/tasks/${item.id}`)).json();
+    expect(stored).toMatchObject({
+      title: saveText ? `${item.title} draft` : item.title,
+      notes: saveText ? "Draft notes" : "Original notes",
+      scheduledDate: plannerChoice === "save" ? "2099-05-10" : "2099-05-01",
+    });
+  } finally {
+    await page.request.delete(`/api/tasks/${item.id}`);
+  }
+});
+}
+
 test("dirty planning navigation keeps the portaled choice explicit after a failed save", async ({ page }) => {
   const item = await task(page);
   await page.goto(`/#/tasks/${item.id}`);
@@ -3444,6 +3616,9 @@ test("dirty planning navigation keeps the portaled choice explicit after a faile
   await prompt.getByRole("button", { name: "Speichern", exact: true }).click();
   await expect(prompt).toBeVisible();
   await expect(planning.last().locator(`#planning-availability-date-${item.id}`)).toHaveValue("10.05.2099");
+  await expect(prompt.getByRole("alert")).toBeVisible();
+  await expect(prompt.getByRole("button", { name: "Abbrechen", exact: true })).toBeEnabled();
+  await expect(page).toHaveURL(new RegExp(`#/tasks/${item.id}$`));
 
   await page.keyboard.press("Escape");
   await expect(prompt).toHaveCount(0);

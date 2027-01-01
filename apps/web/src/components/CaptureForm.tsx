@@ -27,12 +27,6 @@ import { PriorityChoiceGroup } from "./PriorityChoiceGroup";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
 import { DestinationPicker } from "./DestinationPicker";
 import { rememberDestination } from "../lib/recentDestinations";
-import {
-  emptySepaTransferDraft,
-  SepaTransferFields,
-  sepaTransferFromDraft,
-  sepaValidationMessage,
-} from "./SepaTransferFields";
 
 export type CaptureResult = Awaited<ReturnType<typeof createCapturedTask>>;
 
@@ -113,7 +107,6 @@ export function CaptureForm({
   const [titleCursor, setTitleCursor] = useState(initialTitle.length);
   const [selectedTokens, setSelectedTokens] = useState<ResolvedCaptureToken[]>([]);
   const [notes, setNotes] = useState(initialNotes);
-  const [sepaDraft, setSepaDraft] = useState(emptySepaTransferDraft);
   const [dueDate, setDueDate] = useState<string | null>(initialDueDate);
   const [deliberateDueDate, setDeliberateDueDate] = useState(false);
   const [readinessOverride, setReadinessOverride] = useState<CaptureReadiness | null>(null);
@@ -132,8 +125,7 @@ export function CaptureForm({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const dirty = title !== initialTitle || notes !== initialNotes || dueDate !== initialDueDate ||
     !dueDateValid || selectedTokens.length > 0 || priority !== null || projectDestinationOverride !== undefined ||
-    readinessOverride !== null || deliberateDueDate ||
-    Object.values(sepaDraft).some((value) => value !== "");
+    readinessOverride !== null || deliberateDueDate;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     const previousTitle = previousInitialTitle.current;
@@ -218,13 +210,6 @@ export function CaptureForm({
   );
   const createTask = async () => {
     if (!capturedTitle || saving || !dueDateValid) return;
-    let sepaTransfer;
-    try {
-      sepaTransfer = isThought ? null : sepaTransferFromDraft(sepaDraft);
-    } catch (cause) {
-      setError({ message: sepaValidationMessage(cause, strings), draftKey: thoughtDraft?.key });
-      return;
-    }
     const intentKey = thoughtDraft?.key;
     const intent = creationIntents.current.get(intentKey) ?? {};
     creationIntents.current.set(intentKey, intent);
@@ -253,7 +238,6 @@ export function CaptureForm({
             notes: preparedNotes,
             projectId: effectiveProjectId, parentTaskId: parentTaskId ?? null,
             scope: defaultScope, dueDate, priority, readiness, metadata: syntaxMetadata,
-            ...(sepaTransfer ? { sepaTransfer } : {}),
           }, intent);
       void bump().catch(() => undefined);
       if (!active.current) return;
@@ -665,13 +649,6 @@ export function CaptureForm({
             toolbarLabel={strings.markdownToolbar}
           />
         </div>
-      ) : null}
-      {!isThought ? (
-        <details className="sepa-transfer-capture">
-          <summary>{strings.sepaTransferTitle}</summary>
-          <p className="text-muted">{strings.sepaCaptureHint}</p>
-          <SepaTransferFields draft={sepaDraft} disabled={saving} onChange={setSepaDraft} />
-        </details>
       ) : null}
       {expanded ? (
         <div className="field">

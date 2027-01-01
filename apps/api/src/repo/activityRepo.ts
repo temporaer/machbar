@@ -10,6 +10,7 @@ import { and, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { workItemVisibleToViewer } from "../domain/workItemVisibility.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
 import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, isProtectedHandoffActivity, loadHandoffAcceptanceParticipants } from "./handoffActivity.js";
 
@@ -44,6 +45,7 @@ function loadVisibilityRows(
     if (metadata.affectedWorkItemId !== undefined) {
       ids.add(metadata.affectedWorkItemId);
     }
+    for (const id of metadata.newlyExecutableTaskIds ?? []) ids.add(id);
   }
   if (ids.size === 0) return new Map();
   const effectiveOwners = getEffectiveOwners(db);
@@ -100,6 +102,23 @@ function visibleToViewer(
   if (scope === undefined) return false;
   if (scope === "household") return true;
   return viewerMemberId !== null && owner === viewerMemberId;
+}
+
+function visibleMetadata(
+  metadata: ActivityEventMetadata,
+  viewerMemberId: number | null | undefined,
+  currentRows: Map<number, VisibilityRow>,
+): ActivityEventMetadata {
+  if (viewerMemberId === undefined || !metadata?.newlyExecutableTaskIds) return metadata;
+  return {
+    ...metadata,
+    newlyExecutableTaskIds: metadata.newlyExecutableTaskIds.filter((id) => {
+      const item = currentRows.get(id);
+      return item !== undefined && workItemVisibleToViewer(
+        { role: "task", ...item }, viewerMemberId ?? undefined, item.ownerMemberId,
+      );
+    }),
+  };
 }
 
 interface ActivityCursor {
@@ -351,7 +370,10 @@ export function getActivityPage(
           : isProtectedHandoffActivity(row, currentRows.get((row.metadata as ActivityEventMetadata | null)?.affectedWorkItemId ?? row.entityId ?? -1)?.privacyOwnerMemberId)
             ? filters.authenticatedMemberId != null && visibleToViewer(row, filters.authenticatedMemberId, currentRows)
           : filters.viewerMemberId === undefined || visibleToViewer(row, filters.viewerMemberId ?? null, currentRows),
-      ),
+      ).map((row) => ({
+        ...row,
+        metadata: visibleMetadata(row.metadata as ActivityEventMetadata, filters.viewerMemberId, currentRows),
+      })),
     );
     const lastFetched = fetchedRows.at(-1);
     cursor = lastFetched

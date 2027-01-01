@@ -7,7 +7,7 @@ import { assertWorkItemAccessible, effectiveOwnerId, nowIso, type MutationContex
 import { recordActivity } from "../repo/activityRepo.js";
 import { updateTask } from "./taskCrud.js";
 import { getProjectOrThrow, updateProject } from "./storyCrud.js";
-import { reconcileStalePendingResponsibilityHandoffs } from "../repo/responsibilityHandoffRepo.js";
+import { canTransferOwnership, reconcileStalePendingResponsibilityHandoffs } from "../repo/responsibilityHandoffRepo.js";
 
 type EntityType = "task" | "project";
 
@@ -46,10 +46,16 @@ export function offerResponsibility(
       (type === "project" && (item.status === "completed" || item.status === "archived"))) {
       throw AppError.conflict("handoff_not_actionable", "Only open actionable work can be handed off.");
     }
-    const privacy = tx.select({ privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId })
+    const privacy = tx.select({
+      id: schema.workItems.id, parentId: schema.workItems.parentId, scope: schema.workItems.scope,
+      privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId,
+    })
       .from(schema.workItems).where(eq(schema.workItems.id, id)).get();
-    if (privacy?.privacyOwnerMemberId != null && privacy.privacyOwnerMemberId !== recipientMemberId) {
+    if (!privacy || (privacy.privacyOwnerMemberId != null && privacy.privacyOwnerMemberId !== recipientMemberId)) {
       throw AppError.notFound(type === "task" ? "task_not_found" : "project_not_found", "The requested work item was not found.");
+    }
+    if (!canTransferOwnership(txDb, privacy)) {
+      throw AppError.conflict("handoff_not_actionable", "Work can only transfer as a whole tree with inherited ownership.");
     }
     if (!tx.select({ id: schema.members.id }).from(schema.members).where(eq(schema.members.id, recipientMemberId)).get()) {
       throw AppError.notFound("member_not_found", "The selected member was not found.");
@@ -210,7 +216,10 @@ export function resolveResponsibilityHandoff(
       return { ...handoff, attentionAcknowledgedAt: acknowledgedAt };
     }
     if (handoff.status !== "pending") throw AppError.conflict("handoff_already_resolved", "This handoff request is no longer pending.");
-    const current = tx.select({ role: schema.workItems.role, scope: schema.workItems.scope, privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId })
+    const current = tx.select({
+      id: schema.workItems.id, parentId: schema.workItems.parentId, role: schema.workItems.role,
+      scope: schema.workItems.scope, privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId,
+    })
       .from(schema.workItems).where(eq(schema.workItems.id, handoff.workItemId)).get();
     if (!current || current.role !== (handoff.entityType === "task" ? "task" : "story") ||
       (current.privacyOwnerMemberId != null && current.privacyOwnerMemberId !== memberId)) {
@@ -220,17 +229,21 @@ export function resolveResponsibilityHandoff(
     }
     const item = readWorkItem(txDb, handoff.entityType, handoff.workItemId);
     const currentOwner = handoff.entityType === "task" ? effectiveOwnerId(txDb, handoff.workItemId) : (item as ReturnType<typeof getProjectOrThrow>).ownerMemberId;
-    if (item.revision !== handoff.revisionAtRequest || currentOwner !== handoff.requesterMemberId) {
+    if (item.revision !== handoff.revisionAtRequest || currentOwner !== handoff.requesterMemberId ||
+      !canTransferOwnership(txDb, current)) {
       const staleAt = nowIso();
       tx.update(schema.responsibilityHandoffs).set({ status: "stale", resolvedAt: staleAt, resolvedByMemberId: memberId }).where(eq(schema.responsibilityHandoffs.id, handoffId)).run();
       recordHandoffActivity(txDb, handoff.entityType, handoff.workItemId, item.title, memberId, "stale");
       return { ...handoff, status: "stale" as const, resolvedAt: staleAt, resolvedByMemberId: memberId };
     }
     if (decision === "accept") {
+      // The checked offer authorizes this transfer. The recipient cannot
+      // read the sender's work before accepting it.
+      const transfer = { actorMemberId: memberId };
       if (handoff.entityType === "task") {
-        updateTask(txDb, handoff.workItemId, { ownerMemberId: memberId, ownerInheritanceMode: "explicit", expectedRevision: item.revision }, { actorMemberId: memberId, viewerMemberId: memberId });
+        updateTask(txDb, handoff.workItemId, { ownerMemberId: memberId, ownerInheritanceMode: "explicit", expectedRevision: item.revision }, transfer);
       } else {
-        updateProject(txDb, handoff.workItemId, { ownerMemberId: memberId, expectedRevision: item.revision }, { actorMemberId: memberId, viewerMemberId: memberId });
+        updateProject(txDb, handoff.workItemId, { ownerMemberId: memberId, expectedRevision: item.revision }, transfer);
       }
     }
     const status = decision === "accept" ? "accepted" : decision === "decline" ? "declined" : "withdrawn";

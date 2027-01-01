@@ -740,8 +740,9 @@ export function createManualAssessment(
   db: Db,
   interventionId: number,
   input: ManualAssessmentInput,
+  context?: MutationContext,
 ): InterventionAssessment {
-  return insertAssessment(db, interventionId, input, "manual");
+  return insertAssessment(db, interventionId, input, "manual", context);
 }
 
 /**
@@ -755,6 +756,7 @@ export function insertAssessment(
   interventionId: number,
   input: ManualAssessmentInput,
   source: InterventionSource,
+  context?: MutationContext,
 ): InterventionAssessment {
   if (input.rationaleMd.trim().length === 0) {
     throw AppError.badRequest(
@@ -802,7 +804,10 @@ export function insertAssessment(
       // Final reviews record evidence without repeating task cleanup or lifecycle changes.
       if (current.status === "active" && input.decision === "stop") {
         if (tx.select().from(schema.interventionTasks).where(eq(schema.interventionTasks.interventionId, interventionId)).all().some((task) => task.taskId !== null) && input.backingCleanup === undefined) throw AppError.badRequest("intervention_assessment_invalid", "Choose whether to keep or stop generated tasks.");
-        concludeIntervention(tx as unknown as Db, interventionId, current.revision, householdToday(tx as unknown as Db), { backingCleanup: input.backingCleanup });
+        concludeIntervention(tx as unknown as Db, interventionId, current.revision, householdToday(tx as unknown as Db), {
+          backingCleanup: input.backingCleanup,
+          context: { viewerMemberId: owner, ...context },
+        });
       } else if (current.status === "active") {
         const today = householdToday(tx as unknown as Db);
         const next = input.nextRevisitDate ?? addCalendarDays(today, 14);

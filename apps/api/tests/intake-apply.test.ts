@@ -26,7 +26,7 @@ function createProject(db: TestContext["handle"]["db"], input: Parameters<typeof
     (input.status ?? "backlog") === "backlog" && ownerMemberId !== null;
   const needsFixtureActivation = input.status === "active" || householdBacklogWithOwner;
   const project = createProjectMutation(db, needsFixtureActivation
-    ? { ...input, status: "backlog", ownerMemberId: null }
+    ? { ...input, status: "backlog", ownerMemberId: input.scope === "work" ? ownerMemberId : null }
     : input, context);
   if (!needsFixtureActivation) return project;
   db.update(schema.workItems).set({ status: "active", ownerMemberId }).where(eq(schema.workItems.id, project.id)).run();
@@ -279,6 +279,222 @@ describe("intake apply", () => {
     expect(ctx.handle.db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get()?.acceptedDraftJson)
       .toBe(JSON.stringify(accepted));
     expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a mixed private intake before claiming or retaining the draft", async () => {
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    db.update(schema.intakeJobs).set({ scope: "work" }).where(eq(schema.intakeJobs.id, setup.id)).run();
+    const snapshot = () => ({
+      job: db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get(),
+      items: db.select().from(schema.workItems).all(),
+      events: db.select().from(schema.activityEvents).all(),
+      outbox: db.select().from(schema.notificationEvents).all(),
+    });
+    const before = snapshot();
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) },
+      payload: { expectedRevision: setup.revision, draft: draft([
+        action("root"), action("child", { parentKey: "root", ownerMemberId: other.id }),
+      ]) } });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("scope_mismatch");
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("allows separately owned homogeneous work roots", async () => {
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    db.update(schema.intakeJobs).set({ scope: "work" }).where(eq(schema.intakeJobs.id, setup.id)).run();
+    const d = draft([
+      action("other-root", { ownerMemberId: other.id }),
+      action("other-child", { parentKey: "other-root" }),
+      action("my-root"),
+      action("my-child", { parentKey: "my-root" }),
+      action("other-project", { kind: "project", ownerMemberId: other.id }),
+      action("project-child", { parentKey: "other-project" }),
+    ]);
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) },
+      payload: { expectedRevision: setup.revision, draft: d } });
+    expect(response.statusCode, response.body).toBe(200);
+    const rows = db.select().from(schema.workItems).all();
+    const otherRoot = rows.find(row => row.title === "other-root")!;
+    const myRoot = rows.find(row => row.title === "my-root")!;
+    expect(otherRoot).toMatchObject({ parentId: null, ownerMemberId: other.id });
+    expect(myRoot).toMatchObject({ parentId: null, ownerMemberId: setup.member.id });
+    expect(rows.find(row => row.title === "other-child")?.parentId).toBe(otherRoot.id);
+    expect(rows.find(row => row.title === "my-child")?.parentId).toBe(myRoot.id);
+    const otherProject = rows.find(row => row.title === "other-project")!;
+    expect(otherProject).toMatchObject({ parentId: null, ownerMemberId: other.id });
+    expect(rows.find(row => row.title === "project-child")?.parentId).toBe(otherProject.id);
+  });
+
+  it("allows ordinary household delegation within one tree", async () => {
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) },
+      payload: { expectedRevision: setup.revision, draft: draft([
+        action("root", { ownerMemberId: setup.member.id }),
+        action("delegated", { parentKey: "root", ownerMemberId: other.id }),
+      ]) } });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(db.select().from(schema.workItems).all().find(row => row.title === "delegated")?.ownerMemberId).toBe(other.id);
+  });
+
+  it.each(["accessible", "hidden"] as const)("checks pending children against a %s committed work root", async visibility => {
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    const rootOwner = visibility === "accessible" ? setup.member.id : other.id;
+    const root = createTask(db, { title: "Committed", scope: "work", ownerMemberId: rootOwner, ownerInheritanceMode: "explicit" });
+    const accepted = draft([action("root", { ownerMemberId: rootOwner }),
+      action("pending", { parentKey: "root", ownerMemberId: visibility === "accessible" ? other.id : setup.member.id })]);
+    db.update(schema.intakeJobs).set({ scope: "work", status: "partially_applied", acceptedDraftJson: JSON.stringify(accepted),
+      applyResultsJson: JSON.stringify({ work: [{ key: "root", kind: "action", workItemId: root.id, role: "task" }],
+        calendar: [], paperlessDocumentIds: [] }) }).where(eq(schema.intakeJobs.id, setup.id)).run();
+    const before = db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get();
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) },
+      payload: { expectedRevision: setup.revision, draft: draft([action("forged")]) } });
+    expect(response.statusCode, response.body).toBe(visibility === "accessible" ? 409 : 400);
+    expect(response.json().error.code).toBe(visibility === "accessible" ? "scope_mismatch" : "intake_draft_invalid");
+    expect(db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get()).toEqual(before);
+    expect(db.select().from(schema.workItems).all()).toHaveLength(1);
+  });
+
+  it.each(["child", "retention"] as const)("rejects an inaccessible committed %s target before claim or upload", async purpose => {
+    const upload = vi.fn(async () => ({ taskId: "upload" }));
+    await closeTestContext(ctx);
+    ctx = createTestContext({ paperlessClient: { upload } as unknown as PaperlessClient });
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    const root = createTask(db, { title: "Hidden target", scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+    const accepted = { ...draft([action("root", { ownerMemberId: other.id }),
+      ...(purpose === "child" ? [action("pending", { parentKey: "root" })] : [])]),
+      retainSourceInPaperless: purpose === "retention" };
+    if (purpose === "retention") {
+      const sourceId = randomUUID();
+      await writeAttachment(env(ctx.dataDir), setup.id, sourceId, Buffer.from("source"));
+      db.insert(schema.intakeAttachments).values({ id: sourceId, intakeJobId: setup.id, filename: "source.txt",
+        mimeType: "text/plain", sizeBytes: 6, sha256: "hash", createdAt: new Date().toISOString() }).run();
+    }
+    db.update(schema.intakeJobs).set({ scope: "work", status: "partially_applied", acceptedDraftJson: JSON.stringify(accepted),
+      applyResultsJson: JSON.stringify({ work: [{ key: "root", kind: "action", workItemId: root.id, role: "task" }],
+        calendar: [], paperlessDocumentIds: [] }) }).where(eq(schema.intakeJobs.id, setup.id)).run();
+    const before = {
+      job: db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get(),
+      work: db.select().from(schema.workItems).all(),
+      activity: db.select().from(schema.activityEvents).all(),
+      outbox: db.select().from(schema.notificationEvents).all(),
+    };
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) },
+      payload: { expectedRevision: setup.revision } });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.body).not.toContain("Hidden target");
+    expect(upload).not.toHaveBeenCalled();
+    expect(db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get()).toEqual(before.job);
+    expect(db.select().from(schema.workItems).all()).toEqual(before.work);
+    expect(db.select().from(schema.activityEvents).all()).toEqual(before.activity);
+    expect(db.select().from(schema.notificationEvents).all()).toEqual(before.outbox);
+  });
+
+  it.each(["accessible", "missing", "wrong-role", "completed-only"] as const)(
+    "qualifies only a committed parent used for pending work: %s", async variant => {
+      const setup = await prepare();
+      const db = ctx.handle.db;
+      const root = createTask(db, { title: "Root", scope: "work", ownerMemberId: setup.member.id, ownerInheritanceMode: "explicit" });
+      if (variant === "wrong-role") db.update(schema.workItems).set({ role: "story", taskKind: null }).where(eq(schema.workItems.id, root.id)).run();
+      const accepted = draft([action("root"), ...(variant === "completed-only" ? [] : [action("child", { parentKey: "root" })])]);
+      db.update(schema.intakeJobs).set({ scope: "work", status: "partially_applied", acceptedDraftJson: JSON.stringify(accepted),
+        applyResultsJson: JSON.stringify({ work: [{ key: "root", kind: "action",
+          workItemId: variant === "missing" || variant === "completed-only" ? 987654 : root.id, role: "task" }],
+          calendar: [], paperlessDocumentIds: [] }) }).where(eq(schema.intakeJobs.id, setup.id)).run();
+      const before = db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get();
+      const input = { expectedRevision: setup.revision };
+      if (variant === "missing" || variant === "wrong-role") {
+        await expect(applyIntake(db, env(ctx.dataDir), undefined, new HomeAssistantRequestSignal(), setup.id,
+          input, { actorMemberId: setup.member.id }, setup.member.id))
+          .rejects.toMatchObject({ statusCode: 400, code: "intake_draft_invalid" });
+        expect(db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get()).toEqual(before);
+      } else {
+        await applyIntake(db, env(ctx.dataDir), undefined, new HomeAssistantRequestSignal(), setup.id,
+          input, { actorMemberId: setup.member.id }, setup.member.id);
+        const rows = db.select().from(schema.workItems).all();
+        if (variant === "accessible") expect(rows.find(row => row.title === "child")?.parentId).toBe(root.id);
+        else expect(rows).toHaveLength(1);
+      }
+    },
+  );
+
+  it("rechecks a committed parent after source upload before writing pending work", async () => {
+    let changeOwner = () => {};
+    const upload = vi.fn(async () => ({ taskId: "upload" }));
+    const paperless = { upload, awaitDocumentId: async () => { changeOwner(); return 111; },
+      getDocument: async () => ({ id: 111, title: "Source", originalFileName: "source.txt", mimeType: "text/plain" }),
+    } as unknown as PaperlessClient;
+    await closeTestContext(ctx);
+    ctx = createTestContext({ paperlessClient: paperless });
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    const root = createTask(db, { title: "Root", scope: "work", ownerMemberId: setup.member.id, ownerInheritanceMode: "explicit" });
+    const accepted = { ...draft([action("root"), action("child", { parentKey: "root" })]), retainSourceInPaperless: true };
+    const sourceId = randomUUID();
+    await writeAttachment(env(ctx.dataDir), setup.id, sourceId, Buffer.from("source"));
+    db.insert(schema.intakeAttachments).values({ id: sourceId, intakeJobId: setup.id, filename: "source.txt",
+      mimeType: "text/plain", sizeBytes: 6, sha256: "hash", createdAt: new Date().toISOString() }).run();
+    db.update(schema.intakeJobs).set({ scope: "work", status: "partially_applied", acceptedDraftJson: JSON.stringify(accepted),
+      applyResultsJson: JSON.stringify({ work: [{ key: "root", kind: "action", workItemId: root.id, role: "task" }],
+        calendar: [], paperlessDocumentIds: [] }) }).where(eq(schema.intakeJobs.id, setup.id)).run();
+    changeOwner = () => { db.update(schema.workItems).set({ ownerMemberId: other.id }).where(eq(schema.workItems.id, root.id)).run(); };
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) }, payload: { expectedRevision: setup.revision } });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(upload).toHaveBeenCalledTimes(1);
+    const rows = db.select().from(schema.workItems).all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: root.id, ownerMemberId: other.id, notes: "" });
+    expect(getIntake(db, setup.id, setup.member.id).applyResults?.paperlessDocumentIds).toEqual([111]);
+  });
+
+  it("rejects a mixed owner in a durable-private destination before claim or upload", async () => {
+    const upload = vi.fn(async () => ({ taskId: "upload" }));
+    await closeTestContext(ctx);
+    ctx = createTestContext({ paperlessClient: { upload } as unknown as PaperlessClient });
+    const setup = await prepare();
+    const db = ctx.handle.db;
+    const other = db.insert(schema.members).values({ name: "Other", color: "#123456" }).returning().get();
+    const project = createProject(db, { title: "Private", status: "active", ownerMemberId: setup.member.id });
+    db.update(schema.workItems).set({ privacyOwnerMemberId: setup.member.id }).where(eq(schema.workItems.id, project.id)).run();
+    const sourceId = randomUUID();
+    await writeAttachment(env(ctx.dataDir), setup.id, sourceId, Buffer.from("source"));
+    db.insert(schema.intakeAttachments).values({ id: sourceId, intakeJobId: setup.id, filename: "source.txt",
+      mimeType: "text/plain", sizeBytes: 6, sha256: "hash", createdAt: new Date().toISOString() }).run();
+    const before = {
+      job: db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get(),
+      work: db.select().from(schema.workItems).all(),
+      activity: db.select().from(schema.activityEvents).all(),
+      notifications: db.select().from(schema.notificationEvents).all(),
+    };
+    const d = { ...draft([action("step", { existingProjectId: project.id, existingProjectRevision: project.revision,
+      ownerMemberId: other.id })]), retainSourceInPaperless: true };
+    const response = await ctx.app.inject({ method: "POST", url: `/api/intake/${setup.id}/apply`,
+      headers: { "x-machbar-actor-member-id": String(setup.member.id) },
+      payload: { expectedRevision: setup.revision, draft: d } });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("scope_mismatch");
+    expect(upload).not.toHaveBeenCalled();
+    expect(db.select().from(schema.intakeJobs).where(eq(schema.intakeJobs.id, setup.id)).get()).toEqual(before.job);
+    expect(db.select().from(schema.workItems).all()).toEqual(before.work);
+    expect(db.select().from(schema.activityEvents).all()).toEqual(before.activity);
+    expect(db.select().from(schema.notificationEvents).all()).toEqual(before.notifications);
   });
 
   it.each(["household", "work"] as const)("preserves owner-only private %s destinations and nested child visibility", async (scope) => {

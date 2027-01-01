@@ -178,6 +178,7 @@ export interface MarkdownEditorProps
   > {
   value: string;
   onChange: (value: string) => void;
+  onAttachmentPendingChange?: ((pending: boolean) => void) | undefined;
   toolbarLabel?: string;
   rows?: number;
   disabled?: boolean;
@@ -198,6 +199,7 @@ export const MarkdownEditor = forwardRef<
   {
     value,
     onChange,
+    onAttachmentPendingChange,
     toolbarLabel,
     rows = 5,
     disabled = false,
@@ -533,6 +535,7 @@ export const MarkdownEditor = forwardRef<
       <div className="markdown-editor-surface" ref={host} />
       {attachmentOpen ? (
         <MarkdownAttachmentSheet
+          onDeliveryPendingChange={onAttachmentPendingChange}
           onInsert={insertAttachment}
           onClose={() => setAttachmentOpen(false)}
         />

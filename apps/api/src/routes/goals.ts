@@ -169,7 +169,7 @@ export function registerGoalRoutes(
       householdToday(db),
       {
         backingCleanup: body.backingCleanup,
-        context: { actorMemberId: request.activityActor?.id ?? null },
+        context: { actorMemberId: request.activityActor?.id ?? null, viewerMemberId: viewerMemberId(request) ?? null },
       },
     );
   });
@@ -180,7 +180,7 @@ export function registerGoalRoutes(
       db,
       parseId(request.params.id, "intervention"),
       body.expectedRevision,
-      { actorMemberId: request.activityActor?.id ?? null },
+      { actorMemberId: request.activityActor?.id ?? null, viewerMemberId: viewerMemberId(request) ?? null },
     );
     reply.status(204);
     return null;

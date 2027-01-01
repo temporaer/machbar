@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
+import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import type { DbHandle } from "../src/db/client.js";
 import { createTestDatabase, insertTestProject, insertTestTask } from "./database.js";
 import * as schema from "../src/db/schema.js";
@@ -134,18 +135,17 @@ describe("project workflow (HTTP routes)", () => {
 
   it("cascades a project scope change atomically and clears only backlog project drivers", async () => {
     const anna = await createMemberRoute("Anna");
-    const ben = await createMemberRoute("Ben");
     const root = createProject(ctx.handle.db, {
       title: "Private root", scope: "work", status: "active", ownerMemberId: anna.id,
     }, { actorMemberId: anna.id, viewerMemberId: anna.id });
     const backlog = createProjectMutation(ctx.handle.db, {
-      title: "Parked child", parentId: root.id, ownerMemberId: ben.id,
+      title: "Parked child", parentId: root.id, ownerMemberId: anna.id,
     }, { actorMemberId: anna.id, viewerMemberId: anna.id });
-    const active = createProject(ctx.handle.db, {
-      title: "Active child", parentId: root.id, status: "active", ownerMemberId: ben.id,
-    }, { actorMemberId: anna.id, viewerMemberId: anna.id });
+    const active = insertTestProject(ctx.handle.db, {
+      title: "Active child", parentId: root.id, scope: "work", status: "active", ownerMemberId: anna.id,
+    });
     const task = createTask(ctx.handle.db, {
-      title: "Owned action", projectId: backlog.id, ownerMemberId: ben.id,
+      title: "Owned action", projectId: backlog.id, ownerMemberId: anna.id,
       ownerInheritanceMode: "explicit", status: "actionable",
     }, { actorMemberId: anna.id, viewerMemberId: anna.id });
 
@@ -156,9 +156,9 @@ describe("project workflow (HTTP routes)", () => {
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, backlog.id)).get())
       .toMatchObject({ scope: "household", ownerMemberId: null, revision: backlog.revision + 1 });
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, active.id)).get())
-      .toMatchObject({ scope: "household", ownerMemberId: ben.id, revision: active.revision + 1 });
+      .toMatchObject({ scope: "household", ownerMemberId: anna.id, revision: active.revision + 1 });
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, task.id)).get())
-      .toMatchObject({ scope: "household", ownerMemberId: ben.id, revision: task.revision + 1 });
+      .toMatchObject({ scope: "household", ownerMemberId: anna.id, revision: task.revision + 1 });
     expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, root.id)).get())
       .toMatchObject({ scope: "household", ownerMemberId: anna.id });
   });
@@ -957,6 +957,67 @@ describe("project workflow (HTTP routes)", () => {
     const reopenedProject = reopened.json();
     expect(reopenedProject.status).toBe("active");
     expect(reopenedProject.ownerMemberId).toBe(anna.id);
+  });
+
+  it("authorizes the project before disclosing stale revisions or legal lifecycle actions", async () => {
+    const { db } = ctx.handle;
+    const owner = await createMemberRoute("Owner");
+    const project = insertTestProject(db, { title: "Work", ownerMemberId: owner.id, scope: "work" });
+    const before = ctx.handle.sqlite.serialize();
+    for (const context of [{ viewerMemberId: null }, { viewerMemberId: owner.id, viewerScope: "household" }] as const) {
+      expect(() => completeProject(db, project.id, context, project.revision + 1)).toThrowError(
+        expect.objectContaining({ code: "project_not_found" }),
+      );
+    }
+    expect(ctx.handle.sqlite.serialize()).toEqual(before);
+  });
+
+  it("limits completion prompts, stale details and cancellation to connected visible tasks", async () => {
+    const { db } = ctx.handle;
+    const viewer = await createMemberRoute("Viewer");
+    const other = await createMemberRoute("Other");
+    const project = insertTestProject(db, { title: "Project", status: "active", ownerMemberId: viewer.id });
+    const branch = insertTestTask(db, { title: "Visible", projectId: project.id });
+    const hidden = insertTestTask(db, { title: "Private", projectId: project.id, privacyOwnerMemberId: other.id });
+    const gap = insertTestTask(db, { title: "Other work", parentTaskId: branch.id, scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+    const detached = insertTestTask(db, { title: "Disconnected", parentTaskId: gap.id });
+    const complete = (input: Record<string, unknown>) => ctx.app.inject({
+      method: "POST", url: `/api/projects/${project.id}/complete`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(viewer.id) },
+      payload: { expectedRevision: project.revision, ...input },
+    });
+    const snapshot = () => ({
+      rows: db.select().from(schema.workItems).all(),
+      events: db.select().from(schema.activityEvents).all(),
+      notifications: db.select().from(schema.notificationEvents).all(),
+    });
+    const before = snapshot();
+    const detail = await ctx.app.inject({
+      method: "GET", url: `/api/projects/${project.id}`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(viewer.id) },
+    });
+
+    expect(detail.json().tasks.map((task: { id: number }) => task.id)).toEqual([branch.id]);
+    const prompt = await complete({});
+    expect(prompt.json().error.details.openTaskBranches).toEqual([{ taskId: branch.id, title: branch.title, revision: branch.revision }]);
+    const descendantResolutions = [{ taskId: branch.id, action: "cancel", expectedRevision: branch.revision }];
+    const stale = await complete({ descendantResolutions, expectedTaskRevisions: [] });
+    expect(stale.json().error.code).toBe("stale_write_conflict");
+    expect(stale.json().error.details.staleItems).toEqual([{ taskId: branch.id, currentRevision: branch.revision }]);
+    const move = await complete({
+      descendantResolutions: [{ taskId: branch.id, action: "move_to_inbox", expectedRevision: branch.revision }],
+      expectedTaskRevisions: [{ taskId: branch.id, revision: branch.revision }],
+    });
+    expect(move.json().error.code).toBe("scope_mismatch");
+    expect(move.body).not.toContain(gap.title);
+    expect(snapshot()).toEqual(before);
+    const result = await complete({ descendantResolutions, expectedTaskRevisions: [{ taskId: branch.id, revision: branch.revision }] });
+    expect(result.statusCode, result.body).toBe(200);
+    const after = snapshot();
+    expect(after.rows.find((row) => row.id === branch.id)?.status).toBe("cancelled");
+    for (const { id } of [hidden, gap, detached]) {
+      expect(after.rows.find((row) => row.id === id)).toEqual(before.rows.find((row) => row.id === id));
+    }
   });
 
   it("requires all project completion choices first, then applies criteria and child resolution atomically", async () => {

@@ -49,6 +49,7 @@ import {
   type TaskBlockerAnalysis,
 } from "./blockers.js";
 import { evaluateProjectActivationReadiness } from "./projectReadiness.js";
+import type { MutationContext } from "./workItemShared.js";
 
 function householdTimezone(db: Db): string {
   const row = db
@@ -287,22 +288,22 @@ export class Graph {
       orderedNextActionCandidatesByProject;
   }
 
+  static forMutation(db: Db, context?: MutationContext): Graph {
+    return context && ("viewerMemberId" in context || context.viewerScope !== undefined)
+      ? Graph.load(db, undefined, context.viewerMemberId ?? undefined, undefined, context.viewerScope)
+      : Graph.load(db);
+  }
+
   static load(
     db: Db,
     today = new Date().toISOString().slice(0, 10),
     viewerMemberId?: number,
     now = new Date().toISOString(),
+    viewerScope?: WorkItemScope,
   ): Graph {
-    // A 3rd argument is only ever supplied by the handful of viewer-aware
-    // public read routes; every other (much more numerous) internal call
-    // site — e.g. re-reading a row inside the very same mutation that just
-    // wrote it — calls `Graph.load(db)`/`Graph.load(db, today)` and must
-    // keep seeing every row regardless of scope, exactly as before this
-    // feature existed. Distinguishing "no 3rd argument" (unrestricted)
-    // from "3rd argument explicitly undefined" (a public caller that
-    // could not resolve a viewer, so every "work" row must be hidden) is
-    // the reason this checks `arguments.length` instead of just `viewerMemberId
-    // === undefined`.
+    // An omitted viewer is internal/unrestricted. A public caller passing
+    // undefined explicitly has no access to private items. A credential
+    // may further restrict the viewer to one scope.
     return Graph.loadInternal(
       db,
       today,
@@ -310,6 +311,7 @@ export class Graph {
       now,
       arguments.length >= 3,
       true,
+      viewerScope,
     );
   }
 
@@ -350,19 +352,50 @@ export class Graph {
     now: string,
     restrictToViewer: boolean,
     includeProjectAnalysis: boolean,
+    viewerScope?: WorkItemScope,
   ): Graph {
     const startedAt = performance.now();
     // --- SQL/CTE-computed derivations (repo layer) ---------------------
-    // These run unrestricted (no viewer filtering): scope is uniform down
-    // an entire subtree by construction, so a task these CTEs compute a
-    // value for but that the viewer must not see is simply never looked
-    // up below — `rawTasks`/`rawProjects` (built from the viewer-filtered
-    // `workItemRows`) never include it.
     const effectiveOwners = getEffectiveOwners(db);
-    const effectiveTagIdsByTask = getEffectiveTagIds(db);
-    const effectiveContextIdsByTask = getEffectivePhysicalContextIds(db);
+
+    // --- ordinary CRUD reads (plain Drizzle query builder) --------------
+    // Single funnel point for the "work" scope's owner-only invariant: a
+    // "work" item is dropped for every viewer except its own owner (and
+    // for all viewers when no `viewerMemberId` is known at all). A task's
+    // *effective* owner (which walks the same explicit/inherit/none chain
+    // used everywhere else) is used rather than its own row, since most
+    // descendants of a work item legitimately have no explicit owner of
+    // their own; a project has no owner-inheritance mechanism, so its own
+    // row is authoritative there.
+    const allWorkItemRows = db.select().from(schema.workItems).all();
+    const rowsById = new Map(allWorkItemRows.map((row) => [row.id, row]));
+    const authorizedRows = restrictToViewer
+      ? allWorkItemRows.filter((row) =>
+          workItemVisibleToViewer(row, viewerMemberId, effectiveOwners.get(row.id)?.ownerId ?? null),
+        )
+      : allWorkItemRows;
+    // Only the resolution bit can cross credential scopes, never the member boundary.
+    const resolvedTaskIds = new Set<number>();
+    for (const row of authorizedRows) {
+      if (row.role === "task" && (row.status === "done" || row.status === "cancelled")) {
+        resolvedTaskIds.add(row.id);
+      }
+    }
+    const workItemRows = viewerScope === undefined
+      ? authorizedRows
+      : authorizedRows.filter((row) => row.scope === viewerScope);
+    const visibleIds = new Set(workItemRows.map((row) => row.id));
+    const hiddenIds = allWorkItemRows.filter((row) => !visibleIds.has(row.id)).map((row) => row.id);
+    const visibleOwners = hiddenIds.length ? getEffectiveOwners(db, hiddenIds) : effectiveOwners;
+    const effectiveTagIdsByTask = getEffectiveTagIds(db, hiddenIds);
+    const effectiveContextIdsByTask = getEffectivePhysicalContextIds(db, hiddenIds);
     const nextActionProjection: NextActionTaskIdsByProject = includeProjectAnalysis
-      ? getNextActionTaskIdsByProjectProjection(db, now)
+      ? getNextActionTaskIdsByProjectProjection(
+          db,
+          now,
+          restrictToViewer || viewerScope !== undefined ? [...visibleIds] : undefined,
+          restrictToViewer ? [...resolvedTaskIds] : undefined,
+        )
       : {
           available: new Map(),
           ordered: new Map(),
@@ -380,24 +413,9 @@ export class Graph {
       nextActionProjection.unfinishedWorkContainers,
       nextActionProjection.unfinishedWorkDescendantsByContainer,
     );
-
-    // --- ordinary CRUD reads (plain Drizzle query builder) --------------
-    const taskProjectIds = getTaskProjectIds(db);
-    // Single funnel point for the "work" scope's owner-only invariant: a
-    // "work" item is dropped for every viewer except its own owner (and
-    // for all viewers when no `viewerMemberId` is known at all). A task's
-    // *effective* owner (which walks the same explicit/inherit/none chain
-    // used everywhere else) is used rather than its own row, since most
-    // descendants of a work item legitimately have no explicit owner of
-    // their own; a project has no owner-inheritance mechanism, so its own
-    // row is authoritative there.
-    const allWorkItemRows = db.select().from(schema.workItems).all();
-    const rowsById = new Map(allWorkItemRows.map((row) => [row.id, row]));
-    const workItemRows = allWorkItemRows.filter((row) => {
-      if (!restrictToViewer) return true;
-      return workItemVisibleToViewer(row, viewerMemberId, effectiveOwners.get(row.id)?.ownerId ?? null);
-    });
-    const visibleIds = new Set(workItemRows.map((row) => row.id));
+    // A visible task behind an invisible edge is not a branch of the
+    // visible project above it, even if SQL finds that project by ancestry.
+    const taskProjectIds = getTaskProjectIds(db, hiddenIds);
     for (const row of workItemRows) {
       graph.visibleParentByWorkItem.set(
         row.id,
@@ -461,7 +479,7 @@ export class Graph {
       .map((row): RawProject => ({
         id: row.id,
         revision: row.revision,
-        parentId: row.parentId,
+        parentId: graph.visibleParentByWorkItem.get(row.id) ?? null,
         title: row.title,
         notes: row.notes,
         status: projectStatusFromStored(
@@ -658,7 +676,7 @@ export class Graph {
         taskId: row.taskId,
         dependsOnTaskId: row.dependsOnTaskId,
         title: dependent.title,
-        resolved: dependent.status === "done" || dependent.status === "cancelled",
+        resolved: resolvedTaskIds.has(dependent.id),
       });
       incomingDependenciesByTask.set(row.dependsOnTaskId, list);
     }
@@ -685,17 +703,10 @@ export class Graph {
               : null),
           externalWait: externalWaitByTask.get(task.id) ?? null,
           dependencies: (dependenciesByTask.get(task.id) ?? []).map(
-            (dependency) => {
-              const prerequisite = rawTasksById.get(
-                dependency.dependsOnTaskId,
-              );
-              return {
-                dependsOnTaskId: dependency.dependsOnTaskId,
-                resolved:
-                  prerequisite?.status === "done" ||
-                  prerequisite?.status === "cancelled",
-              };
-            },
+            ({ dependsOnTaskId }) => ({
+              dependsOnTaskId,
+              resolved: resolvedTaskIds.has(dependsOnTaskId),
+            }),
           ),
         },
       ]),
@@ -830,12 +841,12 @@ export class Graph {
 
     const toRecord = (raw: RawTask): TaskRecord => {
       const project = raw.projectId ? graph.projectsById.get(raw.projectId) ?? null : null;
-      const eff = effectiveOwners.get(raw.id);
+      const eff = visibleOwners.get(raw.id);
       const effectiveOwnerId = eff?.ownerId ?? null;
       const effectiveOwnerSource = eff?.ownerSource ?? "none";
       const inheritedOwnerId =
         raw.parentTaskId !== null
-          ? effectiveOwners.get(raw.parentTaskId)?.ownerId ?? null
+          ? visibleOwners.get(raw.parentTaskId)?.ownerId ?? null
           : project?.ownerMemberId ?? null;
 
       const explicitTags = dedupeTags(explicitTagsByTask.get(raw.id) ?? []);
@@ -880,14 +891,12 @@ export class Graph {
         .filter((dependency) => rawTasksById.has(dependency.dependsOnTaskId))
         .map((d) => {
           const dependsOn = rawTasksById.get(d.dependsOnTaskId)!;
-          const resolved =
-            dependsOn.status === "done" || dependsOn.status === "cancelled";
           return {
             id: d.id,
             taskId: raw.id,
             dependsOnTaskId: d.dependsOnTaskId,
             title: dependsOn.title,
-            resolved,
+            resolved: resolvedTaskIds.has(dependsOn.id),
           };
         });
       const incomingDependencies = incomingDependenciesByTask.get(raw.id) ?? [];
@@ -1303,17 +1312,10 @@ export class Graph {
     return this.blockerAnalysisByTask.get(taskId) ?? null;
   }
 
-  private parentIdFor(id: number): number | null {
-    const project = this.projectsById.get(id);
-    if (project) return project.parentId;
-    const task = this.tasksById.get(id);
-    return task ? task.parentTaskId ?? task.projectId : null;
-  }
-
   private ancestorsFor(id: number): WorkItemAncestor[] {
     const result: WorkItemAncestor[] = [];
     const seen = new Set([id]);
-    let parentId = this.parentIdFor(id);
+    let parentId = this.visibleParentByWorkItem.get(id) ?? null;
     while (parentId !== null && !seen.has(parentId)) {
       seen.add(parentId);
       const parent = this.projectsById.get(parentId) ?? this.tasksById.get(parentId);
@@ -1324,7 +1326,7 @@ export class Graph {
         title: parent.title,
         revision: parent.revision,
       });
-      parentId = this.parentIdFor(parentId);
+      parentId = this.visibleParentByWorkItem.get(parentId) ?? null;
     }
     return result;
   }

@@ -104,6 +104,19 @@ describe("api request() Content-Type handling", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/search?kinds=reference");
   });
 
+  it("uses an explicitly selected viewer only for the requested search", async () => {
+    setRequestActorMemberId(9);
+    const fetchMock = mockFetchOnce({ text: async () => "[]" });
+    await api.searchTasks({ includeTerminal: true }, undefined, true, 7);
+    expect(headersOf(fetchMock)).toMatchObject({ [ACTIVITY_ACTOR_HEADER]: "7" });
+    const bootstrapRead = mockFetchOnce({ text: async () => "[]" });
+    await api.searchTasks({});
+    expect(headersOf(bootstrapRead)).not.toHaveProperty(ACTIVITY_ACTOR_HEADER);
+    const nullRead = mockFetchOnce({ text: async () => "[]" });
+    await api.searchTasks({}, undefined, true, null);
+    expect(headersOf(nullRead)).not.toHaveProperty(ACTIVITY_ACTOR_HEADER);
+  });
+
   it("binds intake reads to the committed initiating identity, without trusting raw local storage", async () => {
     setRequestActorMemberId(7);
     window.localStorage.setItem("machbar:identity-member-id", "999");
@@ -368,6 +381,23 @@ describe("api request() Content-Type handling", () => {
       }),
       JSON.stringify({ expectedRevision: 6 }),
       JSON.stringify({ expectedRevision: 7 }),
+    ]);
+  });
+
+  it("omits an unspecified descendants policy so the server can require a decision", async () => {
+    const fetchMock = mockFetchOnce();
+
+    await api.completeTask(12, undefined, undefined, 7);
+    await api.cancelTask(13, undefined, 8);
+
+    const calls = fetchMock.mock.calls as [string, RequestInit][];
+    expect(calls.map(([url]) => url)).toEqual([
+      "/api/tasks/12/complete",
+      "/api/tasks/13/cancel",
+    ]);
+    expect(calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      { expectedRevision: 7 },
+      { expectedRevision: 8 },
     ]);
   });
 

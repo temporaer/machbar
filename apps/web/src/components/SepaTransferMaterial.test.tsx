@@ -11,57 +11,23 @@ const transfer = {
   remittance: "Initial",
 };
 
-describe("SEPA material editing", () => {
-  it.each([401, 403, 404])("retires a rejected draft after save returns %s even if the transfer stays readable", async status => {
-    const cause = Object.assign(new Error("Access denied"), { name: "ApiError", status });
-    const onSave = vi.fn().mockRejectedValue(cause);
-    render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
-    </LocaleProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
-    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Rejected draft" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-    await waitFor(() => expect(screen.queryByLabelText("Remittance information")).not.toBeInTheDocument());
-    expect(screen.getByRole("alert")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
-    expect(screen.getByLabelText("Remittance information")).toHaveValue("Initial");
-  });
-
-  it.each([409, 500])("retains a payment draft after ordinary save failure %s", async status => {
-    const cause = Object.assign(new Error("Save failed"), {
-      name: "ApiError", status, code: status === 409 ? "stale_write_conflict" : undefined,
-    });
-    render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn().mockRejectedValue(cause)} />
-    </LocaleProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
-    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Keep draft" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-    await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThan(0));
-    expect(screen.getByLabelText("Remittance information")).toHaveValue("Keep draft");
-  });
-
-  it("keeps the draft when a successful save response has no usable revision", async () => {
-    const onSave = vi.fn().mockResolvedValue({});
-    render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} />
-    </LocaleProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
-    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Keep until revision is known" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(
-      "The payment details could not be saved safely. Stay here to check the draft.",
-    ));
-    expect(screen.getByLabelText("Remittance information")).toHaveValue("Keep until revision is known");
-    expect(screen.getByRole("button", { name: "Save payment details" })).toBeVisible();
+describe("SEPA material", () => {
+  it("shows no manual editor or empty payment section", () => {
+    const material = (value: typeof transfer | null) => <LocaleProvider initialLocale="en">
+      <SepaTransferMaterial transfer={value} />
+    </LocaleProvider>;
+    const { rerender } = render(material(transfer));
+    expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Edit payment details" })).not.toBeInTheDocument();
+    rerender(material(null));
+    expect(screen.queryByRole("region", { name: "Payment details" })).not.toBeInTheDocument();
   });
 
   it("restores expanded details and GiroCode intent after an unchanged refetch", async () => {
     const qr = vi.spyOn(QRCode, "toDataURL").mockImplementation(() => Promise.resolve("data:image/png;base64,synthetic"));
     try {
       const material = (readUncertain: boolean, value = transfer) => <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={value} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+        <SepaTransferMaterial transfer={value} readUncertain={readUncertain} />
       </LocaleProvider>;
       const { rerender } = render(material(false));
       const details = screen.getByText("Show payment details").closest("details")!;
@@ -87,7 +53,7 @@ describe("SEPA material editing", () => {
     const qr = vi.spyOn(QRCode, "toDataURL").mockRejectedValue(new Error("QR generation failed"));
     try {
       render(<LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={transfer} revision={1} onSave={vi.fn()} />
+        <SepaTransferMaterial transfer={transfer} />
       </LocaleProvider>);
       fireEvent.click(screen.getByRole("button", { name: "Show GiroCode" }));
       const dialog = screen.getByRole("dialog");
@@ -98,58 +64,32 @@ describe("SEPA material editing", () => {
     }
   });
 
-  it("keeps malformed stored details recoverable without exposing payment actions", async () => {
-    const onSave = vi.fn().mockResolvedValue(undefined);
+  it("does not expose malformed stored details or payment actions", () => {
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={{ ...transfer, iban: "DE58A00000000000000000" }} revision={1} onSave={onSave} />
+      <SepaTransferMaterial transfer={{ ...transfer, iban: "DE58A00000000000000000" }} />
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/edit|clear/i);
+    expect(screen.getByRole("alert")).toHaveTextContent("connected agent or API");
     expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /copy|GiroCode|PNG/i })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
-    expect(screen.getByLabelText("IBAN")).toHaveValue("DE58A00000000000000000");
-    fireEvent.change(screen.getByLabelText("IBAN"), { target: { value: transfer.iban } });
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(transfer, 1));
   });
 
-  it("allows malformed transported values to be cleared without rendering or exporting them", async () => {
-    const onSave = vi.fn().mockResolvedValue(undefined);
+  it("does not render or export malformed transported values", () => {
     const malformed = { ...transfer, recipient: { toString: null, valueOf: null }, amountCents: { toString: null, valueOf: null } } as unknown as typeof transfer;
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={malformed} revision={1} onSave={onSave} />
+      <SepaTransferMaterial transfer={malformed} />
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
-    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
-    for (const label of ["IBAN", "Remittance information"]) {
-      fireEvent.change(screen.getByLabelText(label), { target: { value: "" } });
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(null, 1));
+    expect(screen.queryByRole("button", { name: /copy|GiroCode|PNG/i })).not.toBeInTheDocument();
   });
 
   it("does not mistake a malformed falsy transported value for an absent transfer", () => {
     render(<LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={false as unknown as typeof transfer} revision={1} onSave={vi.fn()} />
+      <SepaTransferMaterial transfer={false as unknown as typeof transfer} />
     </LocaleProvider>);
     expect(screen.getByRole("alert")).toHaveTextContent("saved payment details are invalid");
-    expect(screen.getByRole("button", { name: "Edit payment details" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument();
-  });
-
-  it.each([
-    ["IBAN", "AE070000000000000000000", /country is not supported/i],
-    ["BIC (optional)", "TESTZZXX", /assigned country code/i],
-    ["Remittance information", "💶".repeat(100), /331 UTF-8 bytes/i],
-    ["Remittance information", "first\nsecond", /line breaks and control/i],
-  ])("explains invalid %s without sending a write", (label, value, message) => {
-    const onSave = vi.fn();
-    render(<LocaleProvider initialLocale="en"><SepaTransferMaterial transfer={transfer} revision={1} onSave={onSave} /></LocaleProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "Edit payment details" }));
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(message);
-    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Edit payment details" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument();
   });
 
@@ -159,7 +99,7 @@ describe("SEPA material editing", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     try {
       render(<LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={{ ...transfer, recipient: "—", remittance: "—" }} revision={1} onSave={vi.fn()} />
+        <SepaTransferMaterial transfer={{ ...transfer, recipient: "—", remittance: "—" }} />
       </LocaleProvider>);
       fireEvent.click(screen.getByText("Show payment details"));
       expect(screen.getByRole("button", { name: "Copy BIC (optional)" })).toBeDisabled();
@@ -182,7 +122,7 @@ describe("SEPA material editing", () => {
     } });
     try {
       const material = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+        <SepaTransferMaterial transfer={transfer} readUncertain={readUncertain} />
       </LocaleProvider>;
       const { rerender } = render(material(false));
       fireEvent.click(screen.getByText("Show payment details"));
@@ -199,9 +139,48 @@ describe("SEPA material editing", () => {
     }
   });
 
+  it.each(["change", "clear"] as const)("retires a pending copy when material is replaced by %s", async change => {
+    let finish!: () => void;
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: () => new Promise<void>((resolve) => { finish = resolve; }),
+    } });
+    try {
+      const material = (value: typeof transfer | null) => <LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={value} />
+      </LocaleProvider>;
+      const { rerender } = render(material(transfer));
+      fireEvent.click(screen.getByText("Show payment details"));
+      fireEvent.click(screen.getByRole("button", { name: "Copy IBAN" }));
+      rerender(material(change === "clear" ? null : { ...transfer, recipient: "Remote recipient" }));
+      rerender(material(transfer));
+      await act(async () => { finish(); });
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("drops an export error when the payment is corrected", async () => {
+    const qr = vi.spyOn(QRCode, "toCanvas").mockRejectedValue(new Error("Export failed"));
+    try {
+      const material = (amountCents: number) => <LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={{ ...transfer, amountCents }} />
+      </LocaleProvider>;
+      const { rerender } = render(material(100));
+      fireEvent.click(screen.getByRole("button", { name: "Save PNG" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Export failed");
+      rerender(material(200));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      qr.mockRestore();
+    }
+  });
+
   it("suppresses payment output while the canonical task read is uncertain", () => {
     const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+      <SepaTransferMaterial transfer={transfer} readUncertain={readUncertain} />
     </LocaleProvider>;
     const { rerender } = render(renderMaterial(false));
     expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
@@ -213,7 +192,7 @@ describe("SEPA material editing", () => {
     expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
   });
 
-  it.each(["edit", "retire", "failed read", "failed read and recovery"] as const)("does not download an export that finishes after %s", async action => {
+  it.each(["change", "clear", "retire", "failed read", "failed read and recovery"] as const)("does not download an export that finishes after %s", async action => {
     let finish!: BlobCallback;
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
       measureText: () => ({ width: 10 }), fillRect: () => {}, drawImage: () => {}, fillText: () => {},
@@ -222,15 +201,14 @@ describe("SEPA material editing", () => {
     const blob = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(callback => { finish = callback; });
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     try {
-      const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={vi.fn()} />
+      const renderMaterial = (readUncertain: boolean, value: typeof transfer | null = transfer) => <LocaleProvider initialLocale="en">
+        <SepaTransferMaterial transfer={value} readUncertain={readUncertain} />
       </LocaleProvider>;
       const { unmount, rerender } = render(renderMaterial(false));
       fireEvent.click(screen.getByRole("button", { name: "Save PNG" }));
       await waitFor(() => expect(blob).toHaveBeenCalledOnce());
-      if (action === "edit") {
-        fireEvent.click(screen.getByRole("button", { name: /edit/i }));
-        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      if (action === "change" || action === "clear") {
+        rerender(renderMaterial(false, action === "clear" ? null : { ...transfer, amountCents: 500 }));
       } else if (action === "retire") {
         unmount();
       } else {
@@ -247,83 +225,24 @@ describe("SEPA material editing", () => {
     }
   });
 
-  it.each([false, true])("hides old payment until the committed update is read (clear=%s)", async clear => {
-    const saved = clear ? null : { ...transfer, amountCents: 500 };
-    const onSave = vi.fn().mockResolvedValue({ id: 1, revision: 2, sepaTransfer: saved });
-    const renderMaterial = (revision: number, value: typeof transfer | null, readUncertain = false) => (
+  it.each([false, true])("replaces the read-only output after a remote update (clear=%s)", clear => {
+    const updated = clear ? null : { ...transfer, recipient: "Remote recipient", amountCents: 500 };
+    const renderMaterial = (value: typeof transfer | null, readUncertain = false) => (
       <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={value} revision={revision} readUncertain={readUncertain} onSave={onSave} />
+        <SepaTransferMaterial transfer={value} readUncertain={readUncertain} />
       </LocaleProvider>
     );
-    const { rerender } = render(renderMaterial(1, transfer));
-    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
-    if (clear) {
-      for (const label of ["Recipient", "IBAN", "Amount in EUR", "Remittance information"]) {
-        fireEvent.change(screen.getByLabelText(label), { target: { value: "" } });
-      }
-    } else {
-      fireEvent.change(screen.getByLabelText("Amount in EUR"), { target: { value: "5.00" } });
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-    rerender(renderMaterial(1, transfer, true));
-    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument());
+    const { rerender } = render(renderMaterial(transfer));
+    rerender(renderMaterial(transfer, true));
+    expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save PNG" })).not.toBeInTheDocument();
     expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
-    rerender(renderMaterial(2, saved));
+    rerender(renderMaterial(updated));
+    expect(screen.queryByText("Synthetic Example")).not.toBeInTheDocument();
     if (clear) expect(screen.queryByRole("button", { name: "Show GiroCode" })).not.toBeInTheDocument();
-    else expect(screen.getAllByText("€5.00")).toHaveLength(2);
-  });
-
-  it("keeps a stale draft without saving it over newer payment details", () => {
-    const onSave = vi.fn();
-    const renderMaterial = (revision: number, value = transfer) => (
-      <LocaleProvider initialLocale="en">
-        <SepaTransferMaterial transfer={value} revision={revision} onSave={onSave} />
-      </LocaleProvider>
-    );
-    const { rerender } = render(renderMaterial(1));
-    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
-    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Draft" } });
-    rerender(renderMaterial(2, { ...transfer, amountCents: 500 }));
-    expect(screen.getByLabelText("Remittance information")).toHaveValue("Draft");
-    expect(screen.getByRole("button", { name: "Save payment details" })).toBeDisabled();
-    expect(screen.getByRole("alert")).toBeVisible();
-    expect(onSave).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /reload payment/i }));
-    expect(screen.getByLabelText("Remittance information")).toHaveValue("Initial");
-    expect(screen.getByLabelText("Amount in EUR")).toHaveValue("5.00");
-  });
-
-  it("retains a draft during an uncertain read and permits cancellation", () => {
-    const onSave = vi.fn();
-    const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
-    </LocaleProvider>;
-    const { rerender } = render(renderMaterial(false));
-    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
-    fireEvent.change(screen.getByLabelText("Remittance information"), { target: { value: "Unsaved draft" } });
-    rerender(renderMaterial(true));
-    expect(screen.getByLabelText("Remittance information")).toHaveValue("Unsaved draft");
-    expect(screen.getByRole("button", { name: "Save payment details" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryAllByText("Synthetic Example")).toHaveLength(0);
-    expect(onSave).not.toHaveBeenCalled();
-    rerender(renderMaterial(false));
-    expect(screen.getAllByText("Synthetic Example")).toHaveLength(2);
-  });
-
-  it("does not describe a later failed remote read as a local save", async () => {
-    const onSave = vi.fn().mockResolvedValue({ revision: 2 });
-    const renderMaterial = (readUncertain: boolean) => <LocaleProvider initialLocale="en">
-      <SepaTransferMaterial transfer={transfer} revision={1} readUncertain={readUncertain} onSave={onSave} />
-    </LocaleProvider>;
-    const { rerender } = render(renderMaterial(false));
-    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Save payment details" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Show GiroCode" })).toBeVisible());
-    expect(onSave).toHaveBeenCalledWith(transfer, 1);
-    rerender(renderMaterial(true));
-    expect(screen.getByText("Payment details are unavailable until the task refresh succeeds.")).toBeVisible();
+    else {
+      expect(screen.getAllByText("€5.00")).toHaveLength(2);
+      expect(screen.getAllByText("Remote recipient")).toHaveLength(2);
+    }
   });
 });

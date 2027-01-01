@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { closeTestContext, createTestContext, type TestContext } from "./helpers.js";
+import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
+import * as schema from "../src/db/schema.js";
+import { cancelTask, completeTask } from "../src/domain/taskWorkflow.js";
+import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
 describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
   let ctx: TestContext;
@@ -16,6 +19,144 @@ describe("task CRUD and lifecycle (complete/reopen/cancel)", () => {
     const res = await ctx.app.inject({ method: "POST", url: "/api/tasks", payload });
     return res.json();
   }
+
+  it.each([
+    ["complete", "leave_open", "active"],
+    ["complete", "complete_children", "done"],
+    ["complete", "cancel_children", "cancelled"],
+    ["cancel", "leave_open", "active"],
+    ["cancel", "complete_children", "done"],
+    ["cancel", "cancel_children", "cancelled"],
+  ] as const)(
+    "does not expose or cascade to hidden legacy descendants on %s with %s",
+    async (command, descendantsPolicy, visibleStatus) => {
+      const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+      const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#654321" }).returning().get();
+      const parent = insertTestTask(ctx.handle.db, { title: "Work parent", taskKind: "action", scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit" });
+      const visible = insertTestTask(ctx.handle.db, { title: "Visible child", taskKind: "action", parentTaskId: parent.id, scope: "work", ownerInheritanceMode: "inherit" });
+      const hidden = insertTestTask(ctx.handle.db, { title: "Hidden child", taskKind: "action", parentTaskId: parent.id, scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+      const hiddenGrandchild = insertTestTask(ctx.handle.db, { title: "Hidden grandchild", taskKind: "action", parentTaskId: hidden.id, scope: "work", ownerInheritanceMode: "inherit" });
+      const detached = insertTestTask(ctx.handle.db, { title: "Visible outside outline", parentTaskId: hidden.id, scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit" });
+      const headers = { [ACTIVITY_ACTOR_HEADER]: String(owner.id) };
+      const rows = () => ctx.handle.db.select().from(schema.workItems).all();
+      const before = rows();
+      const noPolicy = await ctx.app.inject({ method: "POST", url: `/api/tasks/${parent.id}/${command}`, headers, payload: { expectedRevision: parent.revision } });
+      expect(noPolicy.statusCode).toBe(409);
+      expect(noPolicy.json().error).toMatchObject({ code: "descendants_policy_required", details: { openChildrenCount: 1 } });
+      expect(JSON.stringify(noPolicy.json())).not.toContain("Hidden");
+      expect(rows()).toEqual(before);
+      const response = await ctx.app.inject({
+        method: "POST", url: `/api/tasks/${parent.id}/${command}`, headers,
+        payload: { expectedRevision: parent.revision, descendantsPolicy },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      const after = rows();
+      expect(after.find((item) => item.id === visible.id)?.status).toBe(visibleStatus);
+      for (const id of [hidden.id, hiddenGrandchild.id, detached.id]) {
+        expect(after.find((item) => item.id === id)).toEqual(before.find((item) => item.id === id));
+      }
+    },
+  );
+
+  it("rolls back selected criteria before a visible descendant decision without disclosing private descendants", async () => {
+    const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+    const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#654321" }).returning().get();
+    const parent = insertTestTask(ctx.handle.db, { title: "Shared", taskKind: "action" });
+    const visible = insertTestTask(ctx.handle.db, { title: "Shared child", taskKind: "action", parentTaskId: parent.id });
+    const hidden = insertTestTask(ctx.handle.db, { title: "Private child", taskKind: "action", parentTaskId: parent.id, privacyOwnerMemberId: other.id, repeatAfterDays: 2 });
+    const criterion = ctx.handle.db.insert(schema.workItemAcceptanceCriteria).values({ workItemId: parent.id, text: "Check" }).returning().get();
+    const headers = { [ACTIVITY_ACTOR_HEADER]: String(owner.id) };
+    const before = {
+      items: ctx.handle.db.select().from(schema.workItems).all(),
+      criteria: ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all(),
+      activity: ctx.handle.db.select().from(schema.activityEvents).all(),
+      notifications: ctx.handle.db.select().from(schema.notificationEvents).all(),
+    };
+    const prompt = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${parent.id}/complete`, headers,
+      payload: { expectedRevision: parent.revision, criteriaToCheck: [criterion.id] },
+    });
+    expect(prompt.statusCode).toBe(409);
+    expect(prompt.json().error).toMatchObject({ code: "descendants_policy_required", details: { openChildrenCount: 1 } });
+    expect(ctx.handle.db.select().from(schema.workItems).all()).toEqual(before.items);
+    expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()).toEqual(before.criteria);
+    expect(ctx.handle.db.select().from(schema.activityEvents).all()).toEqual(before.activity);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toEqual(before.notifications);
+    const result = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${parent.id}/complete`, headers,
+      payload: { expectedRevision: parent.revision, criteriaToCheck: [criterion.id], descendantsPolicy: "complete_children" },
+    });
+    expect(result.statusCode, result.body).toBe(200);
+    const after = ctx.handle.db.select().from(schema.workItems).all();
+    expect(after.find((item) => item.id === visible.id)?.status).toBe("done");
+    expect(after.find((item) => item.id === hidden.id)).toEqual(before.items.find((item) => item.id === hidden.id));
+    expect(ctx.handle.db.select().from(schema.workItemAcceptanceCriteria).all()[0]?.checked).toBe(true);
+  });
+
+  it.each(["complete", "cancel"] as const)(
+    "keeps hidden descendants unchanged for an unknown viewer and direct scoped %s",
+    async (command) => {
+      const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+      const parent = insertTestTask(ctx.handle.db, { title: "Shared", taskKind: "action" });
+      const hidden = insertTestTask(ctx.handle.db, { title: "Private", taskKind: "action", parentTaskId: parent.id, privacyOwnerMemberId: owner.id });
+      const before = ctx.handle.db.select().from(schema.workItems).all().find((item) => item.id === hidden.id);
+      expect(() => command === "complete"
+        ? completeTask(ctx.handle.db, hidden.id, undefined, { viewerMemberId: null }, undefined, hidden.revision + 1)
+        : cancelTask(ctx.handle.db, hidden.id, undefined, { viewerMemberId: null }, hidden.revision + 1),
+      ).toThrowError(expect.objectContaining({ code: "task_not_found" }));
+      if (command === "complete") {
+        completeTask(ctx.handle.db, parent.id, "cancel_children", { viewerMemberId: null }, undefined, parent.revision);
+      } else {
+        cancelTask(ctx.handle.db, parent.id, "cancel_children", { viewerMemberId: null }, parent.revision);
+      }
+      expect(ctx.handle.db.select().from(schema.workItems).all().find((item) => item.id === hidden.id)).toEqual(before);
+    },
+  );
+
+  it.each(["work", "private"] as const)("only exposes newly executable %s descendant IDs to viewers who can see them", async (visibility) => {
+    const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+    const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#654321" }).returning().get();
+    const parent = insertTestTask(ctx.handle.db, { title: "Shared", taskKind: "action" });
+    const hidden = insertTestTask(ctx.handle.db, {
+      title: "Private work", taskKind: "action", parentTaskId: parent.id,
+      ...(visibility === "work"
+        ? { scope: "work" as const, ownerMemberId: other.id, ownerInheritanceMode: "explicit" as const }
+        : { privacyOwnerMemberId: other.id }),
+    });
+    ctx.handle.db.insert(schema.taskDependencies).values({ taskId: hidden.id, dependsOnTaskId: parent.id }).run();
+    const completed = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${parent.id}/complete`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+      payload: { expectedRevision: parent.revision },
+    });
+    expect(completed.statusCode, completed.body).toBe(200);
+    for (const [memberId, expected] of [[owner.id, []], [other.id, [hidden.id]], [null, []]] as const) {
+      const activity = await ctx.app.inject({ method: "GET", url: memberId === null ? "/api/activity" : `/api/activity?memberId=${memberId}` });
+      expect(activity.statusCode).toBe(200);
+      const event = activity.json().items.find((item: { entity: { taskId: number } }) => item.entity.taskId === parent.id);
+      expect(event.metadata.newlyExecutableTaskIds ?? []).toEqual(expected);
+    }
+  });
+
+  it.each(["complete", "cancel"] as const)(
+    "keeps the visible project guard without exposing a hidden legacy project on %s",
+    async (command) => {
+      const owner = ctx.handle.db.insert(schema.members).values({ name: "Owner", color: "#123456" }).returning().get();
+      const other = ctx.handle.db.insert(schema.members).values({ name: "Other", color: "#654321" }).returning().get();
+      const parent = insertTestTask(ctx.handle.db, { title: "Work parent", taskKind: "action", scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit" });
+      const hidden = insertTestProject(ctx.handle.db, { title: "Hidden project", parentId: parent.id, scope: "work", ownerMemberId: other.id });
+      const headers = { [ACTIVITY_ACTOR_HEADER]: String(owner.id) };
+      const response = await ctx.app.inject({ method: "POST", url: `/api/tasks/${parent.id}/${command}`, headers, payload: { expectedRevision: parent.revision } });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(ctx.handle.db.select().from(schema.workItems).all().find((item) => item.id === hidden.id)).toEqual(hidden);
+
+      const second = insertTestTask(ctx.handle.db, { title: "Another parent", taskKind: "action", scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit" });
+      insertTestProject(ctx.handle.db, { title: "Visible project", parentId: second.id, scope: "work", ownerMemberId: owner.id });
+      const guarded = await ctx.app.inject({ method: "POST", url: `/api/tasks/${second.id}/${command}`, headers, payload: { expectedRevision: second.revision } });
+      expect(guarded.statusCode).toBe(409);
+      expect(guarded.json().error.details.reason).toBe("project_descendants");
+    },
+  );
 
   it("checks a material parent project precondition atomically without changing ordinary child creation", async () => {
     const project = (await ctx.app.inject({ method: "POST", url: "/api/projects", payload: { title: "Original" } })).json();

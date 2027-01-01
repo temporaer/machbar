@@ -22,7 +22,6 @@ import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import {
   getDescendantIds as repoGetDescendantIds,
-  getDirectChildren,
   getEffectiveOwners,
   neutralizeContribution,
   neutralizeEntityContributions,
@@ -40,6 +39,7 @@ import { assertActionTask } from "./taskKindGuard.js";
 import { assertAcceptanceCriteriaChecked } from "./acceptanceCriteria.js";
 import { insertTaskRow, nextTaskPosition, storedTaskStatus } from "./taskRowInsert.js";
 import { cascadeDescendantScope } from "./scopeCascade.js";
+import { assertOwnerChangeVisible, assertTreePrivacy, taskSiblings } from "./treePrivacy.js";
 import {
   MutationContext,
   actor,
@@ -59,8 +59,8 @@ import {
 // Task read helpers
 // ---------------------------------------------------------------------------
 
-export function getTaskOrThrow(db: Db, id: number) {
-  const task = Graph.load(db).tasksById.get(id);
+export function getTaskOrThrow(db: Db, id: number, context?: MutationContext) {
+  const task = Graph.forMutation(db, context).tasksById.get(id);
   if (!task) {
     throw AppError.notFound(
       "task_not_found",
@@ -72,10 +72,10 @@ export function getTaskOrThrow(db: Db, id: number) {
 }
 
 /** Lifecycle task descendants, excluding historical project subtrees. */
-export function listDescendants(db: Db, rootId: number) {
-  const ids = repoGetDescendantIds(db, rootId, true);
-  const graph = Graph.load(db);
-  if (graph.taskContainsOpenProject(rootId)) {
+export function listDescendants(db: Db, rootId: number, context?: MutationContext) {
+  const graph = Graph.forMutation(db, context);
+  const ids = repoGetDescendantIds(db, rootId, [...graph.tasksById.keys(), ...graph.projectsById.keys()]);
+  if (ids.some((id) => graph.projectsById.has(id))) {
     throw AppError.conflict("task_transition_invalid", "Move this task's open child projects out before completing or cancelling its outline.", { taskId: rootId, reason: "project_descendants" });
   }
   return ids.map((id) => graph.tasksById.get(id)!);
@@ -391,18 +391,21 @@ export type TaskCreationFacts = Pick<
 function insertTask(
   db: Db,
   input: CreateTaskInput,
+  context: MutationContext | undefined,
   positionOverride?: number,
   options?: { parentSnapshot?: ReturnType<typeof getTaskOrThrow>; deferProjection?: false },
 ): ReturnType<typeof getTaskOrThrow>;
 function insertTask(
   db: Db,
   input: CreateTaskInput,
+  context: MutationContext | undefined,
   positionOverride: number | undefined,
   options: { parentSnapshot: ReturnType<typeof getTaskOrThrow>; deferProjection: true },
 ): TaskCreationFacts;
 function insertTask(
   db: Db,
   input: CreateTaskInput,
+  context: MutationContext | undefined,
   positionOverride?: number,
   options: { parentSnapshot?: ReturnType<typeof getTaskOrThrow>; deferProjection?: boolean } = {},
 ) {
@@ -424,12 +427,12 @@ function insertTask(
   let scope: WorkItemScope;
 
   if (parentTaskId !== null) {
-    const parent = options.parentSnapshot ?? getTaskOrThrow(db, parentTaskId);
-    assertParentAcceptsChildren(db, parentTaskId, options.parentSnapshot);
+    const parent = options.parentSnapshot ?? getTaskOrThrow(db, parentTaskId, context);
+    assertParentAcceptsChildren(db, parentTaskId, parent);
     projectId = parent.projectId;
     scope = parent.scope;
   } else if (projectId !== null) {
-    const project = getProjectOrThrow(db, projectId);
+    const project = getProjectOrThrow(db, projectId, context);
     scope = project.scope as WorkItemScope;
   } else {
     scope = input.scope ?? "household";
@@ -549,7 +552,7 @@ function insertTask(
       reminders: input.reminders ?? [],
     };
   }
-  return getTaskOrThrow(db, task.id);
+  return getTaskOrThrow(db, task.id, context);
 }
 
 export function createTask(
@@ -583,7 +586,7 @@ export function createTaskInTransaction(
       projectId !== null ? projectHasNextAction(txDb, projectId) : true;
     const hadTaskPlan =
       projectId !== null ? projectHasTaskPlan(txDb, projectId) : true;
-    const task = insertTask(txDb, input);
+    const task = insertTask(txDb, input, context);
     const activityEventId = recordActivity(txDb, {
       actorMemberId: actor(context),
       kind: "task_created",
@@ -668,12 +671,12 @@ export function createChildTaskInTransaction(
   options: { batchState?: ChildTaskBatchState } = {},
 ): ReturnType<typeof getTaskOrThrow> | TaskCreationFacts {
     const batchState = options.batchState;
-    const parent = batchState?.parent ?? getTaskOrThrow(txDb, parentTaskId);
+    const parent = batchState?.parent ?? getTaskOrThrow(txDb, parentTaskId, context);
     if (input.expectedParentProjectId !== undefined &&
         (parent.kind !== "reference" || parent.projectId !== input.expectedParentProjectId)) {
       throw AppError.conflict("stale_write_conflict", "The material destination changed. Choose a destination again.");
     }
-    assertParentAcceptsChildren(txDb, parentTaskId, batchState ? parent : undefined);
+    assertParentAcceptsChildren(txDb, parentTaskId, parent);
     const actionChildAlreadyExists = batchState
       ? batchState.hasActionChild
       : txDb.select({ id: schema.workItems.id }).from(schema.workItems)
@@ -732,8 +735,8 @@ export function createChildTaskInTransaction(
       ? { ...input, parentTaskId }
       : { ...input, status: input.status ?? defaultChildStatus, parentTaskId };
     const task = batchState
-      ? insertTask(txDb, childInput, batchState.nextPosition, { parentSnapshot: parent, deferProjection: true })
-      : insertTask(txDb, childInput);
+      ? insertTask(txDb, childInput, context, batchState.nextPosition, { parentSnapshot: parent, deferProjection: true })
+      : insertTask(txDb, childInput, context, undefined, { parentSnapshot: parent });
     if (batchState) {
       batchState.nextPosition += 1;
       if (task.kind === "action") {
@@ -829,8 +832,14 @@ export function createTaskSuccessor(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const predecessor = getTaskOrThrow(txDb, taskId);
+    const predecessor = getTaskOrThrow(txDb, taskId, context);
+    assertTreePrivacy(txDb, taskId);
     assertActionTask(predecessor, "createSuccessor");
+    const privateRoot = predecessor.scope === "work" && predecessor.parentTaskId === null && predecessor.projectId === null;
+    if (privateRoot && (input.ownerInheritanceMode === "none" ||
+      (input.ownerMemberId != null && input.ownerMemberId !== predecessor.effectiveOwnerId))) {
+      throw AppError.conflict("scope_mismatch", "A private successor must keep the same owner.");
+    }
     const hadNextAction =
       predecessor.projectId === null
         ? true
@@ -840,7 +849,7 @@ export function createTaskSuccessor(
         ? true
         : projectHasTaskPlan(txDb, predecessor.projectId);
     const successorPosition = predecessor.position + 1;
-    const laterSiblings = getDirectChildren(txDb, predecessor.parentTaskId ?? predecessor.projectId)
+    const laterSiblings = taskSiblings(txDb, predecessor.parentTaskId ?? predecessor.projectId, predecessor)
       .filter((item) => item.position >= successorPosition);
     for (const sibling of laterSiblings) {
       tx
@@ -855,10 +864,14 @@ export function createTaskSuccessor(
     }
     const successor = insertTask(txDb, {
       ...input,
+      scope: predecessor.scope,
+      ...(predecessor.privacyOwnerMemberId != null ? { privacyOwnerMemberId: predecessor.privacyOwnerMemberId } : {}),
+      ...(privateRoot
+        ? { ownerMemberId: predecessor.effectiveOwnerId, ownerInheritanceMode: "explicit" as const } : {}),
       status: input.status ?? "actionable",
       projectId: predecessor.projectId,
       parentTaskId: predecessor.parentTaskId,
-    }, successorPosition);
+    }, context, successorPosition);
     tx
       .insert(schema.taskDependencies)
       .values({ taskId: successor.id, dependsOnTaskId: predecessor.id })
@@ -951,7 +964,7 @@ export function updateTask(
 ) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const currentTask = getTaskOrThrow(txDb, id);
+    const currentTask = getTaskOrThrow(txDb, id, context);
     if (currentTask.kind === "reference") {
       assertReferenceCapableInput(input as unknown as Record<string, unknown>);
     }
@@ -973,7 +986,9 @@ export function updateTask(
     }
     assertExpectedRevision("task", id, currentTask.revision, input.expectedRevision);
     const effectiveOwnerBefore = effectiveOwnerId(txDb, id);
-    const descendantOwnerIds = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined
+    const changesOwnership = input.ownerMemberId !== undefined || input.ownerInheritanceMode !== undefined || input.scope !== undefined;
+    if (changesOwnership) assertTreePrivacy(txDb, id);
+    const descendantOwnerIds = changesOwnership
       ? repoGetDescendantIds(txDb, id)
       : [];
     const ownersBefore = descendantOwnerIds.length > 0 ? getEffectiveOwners(txDb) : null;
@@ -1321,6 +1336,7 @@ export function updateTask(
         }
       }
     }
+    if (changesOwnership) assertOwnerChangeVisible(txDb, id, patch, context);
     if (recurrence.enabled) {
       if (recurrence.dueDate !== currentTask.dueDate) {
         patch.dueDate = recurrence.dueDate;
@@ -1459,6 +1475,7 @@ export function updateTask(
         closePendingResponsibilityHandoffs(txDb, "project", clearedProjectIds, actor(context));
       }
     }
+    if (changesOwnership) assertTreePrivacy(txDb, id);
     if (removingExternalWait) {
       if (!changedFields.includes("externalWait")) {
         changedFields.push("externalWait");
@@ -1523,7 +1540,7 @@ export function updateTask(
     ) {
       touchTask(txDb, id);
     }
-    const updated = getTaskOrThrow(txDb, id);
+    const updated = getTaskOrThrow(txDb, id, context);
     if (effectiveOwnerBefore !== effectiveOwnerId(txDb, id) ||
       (patch.ownerMemberId !== undefined && patch.ownerMemberId !== currentTask.ownerMemberId) ||
       (patch.ownerInheritanceMode !== undefined && patch.ownerInheritanceMode !== currentTask.ownerInheritanceMode)) {
@@ -1944,7 +1961,8 @@ export function appendTaskNotes(
 export function deleteTask(db: Db, id: number, context?: MutationContext) {
   return db.transaction((tx) => {
     const txDb = tx as unknown as Db;
-    const task = getTaskOrThrow(txDb, id);
+    const task = getTaskOrThrow(txDb, id, context);
+    assertTreePrivacy(txDb, id);
     const descendantIds = repoGetDescendantIds(txDb, id);
     const affectedCount = descendantIds.length + 1;
     const projectHadNextAction =

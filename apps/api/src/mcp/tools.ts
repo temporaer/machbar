@@ -563,16 +563,11 @@ function compactWaitingEntry(entry: WaitingEntry) {
   };
 }
 
-function graphFor(db: Db, memberId: number, date?: string): Graph {
-  return Graph.load(db, date, memberId);
-}
-
 function taskOrThrow(
   db: Db,
   id: number,
-  memberId: number,
+  graph: Graph,
 ): TaskDetailRecord {
-  const graph = graphFor(db, memberId);
   const task = graph.tasksById.get(id);
   if (!task) {
     throw AppError.notFound("task_not_found", "The requested task was not found.", {
@@ -582,8 +577,7 @@ function taskOrThrow(
   return { ...task, ancestors: graph.taskAncestorsFor(id), hierarchyRevisions: graph.hierarchyRevisionsFor(id), childStories: graph.childProjectsFor(id), externalRefs: listExternalWorkItemRefs(db, id) };
 }
 
-function projectOrThrow(db: Db, id: number, memberId: number) {
-  const graph = graphFor(db, memberId);
+function projectOrThrow(id: number, graph: Graph) {
   const project = graph.projectWithComputed(id);
   if (!project) {
     throw AppError.notFound(
@@ -659,32 +653,11 @@ export function createMachbarMcpServer({
       },
     );
   }) as typeof server.registerTool;
-  const mutationContext = { actorMemberId: memberId };
+  const mutationContext = { actorMemberId: memberId, viewerMemberId: memberId, viewerScope: agentScope };
   const agendaScope = agentScope === "work" ? "work" : "all";
-
-  const scopedTaskOrThrow = (id: number) => {
-    const task = taskOrThrow(db, id, memberId);
-    if (task.scope !== agentScope) {
-      throw AppError.notFound(
-        "task_not_found",
-        "The requested task was not found.",
-        { taskId: id },
-      );
-    }
-    return task;
-  };
-
-  const scopedProjectOrThrow = (id: number) => {
-    const project = projectOrThrow(db, id, memberId);
-    if (project.scope !== agentScope) {
-      throw AppError.notFound(
-        "project_not_found",
-        "The requested project was not found.",
-        { projectId: id },
-      );
-    }
-    return project;
-  };
+  const graphFor = (source: Db, date?: string) => Graph.load(source, date, memberId, undefined, agentScope);
+  const scopedTaskOrThrow = (id: number) => taskOrThrow(db, id, graphFor(db));
+  const scopedProjectOrThrow = (id: number) => projectOrThrow(id, graphFor(db));
 
   server.registerTool(
     "machbar_today",
@@ -704,7 +677,7 @@ export function createMachbarMcpServer({
           : requestedMemberId === undefined
             ? undefined
             : (getMemberOrThrow(db, requestedMemberId), requestedMemberId);
-      const graph = graphFor(db, memberId, date);
+      const graph = graphFor(db, date);
       return result(
         compactAgenda(buildAgenda(graph, {
           memberId: selectedMemberId,
@@ -743,7 +716,7 @@ export function createMachbarMcpServer({
       annotations: { readOnlyHint: true },
     },
     async () => {
-      const graph = graphFor(db, memberId);
+      const graph = graphFor(db);
       const items = buildReviewItems(graph).filter((item) => {
         const entity =
           item.entityType === "task"
@@ -763,7 +736,7 @@ export function createMachbarMcpServer({
     },
     async () =>
       result(
-        buildWaitingEntries(graphFor(db, memberId), {
+        buildWaitingEntries(graphFor(db), {
           memberId: agentScope === "work" ? memberId : undefined,
           scope: agendaScope,
           contextAvailability: (task, target) =>
@@ -817,7 +790,7 @@ export function createMachbarMcpServer({
       ) {
         getMemberOrThrow(db, filters.ownerId);
       }
-      const matches = searchTasks(graphFor(db, memberId), filters).filter(
+      const matches = searchTasks(graphFor(db), filters).filter(
         (task) => task.scope === agentScope,
       );
       const items = matches.slice(0, limit).map(compactTask);
@@ -857,7 +830,7 @@ export function createMachbarMcpServer({
       annotations: { readOnlyHint: true },
     },
     async ({ limit }) => {
-      const matches = graphFor(db, memberId)
+      const matches = graphFor(db)
           .listProjectsWithComputed()
           .filter((project) => project.scope === agentScope);
       const items = matches.slice(0, limit).map(compactProject);
@@ -887,7 +860,7 @@ export function createMachbarMcpServer({
       annotations: { readOnlyHint: true },
     },
     async ({ query, status, limit, cursor }) => {
-      const graph = graphFor(db, memberId);
+      const graph = graphFor(db);
       const normalizedQuery = query?.toLocaleLowerCase();
       const matches = [...graph.projectsById.values()]
         .filter((project) => project.scope === agentScope)
@@ -1299,7 +1272,7 @@ export function createMachbarMcpServer({
     async ({ taskId, driverMemberId, progressDecision, ...input }) => {
       return db.transaction((tx) => {
         const txDb = tx as unknown as Db;
-        const graph = graphFor(txDb, memberId);
+        const graph = graphFor(txDb);
         const task = graph.tasksById.get(taskId);
         if (!task || task.scope !== agentScope) {
           throw AppError.notFound("task_not_found", "The requested task was not found.", { taskId });
@@ -1326,7 +1299,7 @@ export function createMachbarMcpServer({
           viewerMemberId: memberId,
           mappingScope: agentScope,
         });
-        const updatedGraph = graphFor(txDb, memberId);
+        const updatedGraph = graphFor(txDb);
         const preserved = txDb.select({ id: schema.workItems.id }).from(schema.workItems)
           .where(eq(schema.workItems.parentId, taskId)).all()
           .find(({ id }) => !previousChildren.has(id) && updatedGraph.tasksById.has(id));
@@ -1799,7 +1772,7 @@ export function createMachbarMcpServer({
     inputSchema: { interventionId: z.number().int().positive(), ...manualAssessmentSchema.shape },
   }, async ({ interventionId, ...input }) => {
     assertInterventionAccessible(db, interventionId, { ownerMemberId: memberId });
-    return result(createManualAssessment(db, interventionId, input));
+    return result(createManualAssessment(db, interventionId, input, mutationContext));
   });
   server.registerTool("machbar_intervention_observations", {
     description: "Read your intervention's immutable observation plans and report history.",
@@ -2014,7 +1987,7 @@ export function createMachbarMcpServer({
       return result(
         concludeIntervention(db, id, rev, householdToday(db), {
           backingCleanup,
-          context: { actorMemberId: memberId },
+          context: mutationContext,
         }),
       );
     },
@@ -2028,7 +2001,7 @@ export function createMachbarMcpServer({
     },
     async ({ interventionId: id, expectedRevision: rev }) => {
       assertInterventionAccessible(db, id, goalAccess);
-      return result(deleteIntervention(db, id, rev, { actorMemberId: memberId }));
+      return result(deleteIntervention(db, id, rev, mutationContext));
     },
   );
 

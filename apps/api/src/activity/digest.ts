@@ -12,6 +12,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { Graph } from "../domain/graph.js";
+import { workItemVisibleToViewer } from "../domain/workItemVisibility.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
 import { canSeeHandoffAcceptance, isWorkHandoffAcceptance, isProtectedHandoffActivity, loadHandoffAcceptanceParticipants } from "../repo/handoffActivity.js";
 
@@ -421,8 +422,11 @@ function classify(
   for (const [unblockedId, unlockEvent] of unlockCandidates) {
     if (unlockEvent.kind === "task_external_wait_resolved") continue;
     const task = graph.tasksById.get(unblockedId);
+    const referencedRow = rows.get(unblockedId);
     if (
       task === undefined ||
+      referencedRow === undefined ||
+      !workItemVisibleToViewer(referencedRow, viewerMemberId, referencedRow.effectiveOwnerId) ||
       unlockEvent.actor?.id === viewerMemberId ||
       !task.executable ||
       task.status === "done" ||

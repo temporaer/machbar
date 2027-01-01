@@ -285,7 +285,9 @@ describe("effective inheritance query differential", () => {
         const owner = ownerById.get(task.id)!;
         expect(task.effectiveOwnerId).toBe(owner.ownerId);
         expect(task.effectiveOwnerSource).toBe(owner.ownerSource);
-        expect(task.effectiveTags.map((tag) => tag.id)).toEqual(tagsById.get(task.id));
+        expect(task.effectiveTags.map((tag) => tag.id)).toEqual(
+          viewer === ownerB.id && task.id === child.id ? [tagB.id] : tagsById.get(task.id),
+        );
         expect(task.effectiveContexts.map((context) => context.id)).toEqual(contextsById.get(task.id));
       }
     }

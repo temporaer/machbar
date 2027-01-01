@@ -8,7 +8,7 @@ import { CompleteWithCriteriaSheet } from "./CompleteWithCriteriaSheet";
 describe("CompleteWithCriteriaSheet", () => {
   it("keeps criterion checks local until completion and preserves them when completion conflicts", async () => {
     const task = makeTask({ acceptanceCriteria: [makeCriterion({ id: 12, text: "Test bestanden" })] });
-    const onComplete = vi.fn().mockRejectedValueOnce(new Error("stale revision")).mockResolvedValueOnce(undefined);
+    const onComplete = vi.fn().mockRejectedValueOnce(new Error("stale revision")).mockResolvedValueOnce(task);
     const onClose = vi.fn();
     render(<LocaleProvider initialLocale="de"><CompleteWithCriteriaSheet workItem={task} workItemType="task" onClose={onClose} onComplete={onComplete} /></LocaleProvider>);
     const checkbox = screen.getByRole("checkbox", { name: "Test bestanden" });
@@ -38,24 +38,28 @@ describe("CompleteWithCriteriaSheet", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("requires the open-child policy with criterion checks and commits both together", async () => {
+  it("requires a local policy for known descendants and retains it for explicit retry", async () => {
     const task = makeTask({
       acceptanceCriteria: [makeCriterion({ id: 14, text: "Abnahme erfolgt" })],
       children: [makeTask({ id: 40, title: "Teilaufgabe", status: "actionable", children: [] })],
     });
-    const onComplete = vi.fn().mockResolvedValue(undefined);
+    const onComplete = vi.fn().mockRejectedValueOnce(new Error("policy conflict")).mockResolvedValue(task);
     const onClose = vi.fn();
     render(<LocaleProvider initialLocale="de"><CompleteWithCriteriaSheet workItem={task} workItemType="task" onClose={onClose} onComplete={onComplete} /></LocaleProvider>);
     const complete = screen.getByRole("button", { name: "Aufgabe abschließen" });
     await userEvent.click(screen.getByRole("checkbox", { name: "Abnahme erfolgt" }));
     expect(complete).toBeDisabled();
+    await userEvent.click(complete);
     expect(onComplete).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole("radio", { name: /Teilaufgaben ebenfalls erledigen/ }));
     expect(complete).toBeEnabled();
-    expect(onComplete).not.toHaveBeenCalled();
     await userEvent.click(complete);
+    expect(onComplete).toHaveBeenCalledTimes(1);
     expect(onComplete).toHaveBeenCalledWith([14], "complete_children");
+    expect(screen.getByRole("alert")).toHaveTextContent("policy conflict");
+    await userEvent.click(complete);
+    expect(onComplete).toHaveBeenNthCalledWith(2, [14], "complete_children");
     expect(onClose).toHaveBeenCalledOnce();
   });
 

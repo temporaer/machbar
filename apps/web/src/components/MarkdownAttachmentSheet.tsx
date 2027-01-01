@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import type { PaperlessDocumentSummary } from "@machbar/shared";
 import {
   api,
@@ -18,9 +18,11 @@ import { CameraCaptureSheet } from "./CameraCaptureSheet";
 export function MarkdownAttachmentSheet({
   onInsert,
   onClose,
+  onDeliveryPendingChange,
 }: {
-  onInsert: (markdown: string) => void | Promise<void>;
+  onInsert: (markdown: string) => void | boolean | Promise<void | boolean>;
   onClose: () => void;
+  onDeliveryPendingChange?: ((pending: boolean) => void) | undefined;
 }) {
   const strings = useStrings();
   const searchId = useId();
@@ -40,10 +42,17 @@ export function MarkdownAttachmentSheet({
   const [cropFile, setCropFile] = useState<File | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const mounted = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  // A failed insert still owns the uploaded reference until retry or explicit close.
+  const deliveryPending = uploading || delivering || resolvedMarkdown !== null;
+  useLayoutEffect(() => {
+    if (!deliveryPending || !onDeliveryPendingChange) return;
+    onDeliveryPendingChange(true);
+    return () => onDeliveryPendingChange(false);
+  }, [deliveryPending, onDeliveryPendingChange]);
 
   const deliver = async (markdown: string) => {
     if (!mounted.current) return;
@@ -51,8 +60,11 @@ export function MarkdownAttachmentSheet({
     setDelivering(true);
     setError(null);
     try {
-      await onInsert(markdown);
-      if (mounted.current) onClose();
+      const outcome = await onInsert(markdown);
+      if (mounted.current) {
+        if (outcome === false) setError(strings.markdownAttachmentDeliveryFailed);
+        else onClose();
+      }
     } catch (cause) {
       if (mounted.current) setError(localizedErrorMessage(cause, strings));
     } finally {

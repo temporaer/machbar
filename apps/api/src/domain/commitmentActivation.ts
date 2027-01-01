@@ -5,6 +5,7 @@ import { AppError } from "../errors.js";
 import { recordActivity, recordContribution } from "../repo/index.js";
 import { getProjectActivationReadiness } from "./projectReadiness.js";
 import { insertTaskRow } from "./taskRowInsert.js";
+import { assertOwnerChangeVisible, assertTreePrivacy } from "./treePrivacy.js";
 import { type MutationContext, actor, nowIso } from "./workItemShared.js";
 
 /** Activate only the selected project; caller owns the surrounding transaction. */
@@ -24,6 +25,8 @@ export function activateProjectFromWorkflow(
   const member = db.select({ id: schema.members.id }).from(schema.members)
     .where(eq(schema.members.id, ownerMemberId)).get();
   if (!member) throw AppError.notFound("member_not_found", "The selected project driver was not found.", { memberId: ownerMemberId });
+  assertOwnerChangeVisible(db, projectId, { ownerMemberId }, context);
+  assertTreePrivacy(db, projectId);
   const readiness = getProjectActivationReadiness(db, projectId, ownerMemberId);
   const title = nextActionTitle?.trim() ?? "";
   const hasPath = readiness.hasViableProgressPath || readiness.hasHealthyFutureWaiting || readiness.hasHealthyFutureRevisit;
@@ -47,6 +50,7 @@ export function activateProjectFromWorkflow(
     status: "active", archivedAt: null, completedAt: null, ownerMemberId,
     revision: sql`${schema.workItems.revision} + 1`, updatedAt: nowIso(),
   }).where(eq(schema.workItems.id, projectId)).run();
+  assertTreePrivacy(db, projectId);
   const activityEventId = recordActivity(db, {
     actorMemberId: actor(context), kind: "project_status_changed", entityType: "project",
     entityTitle: project.title, projectId,

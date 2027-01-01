@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useAsync";
 import {
   CompletionFeedbackOwnerProvider,
+  ChildPolicyOwnerProvider,
   TaskCommandEligibilityProvider,
+  useChildPolicyOwner,
   useTaskActions,
 } from "../lib/useTaskActions";
 import { useTaskWorkflow, type TaskWorkflowState } from "../lib/taskWorkflowContext";
@@ -18,6 +20,7 @@ import { TaskTagsSheet } from "./TaskTagsSheet";
 import { TaskContextsSheet } from "./TaskContextsSheet";
 import { TaskConvertToProjectSheet } from "./TaskConvertToProjectSheet";
 import { CompleteWithCriteriaSheet } from "./CompleteWithCriteriaSheet";
+import { ChildPolicyHost } from "./ChildPolicyPrompt";
 import { TaskClarificationSheet } from "./TaskClarificationSheet";
 import { useStrings } from "../lib/strings";
 import { useIdentity } from "../lib/identity";
@@ -47,6 +50,10 @@ export function TaskWorkflowHost() {
   const location = useLocation();
   const previousLocationKey = useRef(location.key);
   const { currentMemberId } = useIdentity();
+  const childPolicyOwner = useMemo(
+    () => Symbol("task-workflow-child-policy"),
+    [workflow.currentOpeningId, currentMemberId],
+  );
   useLayoutEffect(() => {
     if (previousLocationKey.current === location.key) return;
     previousLocationKey.current = location.key;
@@ -63,15 +70,17 @@ export function TaskWorkflowHost() {
   ]);
   if (!workflow.current || workflow.currentOpeningId === null) return null;
   return (
-    <CompletionFeedbackOwnerProvider owner={workflow.current.completionFeedbackOwner ?? null}>
-      <TaskCommandEligibilityProvider scope={workflow.current.commandEligibility ?? null}>
-        <TaskWorkflowContent
-          key={`${currentMemberId}:${workflow.currentOpeningId}`}
-          state={workflow.current}
-          openingId={workflow.currentOpeningId}
-        />
-      </TaskCommandEligibilityProvider>
-    </CompletionFeedbackOwnerProvider>
+    <ChildPolicyOwnerProvider owner={childPolicyOwner}>
+      <CompletionFeedbackOwnerProvider owner={workflow.current.completionFeedbackOwner ?? null}>
+        <TaskCommandEligibilityProvider scope={workflow.current.commandEligibility ?? null}>
+          <TaskWorkflowContent
+            key={`${currentMemberId}:${workflow.currentOpeningId}`}
+            state={workflow.current}
+            openingId={workflow.currentOpeningId}
+          />
+        </TaskCommandEligibilityProvider>
+      </CompletionFeedbackOwnerProvider>
+    </ChildPolicyOwnerProvider>
   );
 }
 
@@ -83,6 +92,7 @@ function TaskWorkflowContent({ state, openingId }: {
   const strings = useStrings();
   const { members, currentMemberId, authEnabled, authenticated } = useIdentity();
   const taskActions = useTaskActions();
+  const decisionOwner = useChildPolicyOwner();
   const handoffState = useResponsibilityHandoffs(authEnabled && authenticated && state.kind === "assignOwner", currentMemberId);
   const handoffActions = useResponsibilityHandoffActions();
   const taskDetail = useTaskDetail();
@@ -99,27 +109,34 @@ function TaskWorkflowContent({ state, openingId }: {
   const mounted = useRef(false);
   const currentOpeningId = useRef(workflow.currentOpeningId);
   currentOpeningId.current = workflow.currentOpeningId;
+  const currentDetail = useRef(workflow.detail);
+  currentDetail.current = workflow.detail;
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
   const isOpeningCurrent = () =>
-    currentOpeningId.current === openingId;
+    currentOpeningId.current === openingId &&
+    (state.conversionRevision === undefined ||
+      (currentDetail.current?.taskId === taskId &&
+        currentDetail.current.openingId === state.originDetail?.openingId));
   const isCurrent = () => mounted.current && isOpeningCurrent();
   const endOnDenied = (cause: unknown) => {
     if (isCurrent() && isReadAccessError(cause)) {
       if (state.kind === "split") discardTaskSplitDraft(taskId, currentMemberId);
+      if (decisionOwner) taskActions.retireOwnedDecision(decisionOwner);
       ended.current = true;
       setEndedError(localizedErrorMessage(cause, strings));
     }
   };
-  const run = async (command: () => Promise<unknown>) => {
+  const run = async <T,>(command: () => Promise<T>): Promise<T> => {
     try {
-      await command();
+      return await command();
     } catch (cause) {
       endOnDenied(cause);
       if (isCurrent() && !ended.current && state.kind === "completeWithCriteria" &&
         isStaleWriteConflict(cause)) {
+        taskActions.cancelPrompt();
         setRequirementsEpoch((value) => value + 1);
       }
       throw cause;
@@ -142,6 +159,7 @@ function TaskWorkflowContent({ state, openingId }: {
   const close = () => {
     if (!ended.current && location.key === initialLocationKey.current) dismiss();
   };
+  if (!isOpeningCurrent()) return null;
   if (!endedError && !task && loading) return <p role="status">{strings.loading}</p>;
   if (endedError || !task) {
     return <BottomSheet title={strings.error} onClose={dismiss}>
@@ -255,23 +273,31 @@ function TaskWorkflowContent({ state, openingId }: {
     case "contexts":
       return <TaskContextsSheet task={task} onClose={close} onFailure={endOnDenied} />;
     case "convertToProject":
-      return <TaskConvertToProjectSheet key={task.id} task={task} onClose={close} onFailure={endOnDenied} isCurrent={() => isCurrent() && !ended.current} />;
+      return <TaskConvertToProjectSheet key={task.id} task={task} expectedRevision={state.conversionRevision} onClose={close} onFailure={endOnDenied} isCurrent={() => isCurrent() && !ended.current} />;
     case "completeWithCriteria":
       return (
-        <CompleteWithCriteriaSheet
-          workItem={task}
-          workItemType="task"
-          onClose={close}
-          onRefresh={reload}
-          onComplete={async (criteriaToCheck, childPolicy) => {
-            await run(() => taskActions.complete(
+        <>
+          <CompleteWithCriteriaSheet
+            workItem={task}
+            workItemType="task"
+            initialError={requirementsEpoch > 0 ? taskActions.errors[task.id] ?? null : null}
+            onClose={close}
+            onRefresh={reload}
+            onComplete={(criteriaToCheck, childPolicy) => run(() => taskActions.complete(
                 task,
                 childPolicy,
                 criteriaToCheck,
                 true,
-              ));
-          }}
-        />
+              ))}
+          />
+          <ChildPolicyHost
+            currentTask={id => id === task.id ? task : undefined}
+            onChoose={async policy => {
+              const result = await run(() => taskActions.resolvePolicy(policy));
+              if (result !== undefined && isCurrent()) close();
+            }}
+          />
+        </>
       );
     default:
       return null;

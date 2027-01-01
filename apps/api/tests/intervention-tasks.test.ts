@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { createTestContext, closeTestContext, type TestContext } from "./helpers.js";
+import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
+import { createTestContext, closeTestContext, insertTestTask, type TestContext } from "./helpers.js";
 import * as schema from "../src/db/schema.js";
 import { createGoal, startIntervention, backIntervention, getGoal, concludeIntervention } from "../src/domain/goals.js";
 
@@ -12,6 +13,27 @@ function setup(type: "exploration_step" | "frequency_habit" = "frequency_habit")
   const goal = createGoal(ctx.handle.db, { title: "Piano", ownerMemberId: member.id }, "2026-10-15");
   return { member, goal, intervention: startIntervention(ctx.handle.db, goal.id, { type, commitment: "Practise piano", startDate: "2026-10-15", revisitDate: "2026-10-29" }, "2026-10-15") };
 }
+it.each(["conclude", "delete"])("keeps hidden descendants outside intervention %s cleanup", async (command) => {
+  const { member, intervention } = setup();
+  const { db } = ctx.handle;
+  const other = db.insert(schema.members).values({ name: "Other", color: "#654321" }).returning().get();
+  const backed = backIntervention(db, intervention.id, { tasks: [{ key: "a", title: "Practise" }] }, "2026-10-15");
+  const taskId = backed.generatedTasks![0]!.taskId!;
+  const hidden = insertTestTask(db, { title: "Other work", scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit", parentTaskId: taskId });
+  const read = (id: number) => db.select().from(schema.workItems).where(eq(schema.workItems.id, id)).get();
+  const before = read(hidden.id);
+  const deleting = command === "delete";
+  const current = deleting ? concludeIntervention(db, intervention.id, backed.revision, "2026-10-15", { backingCleanup: "keep" }) : backed;
+  const response = await ctx.app.inject({
+    method: deleting ? "DELETE" : "POST", url: `/api/interventions/${intervention.id}${deleting ? "" : "/conclude"}`,
+    headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+    payload: { expectedRevision: current.revision },
+  });
+  expect(response.statusCode, response.body).toBe(deleting ? 204 : 200);
+  expect(read(taskId)?.status).toBe("cancelled");
+  expect(read(hidden.id)).toEqual(before);
+});
+
 it("creates separate supported Tuesday/Thursday tasks at 19:00 and reuses them on lost-response retry", () => {
   const { intervention: i, member } = setup(); const db = ctx.handle.db;
   const tasks = [

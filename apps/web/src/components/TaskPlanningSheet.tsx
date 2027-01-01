@@ -39,6 +39,7 @@ import { refreshTaskAfterConflict } from "../lib/taskMutations";
 import { DetailPropertyPill } from "./DetailPropertyPill";
 import { useWorkItemCommands } from "../lib/useWorkItemCommands";
 import { useTaskDetail } from "../lib/taskDetailContext";
+import { useTaskWorkflowNavigationGuard } from "../lib/taskWorkflowContext";
 import { BottomSheet } from "./BottomSheet";
 import { CaptionHintSuggestions } from "./CaptionHintSuggestions";
 import { ScheduleShortcuts } from "./ScheduleShortcuts";
@@ -46,7 +47,6 @@ import { HumanDateInput } from "./HumanDateInput";
 import { TaskRemindersEditor, type TaskRemindersEditorHandle } from "./TaskRemindersEditor";
 import { sortDependencyCandidates } from "../lib/sortOrder";
 import { recencyRankLookup } from "../lib/recentlyViewed";
-import { useBeforeUnload, useBlocker } from "react-router-dom";
 
 type DateField = "scheduled" | "availability" | "deadline";
 type DateValidity = Record<DateField, boolean>;
@@ -99,6 +99,7 @@ export function TaskPlanningSheet({
   const [windowOpen, setWindowOpen] = useState(false);
   const [resolvedOpen, setResolvedOpen] = useState(false);
   const [closePromptOpen, setClosePromptOpen] = useState(false);
+  const navigationExit = useRef<{ proceed: () => void; cancel: () => void } | null>(null);
   const reveal = (target: TaskPlanningTarget) => {
     setExpanded((current) => ({ ...current, [target === "recurrence" ? "scheduled" : target]: true }));
     if (target === "deadline") setDeadlineOpen(true);
@@ -396,28 +397,27 @@ export function TaskPlanningSheet({
     !validity.availability ||
     !validity.deadline;
   const hasUnsavedDraft = dirty || rawDraftChanged;
-  const navigationBlocker = useBlocker(hasUnsavedDraft);
-  useBeforeUnload((event) => {
-    if (hasUnsavedDraft) event.preventDefault();
+  const writePending = saving || followUpSaving || dependencyBusy !== null;
+  useTaskWorkflowNavigationGuard("planning", hasUnsavedDraft || writePending, (proceed, cancel) => {
+    navigationExit.current = { proceed, cancel };
+    setClosePromptOpen(true);
   });
   const requestClose = () => {
     if (hasUnsavedDraft) setClosePromptOpen(true);
     else onClose();
   };
   const stayOnClosePrompt = () => {
+    if (writePending) return;
     setClosePromptOpen(false);
-    if (navigationBlocker.state === "blocked") navigationBlocker.reset();
+    navigationExit.current?.cancel();
+    navigationExit.current = null;
   };
   const completeRequestedClose = () => {
-    if (navigationBlocker.state === "blocked") {
-      navigationBlocker.proceed();
-      return;
-    }
-    onClose();
+    const exit = navigationExit.current;
+    navigationExit.current = null;
+    if (exit) exit.proceed();
+    else onClose();
   };
-  useEffect(() => {
-    if (navigationBlocker.state === "blocked") setClosePromptOpen(true);
-  }, [navigationBlocker.state]);
   const allValid =
     validity.scheduled && validity.availability && validity.deadline && !recurrenceInvalid;
   useEffect(() => {
@@ -865,11 +865,29 @@ export function TaskPlanningSheet({
         ...(externalWait !== undefined ? { externalWait } : {}),
         ...(titleChanged ? { title: cleanedTitle } : {}),
       };
-      await taskActions.update(
+      const updated = await taskActions.update(
         baselineTask,
         patch,
         true,
       );
+      if (!updated) return false;
+      setBaselineTask(updated);
+      setAvailabilityRule(updated.availabilityRule);
+      setAvailabilityEdited(false);
+      setNotBeforeDate(updated.revisitAt ? calendarDateForInstant(updated.revisitAt, householdTimezone) ?? "" : "");
+      setNotBeforeTime(taskAvailabilityClock(updated.revisitAt, householdTimezone) ?? "06:00");
+      setScheduledDate(updated.scheduledDate ?? "");
+      setDueDate(updated.dueDate ?? "");
+      setRepeatAfterDays(updated.repeatAfterDays);
+      setAllowedDeviationDays(updated.allowedDeviationDays);
+      setReminders(updated.reminders);
+      setReminderDraftPending(false);
+      setReminderEditorRevision((revision) => revision + 1);
+      setWaitingFor(updated.externalWait?.waitingFor ?? "");
+      setWaitingEnded(false);
+      setEndedWaitingSnapshot(null);
+      setWaitingOpen(updated.externalWait !== null);
+      setAcceptedHints({});
       if (afterSuccess) afterSuccess();
       else onClose();
       return true;
@@ -1674,16 +1692,16 @@ export function TaskPlanningSheet({
           </p>
         ) : null}
         <div className="row">
-          <button type="button" className="btn" onClick={stayOnClosePrompt}>
+          <button type="button" className="btn" disabled={writePending} onClick={stayOnClosePrompt}>
             {strings.cancel}
           </button>
-          <button type="button" className="btn" onClick={() => {
+          <button type="button" className="btn" disabled={writePending} onClick={() => {
             setClosePromptOpen(false);
             completeRequestedClose();
           }}>
             {strings.discard}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => {
+          <button type="button" className="btn btn-primary" disabled={writePending} onClick={() => {
             void commit(completeRequestedClose).then((saved) => {
               if (saved) setClosePromptOpen(false);
             });

@@ -1485,6 +1485,30 @@ describe("ProjectsPage – workflow sections", () => {
     await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledOnce());
   });
 
+  it("locks the Later policy prompt during a write and shows a retryable failure", async () => {
+    const child = makeTask({ id: 550, parentTaskId: 549 });
+    const parent = makeTask({ id: 549, title: "Later policy parent", status: "someday", revision: 7, children: [child] });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([parent, child]);
+    let reject!: (error: Error) => void;
+    mockedApi.completeTask.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }))
+      .mockResolvedValueOnce({ ...parent, status: "done" });
+    renderWithProviders(<ProjectsPage />);
+    const row = (await screen.findByText(parent.title)).closest("li")!;
+    fireEvent.click(row.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const prompt = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    fireEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(1));
+    for (const button of within(prompt).getAllByRole("button")) expect(button).toBeDisabled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(prompt).toBeInTheDocument();
+    await act(async () => reject(new Error("Later policy failed")));
+    expect(await within(prompt).findByRole("alert")).toHaveTextContent("Later policy failed");
+    fireEvent.click(within(prompt).getByRole("button", { name: /Nur diese Aufgabe erledigen/ }));
+    await waitFor(() => expect(mockedApi.completeTask).toHaveBeenCalledTimes(2));
+    expect(mockedApi.completeTask).toHaveBeenNthCalledWith(2, parent.id, "leave_open", undefined, 7);
+  });
+
   it("uses the authorized descendant tree for a parent matched without its child", async () => {
     const hiddenChild = makeTask({ id: 515, title: "Nonmatching open child", status: "actionable", parentTaskId: 514 });
     const matchingParent = makeTask({

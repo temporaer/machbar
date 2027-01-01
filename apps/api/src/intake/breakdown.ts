@@ -5,6 +5,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { Graph } from "../domain/graph.js";
+import { assertTreePrivacy } from "../domain/treePrivacy.js";
 import { createChildTaskInTransaction, createTaskInTransaction, updateTask } from "../domain/taskCrud.js";
 import { updateProject } from "../domain/storyCrud.js";
 import {
@@ -25,6 +26,7 @@ export function breakdownSnapshot(db: Db, taskId: number): string {
 export function breakdownTask(db: Db, taskId: number, viewerMemberId: number | null) {
   const task = Graph.load(db, undefined, viewerMemberId ?? undefined).tasksById.get(taskId);
   if (!task) throw AppError.notFound("task_not_found", "The requested task was not found.");
+  assertTreePrivacy(db, taskId);
   if (!canBreakDownTask(task)) {
     throw AppError.conflict("task_promotion_invalid", "Breakdown requires an open, non-recurring action that can accept steps or become a project.");
   }

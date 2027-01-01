@@ -269,6 +269,7 @@ describe("compact planning", () => {
 
   it("uses the portaled prompt to save a dirty draft and complete blocked navigation", async () => {
     const user = userEvent.setup();
+    mocked.updateTask.mockResolvedValue(makeTask({ id: 1, revision: 2, scheduledDate: "2026-10-20" }));
     renderWithProviders(<Harness />);
     await user.click(screen.getByRole("button", { name: "Open planning" }));
     await screen.findByRole("dialog", { name: "Planung" });
