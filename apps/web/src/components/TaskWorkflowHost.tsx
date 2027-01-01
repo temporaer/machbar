@@ -109,12 +109,17 @@ function TaskWorkflowContent({ state, openingId }: {
   const mounted = useRef(false);
   const currentOpeningId = useRef(workflow.currentOpeningId);
   currentOpeningId.current = workflow.currentOpeningId;
+  const currentDetail = useRef(workflow.detail);
+  currentDetail.current = workflow.detail;
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
   const isOpeningCurrent = () =>
-    currentOpeningId.current === openingId;
+    currentOpeningId.current === openingId &&
+    (state.conversionRevision === undefined ||
+      (currentDetail.current?.taskId === taskId &&
+        currentDetail.current.openingId === state.originDetail?.openingId));
   const isCurrent = () => mounted.current && isOpeningCurrent();
   const endOnDenied = (cause: unknown) => {
     if (isCurrent() && isReadAccessError(cause)) {
@@ -154,6 +159,7 @@ function TaskWorkflowContent({ state, openingId }: {
   const close = () => {
     if (!ended.current && location.key === initialLocationKey.current) dismiss();
   };
+  if (!isOpeningCurrent()) return null;
   if (!endedError && !task && loading) return <p role="status">{strings.loading}</p>;
   if (endedError || !task) {
     return <BottomSheet title={strings.error} onClose={dismiss}>
@@ -267,7 +273,7 @@ function TaskWorkflowContent({ state, openingId }: {
     case "contexts":
       return <TaskContextsSheet task={task} onClose={close} onFailure={endOnDenied} />;
     case "convertToProject":
-      return <TaskConvertToProjectSheet key={task.id} task={task} onClose={close} onFailure={endOnDenied} isCurrent={() => isCurrent() && !ended.current} />;
+      return <TaskConvertToProjectSheet key={task.id} task={task} expectedRevision={state.conversionRevision} onClose={close} onFailure={endOnDenied} isCurrent={() => isCurrent() && !ended.current} />;
     case "completeWithCriteria":
       return (
         <>

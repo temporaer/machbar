@@ -533,8 +533,43 @@ function TaskDetailSheetContent() {
       proceed();
     }
   };
+  const guardedTaskExit = (onProceed: (revision: number) => void, cancel: () => void): TextExit | null => {
+    if (!task) return null;
+    const session = detailEditSession.begin();
+    if (!session) return null;
+    const opening = contentOpeningRef.current;
+    const detailOpening = taskWorkflow.detailOpeningId;
+    const memberId = currentMemberId;
+    let revision = contentDirty ? task.revision : session.revision;
+    return {
+      run: () => onProceed(revision),
+      cancel,
+      current: () => opening === contentOpeningRef.current &&
+        detailOpening === currentDetailOpeningRef.current &&
+        currentTaskIdRef.current === task.id && currentMemberIdRef.current === memberId &&
+        detailEditSessionRef.current?.sessionId === session.sessionId &&
+        !detailEditSessionRef.current.retired,
+      expectedRevision: () => revision,
+      acceptReceipt: receipt => {
+        if (receipt.sessionId !== session.sessionId || receipt.taskId !== task.id ||
+          receipt.openingId !== (detailOpening ?? 0) || receipt.expectedRevision !== revision ||
+          receipt.revision < revision || receipt.revision > revision + 1 ||
+          (currentTaskRef.current?.revision ?? Infinity) > receipt.revision) return false;
+        revision = receipt.revision;
+        return true;
+      },
+    };
+  };
   useTaskWorkflowNavigationGuard("detail", !detailEditSession.retired && (attachmentPending || contentDirty || savingTextFields),
-    requestTextExit, guardEnabled, `${taskWorkflow.detailOpeningId}:${openTaskId}`);
+    (proceed, cancel, preserveText, conversionTaskId) => {
+      if (conversionTaskId === task?.id && contentDirty && !preserveText) {
+        const intent = guardedTaskExit(proceed, cancel);
+        if (!intent) { cancel(); return; }
+        requestTextExit(() => proceed(), cancel, preserveText, intent);
+      } else {
+        requestTextExit(() => proceed(), cancel, preserveText);
+      }
+    }, guardEnabled, `${taskWorkflow.detailOpeningId}:${openTaskId}`);
   useLayoutEffect(() => {
     if (detailEditSession.retired && pendingTextExit) {
       pendingTextExit.cancel?.();
@@ -690,18 +725,7 @@ function TaskDetailSheetContent() {
   const classificationDisabled = directClassificationDisabled || contentDirty;
   const classifyCapture = (status: "actionable" | "someday") => {
     if (!task || directClassificationDisabled) return;
-    const session = detailEditSession.begin();
-    if (!session) return;
-    const opening = contentOpeningRef.current;
-    const detailOpening = taskWorkflow.detailOpeningId;
-    const memberId = currentMemberId;
-    let revision = contentDirty ? task.revision : session.revision;
-    const isCurrent = () => opening === contentOpeningRef.current &&
-      detailOpening === currentDetailOpeningRef.current &&
-      currentTaskIdRef.current === task.id && currentMemberIdRef.current === memberId &&
-      detailEditSessionRef.current?.sessionId === session.sessionId &&
-      !detailEditSessionRef.current.retired;
-    const run = async () => {
+    const run = async (revision: number, isCurrent: () => boolean) => {
       if (!isCurrent()) return;
       setSaveError(null);
       try {
@@ -721,20 +745,9 @@ function TaskDetailSheetContent() {
         setSaveError(localizedErrorMessage(err, strings));
       }
     };
-    const proceed = () => { void run(); };
-    requestTextExit(proceed, () => {}, false, {
-      run: proceed,
-      current: isCurrent,
-      expectedRevision: () => revision,
-      acceptReceipt: receipt => {
-        if (receipt.sessionId !== session.sessionId || receipt.taskId !== task.id ||
-          receipt.openingId !== (detailOpening ?? 0) || receipt.expectedRevision !== revision ||
-          receipt.revision < revision || receipt.revision > revision + 1 ||
-          (currentTaskRef.current?.revision ?? Infinity) > receipt.revision) return false;
-        revision = receipt.revision;
-        return true;
-      },
-    });
+    const intent = guardedTaskExit(revision => { void run(revision, () => intent?.current?.() !== false); }, () => {});
+    if (!intent) return;
+    requestTextExit(intent.run, () => {}, false, intent);
   };
 
   const isReference = task?.kind === "reference";
@@ -1160,7 +1173,7 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn btn-primary capture-shape-action"
-                disabled={classificationDisabled}
+                disabled={directClassificationDisabled}
                 onClick={() => dispatchCommand({ type: "task.convertToProject", taskId: task.id })}
               >
                 {strings.classifyAsBacklog}

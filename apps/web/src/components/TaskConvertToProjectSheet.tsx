@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Task } from "@machbar/shared";
 import { api, type TaskDetail } from "../lib/api";
 import { useStrings } from "../lib/strings";
@@ -23,8 +23,8 @@ function openActionDescendants(tasks: Task[]): Task[] {
 }
 
 /** Focused `task.convertToProject` workflow — the canonical destination regardless of rail/keyboard/detail invocation. */
-export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent = () => true }: {
-  task: Task; onClose: () => void; onFailure?: (cause: unknown) => void; isCurrent?: () => boolean;
+export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onFailure, isCurrent = () => true }: {
+  task: Task; expectedRevision?: number | undefined; onClose: () => void; onFailure?: (cause: unknown) => void; isCurrent?: () => boolean;
 }) {
   const strings = useStrings();
   const navigate = useNavigate();
@@ -36,18 +36,57 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
   const [preservedStepTitle, setPreservedStepTitle] = useState(task.title);
   const [preservedStepTitleEdited, setPreservedStepTitleEdited] = useState(false);
   const [dependencyTargets, setDependencyTargets] = useState<Record<number, number>>({});
+  const [qualifiedRevision, setQualifiedRevision] = useState(expectedRevision);
+  const [qualifiedRead, setQualifiedRead] = useState(expectedRevision === undefined);
+  const [revisionConflict, setRevisionConflict] = useState(false);
+  const readSequence = useRef(0);
 
   useEffect(() => {
     setCurrentTask(task);
+    if (qualifiedRevision !== undefined && task.revision !== qualifiedRevision) setRevisionConflict(true);
   }, [task]);
   useEffect(() => {
     if (!preservedStepTitleEdited) setPreservedStepTitle(currentTask.title);
   }, [currentTask.title, preservedStepTitleEdited]);
   useEffect(() => {
-    let cancelled = false;
-    api.getTask(task.id).then((latest) => { if (!cancelled) setCurrentTask(latest); }).catch((cause) => { if (!cancelled) { onFailure?.(cause); setError(localizedErrorMessage(cause, strings)); } });
-    return () => { cancelled = true; };
+    const sequence = ++readSequence.current;
+    if (qualifiedRevision !== undefined) setQualifiedRead(false);
+    api.getTask(task.id).then((latest) => {
+      if (sequence !== readSequence.current) return;
+      setCurrentTask(latest);
+      if (qualifiedRevision !== undefined) {
+        if (latest.revision !== qualifiedRevision) setRevisionConflict(true);
+        else setQualifiedRead(true);
+      }
+    }).catch((cause) => {
+      if (sequence !== readSequence.current) return;
+      onFailure?.(cause);
+      setError(localizedErrorMessage(cause, strings));
+    });
+    return () => { readSequence.current++; };
   }, [task.id, task.revision, strings]);
+  const qualificationBlocked = qualifiedRevision !== undefined &&
+    (!qualifiedRead || revisionConflict || task.revision !== qualifiedRevision || currentTask.revision !== qualifiedRevision);
+  const retryQualification = async () => {
+    if (!isCurrent()) return;
+    const sequence = ++readSequence.current;
+    setBusy(true);
+    try {
+      const latest = await api.getTask(task.id);
+      if (sequence !== readSequence.current || !isCurrent()) return;
+      setCurrentTask(latest);
+      setDependencyTargets({});
+      setQualifiedRevision(undefined);
+      setRevisionConflict(false);
+      setError(null);
+    } catch (cause) {
+      if (sequence !== readSequence.current || !isCurrent()) return;
+      onFailure?.(cause);
+      setError(localizedErrorMessage(cause, strings));
+    } finally {
+      if (isCurrent()) setBusy(false);
+    }
+  };
   const blockReason =
     currentTask.status === "done" || currentTask.status === "cancelled"
       ? strings.convertToProjectUnsupportedStatus
@@ -68,7 +107,7 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
   const hierarchyPending = (currentTask.parentTaskId !== null || currentTask.projectId !== null) && !currentTask.hierarchyRevisions;
 
   const convert = async (status: "active" | "backlog") => {
-    if (busy || blockReason || hierarchyPending) return;
+    if (!isCurrent() || busy || blockReason || hierarchyPending || qualificationBlocked) return;
     setBusy(true);
     setError(null);
     try {
@@ -87,7 +126,7 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
         expectedDescendantRevisions: currentTask.hierarchyRevisions
           ? currentTask.hierarchyRevisions.filter((entry) => entry.id !== currentTask.id && !currentTask.ancestors?.some((parent) => parent.id === entry.id)).map(({ id, revision }) => ({ taskId: id, revision }))
           : descendantRevisions(currentTask.children),
-        expectedRevision: currentTask.revision,
+        expectedRevision: qualifiedRevision ?? currentTask.revision,
       };
       const converted = await api.convertTaskToStory(task.id, input);
       bump();
@@ -102,6 +141,11 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
       if (isStaleWriteConflict(cause)) {
         setDependencyTargets({});
         bump();
+        if (qualifiedRevision !== undefined) {
+          setRevisionConflict(true);
+          setError(localizedErrorMessage(cause, strings));
+          return;
+        }
         try {
           const latest = await api.getTask(task.id);
           if (!isCurrent()) return;
@@ -122,8 +166,8 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
       title={`${strings.convertToProject}: ${currentTask.title}`}
       headerActions={!blockReason ? (
         <>
-          <button type="button" className="btn btn-sm btn-primary" disabled={busy || hierarchyPending || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("backlog")}>{strings.convertToProjectBacklog}</button>
-          <button type="button" className="btn btn-sm" disabled={busy || hierarchyPending || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("active")}>{strings.convertToProjectActive}</button>
+          <button type="button" className="btn btn-sm btn-primary" disabled={busy || hierarchyPending || qualificationBlocked || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("backlog")}>{strings.convertToProjectBacklog}</button>
+          <button type="button" className="btn btn-sm" disabled={busy || hierarchyPending || qualificationBlocked || (preserveStepRequired && !preservedStepTitle.trim())} onClick={() => void convert("active")}>{strings.convertToProjectActive}</button>
         </>
       ) : null}
       onClose={() => {
@@ -131,6 +175,12 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
       }}
     >
       <div className="stack">
+        {qualifiedRevision !== undefined && (revisionConflict || task.revision !== qualifiedRevision || error) ? (
+          <div role="alert">
+            <p>{error ?? strings.apiErrorMessages.stale_write_conflict}</p>
+            <button type="button" className="btn" disabled={busy} onClick={() => void retryQualification()}>{strings.retry}</button>
+          </div>
+        ) : null}
         {blockReason ? (
           <p className="text-muted">{blockReason}</p>
         ) : (
@@ -164,7 +214,7 @@ export function TaskConvertToProjectSheet({ task, onClose, onFailure, isCurrent 
             ))}
           </>
         )}
-        {error ? (
+        {error && qualifiedRevision === undefined ? (
           <div className="task-row-error" role="alert">
             {error}
           </div>

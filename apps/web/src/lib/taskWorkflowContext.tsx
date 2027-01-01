@@ -33,6 +33,7 @@ export interface TaskWorkflowState {
   originDetail?: TaskDetailHandoff | null;
   completionFeedbackOwner?: CompletionFeedbackOwner;
   commandEligibility?: TaskCommandEligibility;
+  conversionRevision?: number;
 }
 
 interface TaskWorkflowOrigin {
@@ -43,7 +44,7 @@ interface TaskWorkflowOrigin {
 type NavigationOwner = "detail" | "planning";
 type NavigationGuard = {
   blocked: boolean;
-  requestExit: (proceed: () => void, cancel: () => void, preserveText?: boolean) => void;
+  requestExit: (proceed: (revision?: number) => void, cancel: () => void, preserveText?: boolean, conversionTaskId?: number) => void;
 };
 type NavigationGuards = Partial<Record<NavigationOwner, NavigationGuard>>;
 
@@ -235,9 +236,9 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
       updateGuards(version => version + 1);
     };
   }, []);
-  const requestDetailExit = useCallback((continuation: () => void, preserveText = false) => {
+  const requestDetailExit = useCallback((continuation: (revision?: number) => void, preserveText = false, conversionTaskId?: number) => {
     const guard = navigationGuards.current.detail;
-    if (guard) guard.requestExit(continuation, () => {}, preserveText);
+    if (guard) guard.requestExit(continuation, () => {}, preserveText, conversionTaskId);
     else continuation();
   }, []);
   const detailVisible = state.detail !== null;
@@ -249,11 +250,12 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
       detailOpeningId: state.detailOpeningId,
       detailMode: state.detailMode,
       detailVisible,
-      open: (kind, taskId, planningTarget, originDetail, origin) => requestDetailExit(() => dispatch({
+      open: (kind, taskId, planningTarget, originDetail, origin) => requestDetailExit((revision) => dispatch({
         type: "OPEN",
         workflow: {
           kind,
           taskId,
+          ...(revision !== undefined ? { conversionRevision: revision } : {}),
           ...(planningTarget ? { planningTarget } : {}),
           ...(originDetail !== undefined ? { originDetail } : {}),
           ...(origin?.completionFeedbackOwner
@@ -264,7 +266,9 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
             : {}),
         },
       }), state.detail?.taskId === taskId && originDetail?.openingId === state.detailOpeningId &&
-        ["plan", "availability", "waitingLifecycle", "priority", "tags", "contexts"].includes(kind)),
+        ["plan", "availability", "waitingLifecycle", "priority", "tags", "contexts"].includes(kind),
+        kind === "convertToProject" && state.detail?.taskId === taskId &&
+          originDetail?.openingId === state.detailOpeningId ? taskId : undefined),
       close: () => dispatch({ type: "CLOSE" }),
       closeDetail: () => requestDetailExit(() => dispatch({ type: "CLOSE_DETAIL" })),
       openDetail: (handoff) => requestDetailExit(() => dispatch({ type: "DETAIL_OPEN", handoff, mode: "normal" })),
@@ -298,7 +302,7 @@ export function useTaskWorkflowNavigationGuard(
   const { registerNavigationGuard } = useTaskWorkflow();
   const latest = useRef(requestExit);
   useLayoutEffect(() => { latest.current = requestExit; });
-  const request = useCallback<NavigationGuard["requestExit"]>((proceed, cancel, preserveText) => latest.current(proceed, cancel, preserveText), [opening]);
+  const request = useCallback<NavigationGuard["requestExit"]>((proceed, cancel, preserveText, conversionTaskId) => latest.current(proceed, cancel, preserveText, conversionTaskId), [opening]);
   useLayoutEffect(() => enabled ? registerNavigationGuard(owner, { blocked, requestExit: request }) : undefined,
     [registerNavigationGuard, owner, blocked, request, enabled]);
 }

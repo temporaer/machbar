@@ -416,6 +416,115 @@ describe("TaskDetailSheet", () => {
     await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, latest.revision));
   });
 
+  it.each(["backlog", "active"] as const)("saves both drafts before confirming %s conversion at their final revision", async status => {
+    let task = makeTask({ id: 530, title: "Original", notes: "Notes", status: "captured", revision: 1 });
+    mockedApi.getTask.mockImplementation(async () => task);
+    mockedApi.updateTask.mockImplementation(async (_id, patch) => {
+      task = { ...task, ...("title" in patch ? { title: patch.title! } : {}),
+        ...("notes" in patch ? { notes: patch.notes! } : {}), revision: task.revision + 1 };
+      return task;
+    });
+    mockedApi.convertTaskToStory.mockResolvedValue(makeProject({ id: 530 }));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    setMarkdownValue(await openNotesEditor(), "Draft notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsBacklog }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole("button", { name: status === "active" ? strings.convertToProjectActive : strings.convertToProjectBacklog });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await userEvent.click(confirm);
+    await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenCalledWith(task.id,
+      expect.objectContaining({ status, expectedRevision: 3 })));
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(1, task.id, { title: "Original draft", expectedRevision: 1 });
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, { notes: "Draft notes", expectedRevision: 2 });
+  });
+
+  it("keeps a dirty draft on Stay and discards it before conversion at the original revision", async () => {
+    const task = makeTask({ id: 531, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.convertTaskToStory.mockResolvedValue(makeProject({ id: task.id }));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " draft");
+    const classify = screen.getByRole("button", { name: strings.classifyAsBacklog });
+    await userEvent.click(classify);
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard })).getByRole("button", { name: strings.cancel }));
+    expect(title).toHaveValue("Original draft");
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    await userEvent.click(classify);
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard })).getByRole("button", { name: strings.discard }));
+    const confirm = await screen.findByRole("button", { name: strings.convertToProjectBacklog });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await userEvent.click(confirm);
+    await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenCalledWith(task.id, expect.objectContaining({ expectedRevision: 1 })));
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("requires a fresh read and explicit confirmation after conversion sees an unrelated revision", async () => {
+    const task = makeTask({ id: 531, title: "Original", status: "captured", revision: 1 });
+    let server = task;
+    mockedApi.getTask.mockImplementation(async () => server);
+    mockedApi.convertTaskToStory.mockResolvedValue(makeProject({ id: task.id }));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsBacklog }));
+    server = { ...task, revision: 2 };
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard })).getByRole("button", { name: strings.discard }));
+    const confirm = await screen.findByRole("button", { name: strings.convertToProjectBacklog });
+    expect(confirm).toBeDisabled();
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    await userEvent.click(confirm);
+    await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenCalledWith(task.id, expect.objectContaining({ expectedRevision: 2 })));
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+  });
+
+  it("does not open conversion after a failed dirty save", async () => {
+    const task = makeTask({ id: 531, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValue(new Error("Save failed"));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsBacklog }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard })).getByRole("button", { name: strings.save }));
+    expect(await screen.findByText("Save failed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: strings.convertToProjectActive })).not.toBeInTheDocument();
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+  });
+
+  it("does not open conversion after its detail opening is replaced during save", async () => {
+    const task = makeTask({ id: 543, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockImplementation(async id => id === task.id ? task : makeTask({ id, title: `Replacement ${id}` }));
+    let finish!: (value: Task) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsBacklog }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: strings.discard })).getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.click(screen.getByText("Retire navigation opening", { selector: "button" }));
+    fireEvent.click(screen.getByText("Replace twice", { selector: "button" }));
+    await waitForTaskTitle("Replacement 545");
+    await act(async () => finish({ ...task, title: "Original draft", revision: 2 }));
+    expect(await waitForTaskTitle("Replacement 545")).toBeVisible();
+    expect(screen.queryByRole("button", { name: strings.convertToProjectActive })).not.toBeInTheDocument();
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+  });
+
   it.each(["actionable", "someday"] as const)("saves both drafts before classifying %s using contiguous receipts", async status => {
     let task = makeTask({ id: 530, title: "Original", notes: "Notes", status: "captured", revision: 1 });
     mockedApi.getTask.mockImplementation(async () => task);

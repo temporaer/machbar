@@ -1716,9 +1716,12 @@ revision and field baseline; an own confirmed write returns an immutable receipt
 that advances a sibling only when its captured revision equals the write's
 expected revision and its baseline field is unchanged in the confirmed result.
 SEPA material is read-only and does not participate in this session.
-Classification and conversion are unavailable while text is dirty or a write
-is pending. Classification takes the current session revision at dispatch;
-it never stores a continuation on the text exit guard.
+Pending writes block classification and conversion. Dirty Inbox classification
+and conversion use the existing detail exit decision: Save advances only through
+contiguous confirmed text receipts, and Discard keeps the captured revision.
+Conversion carries that revision into its focused workflow, where both reads
+must agree before confirmation; a conflict requires a fresh explicit retry and
+confirmation. Clean conversion retains its ordinary workflow.
 An external same-field change remains conflicted until explicit resolution and
 does not authorize a stale retry or reload. An unchanged field in an
 authoritative read may advance a clean continuation, but ordinary uncertainty
