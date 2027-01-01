@@ -2616,6 +2616,108 @@ test("creates, copies, displays, downloads, and observes authoritative SEPA chan
   }
 });
 
+test("held payment exports retire with their detail opening or denied access", async ({ page }) => {
+  const item = await task(page, {
+    dueDate: "2000-01-01",
+    sepaTransfer: {
+      recipient: "Synthetic Example", iban: "DE36000000000000000000",
+      amountCents: 12345, remittance: "Rechnung Ä-17",
+    },
+  });
+  try {
+    await page.goto("/#/today");
+    const row = page.locator(`[data-workitem-id="${item.id}"]`).first();
+    const detail = page.getByRole("dialog", { name: "Details" });
+    const payment = detail.locator(".sepa-transfer");
+    const open = async () => {
+      await row.locator(".task-row-main").click();
+      await expect(payment).toContainText("Synthetic Example");
+      await expect(payment.getByRole("textbox")).toHaveCount(0);
+    };
+    const close = async () => {
+      await detail.getByRole("button", { name: "Schließen", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    };
+    const holdExport = async () => {
+      await page.evaluate(() => {
+        const original = HTMLCanvasElement.prototype.toBlob;
+        const state = window as typeof window & { releasePaymentExport?: () => void };
+        delete state.releasePaymentExport;
+        HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+          HTMLCanvasElement.prototype.toBlob = original;
+          original.call(this, blob => { state.releasePaymentExport = () => callback(blob); }, ...args);
+        };
+      });
+      await payment.getByRole("button", { name: "PNG speichern" }).click();
+      await expect.poll(() => page.evaluate(() =>
+        typeof (window as typeof window & { releasePaymentExport?: () => void }).releasePaymentExport,
+      )).toBe("function");
+    };
+    const releaseExport = async () => {
+      await page.evaluate(async () => {
+        (window as typeof window & { releasePaymentExport: () => void }).releasePaymentExport();
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    };
+    const downloads: string[] = [];
+    page.on("download", download => downloads.push(download.suggestedFilename()));
+    await page.evaluate(() => {
+      const state = window as typeof window & { paymentAnchorClicks: number };
+      state.paymentAnchorClicks = 0;
+      const original = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download.startsWith("girocode-")) state.paymentAnchorClicks++;
+        return original.call(this);
+      };
+    });
+    const expectNoExport = async () => {
+      expect(await page.evaluate(() => (window as typeof window & { paymentAnchorClicks: number }).paymentAnchorClicks)).toBe(0);
+      expect(downloads).toEqual([]);
+      await expect(page.locator(".sepa-transfer [role=alert], .sepa-transfer [role=status]")).toHaveCount(0);
+    };
+
+    await open();
+    await holdExport();
+    await close();
+    await open();
+    await releaseExport();
+    await expectNoExport();
+
+    await holdExport();
+    const denyRead = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({ status: 403, json: { error: { code: "forbidden", message: "Access denied." } } });
+      } else {
+        await route.continue();
+      }
+    };
+    await page.route(`**/api/tasks/${item.id}`, denyRead);
+    const denied = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/tasks/${item.id}` &&
+      response.request().method() === "GET" && response.status() === 403,
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await denied;
+    await expect(detail.getByRole("alert")).toBeVisible();
+    await expect(payment).toHaveCount(0);
+    await releaseExport();
+    await expectNoExport();
+    await close();
+    await page.unroute(`**/api/tasks/${item.id}`, denyRead);
+    await open();
+
+    const download = page.waitForEvent("download");
+    await payment.getByRole("button", { name: "PNG speichern" }).click();
+    const image = PNG.sync.read(await readFile((await (await download).path())!));
+    expect(jsQR(new Uint8ClampedArray(image.data), image.width, image.height)?.data)
+      .toBe("BCD\n002\n1\nSCT\n\nSynthetic Example\nDE36000000000000000000\nEUR123.45\n\n\nRechnung Ä-17");
+    expect(downloads).toHaveLength(1);
+    await close();
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
+  }
+});
+
 test("standalone manual capture separates Inbox from active work and resets its choice", async ({ page }) => {
   const inboxTitle = `Inbox choice ${randomUUID()}`;
   const activeTitle = `Active choice ${randomUUID()}`;
