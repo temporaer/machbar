@@ -44,12 +44,17 @@ jobs:
           python-version: "3.13"
 
       - name: Bootstrap agent dependencies and verify usability
-        run: bash scripts/codex-setup.sh
-
-      - name: Verify fresh-shell handoff and focused tests
         run: |
-          bash scripts/agent-smoke.sh
+          bash scripts/codex-setup.sh
           source scripts/agent-env.sh
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$VIRTUAL_ENV" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+
+      - name: Verify subsequent-step environment and HOME-independent browser
+        run: |
+          HOME="$(mktemp -d)" bash scripts/agent-smoke.sh
+          test "$(command -v python)" = "$GITHUB_WORKSPACE/.venv/bin/python"
           npm run test:bootstrap
           npm test -w @machbar/api -- tests/agenda.test.ts
           python -m pytest tests/test_calendar_bridge.py

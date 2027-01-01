@@ -22,6 +22,7 @@ if ! command -v "$python" >/dev/null; then
 fi
 "$python" -c 'import sys; assert sys.version_info[:2] == (3, 13), "Agent setup requires Python 3.13."'
 "$python" -m venv .venv
+.venv/bin/python -c 'import sys; assert sys.version_info[:2] == (3, 13), "Stale .venv: remove it and rerun setup with Python 3.13."'
 source scripts/agent-env.sh
 
 npm ci

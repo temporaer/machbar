@@ -43,6 +43,10 @@ else
 fi`);
   stub("venv-python", `
 echo "venv-python:$*:\${VIRTUAL_ENV:-unset}" >> "$LOG"
+if [[ "$1" == "-c" ]]; then
+  [[ "\${VENV_VERSION:-3.13}" == "3.13" ]] || { echo "Stale .venv" >&2; exit 1; }
+  exit
+fi
 if [[ "$1" == "-" ]]; then
   cat >/dev/null
   [[ "\${FAIL_STAGE:-}" != "python-smoke" ]] || exit 1
@@ -113,7 +117,7 @@ for (const stage of ["npm", "python", "install-browser", "shared", "python-smoke
     const result = f.run("codex-setup.sh", { FAIL_STAGE: stage });
     assert.notEqual(result.status, 0);
     assert.doesNotMatch(result.stdout, /Setup complete/);
-    if (stage === "npm") assert.doesNotMatch(f.commands(), /venv-python:|npx:/);
+    if (stage === "npm") assert.doesNotMatch(f.commands(), /venv-python:-m|npx:/);
     if (stage === "python") assert.doesNotMatch(f.commands(), /npx:/);
     if (stage === "install-browser") assert.doesNotMatch(f.commands(), /Workspace shared import OK/);
   });
@@ -127,4 +131,12 @@ test("worker smoke and verifier reject missing persisted setup rather than ambie
     assert.match(result.stderr, /Missing agent Python environment/);
     assert.doesNotMatch(result.stderr, /Ambient Python/);
   }
+});
+
+test("stale persisted interpreter fails before installing dependencies", (t) => {
+  const f = fixture(t);
+  const result = f.run("codex-setup.sh", { VENV_VERSION: "3.12" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Stale .venv/);
+  assert.doesNotMatch(f.commands(), /npm:ci:|venv-python:-m|npx:/);
 });

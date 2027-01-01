@@ -70,10 +70,12 @@ browser), generated shared `dist`, and the host's Node/Python runtimes and OS
 libraries into execution. Venvs are not portable between different paths/images.
 All generated artifacts remain ignored; none are committed.
 
-The Copilot workflow smoke-tests its hosted setup and a subsequent fresh shell,
-plus focused real API/Python tests. Normal CI retains its independent
-Node/Python and desktop/mobile lanes; it verifies that runner, not a separate
-owner-controlled agent. Setup-shell PATH/exports and Actions caches alone do
+The Copilot workflow persists the venv PATH and browser selection using
+`GITHUB_PATH`/`GITHUB_ENV`, checks that a subsequent step selects that Python,
+smoke-tests with a different HOME, and runs focused real API/Python tests.
+Normal CI retains its independent Node/Python and desktop/mobile lanes; the
+browser lane also uses the repository-local browser. These verify their runners,
+not a separate owner-controlled agent. Setup-shell PATH/exports and Actions caches alone do
 not prove they reached an offline worker. A separate worker must source the
 environment and pass the real smoke check there. If a platform does not
 preserve these files/runtimes, the owner must configure its supported setup
