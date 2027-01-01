@@ -20,6 +20,18 @@ data model and implementation rationale.
 Use Node.js 22+ and npm 10+. Install with `npm ci`. For local development, copy
 `.env.example` to `.env` and run `npm run dev`; Vite proxies `/api` to Fastify.
 
+For coding agents, use Node **22** and Python **3.13**. During network-enabled
+setup run `bash scripts/codex-setup.sh` (also used by the Copilot setup workflow).
+It builds shared, installs the pinned Python test stack in `.venv`, installs
+Chromium plus OS dependencies, and checks real imports/browser launch.
+In each fresh worker shell run `source scripts/agent-env.sh` before focused
+`python -m pytest` or `npm run test:e2e`; do not repeat installation per test.
+Run `bash scripts/agent-smoke.sh` to check the actual worker handoff and
+`bash scripts/verify.sh` for the full verifier (both select `.venv` themselves).
+If Node 22/Python 3.13 or system installation privileges are unavailable, follow
+the owner configuration instructions in `docs/loop-engineering.md`; do not
+silently use ambient Python or assume hosted setup reached a separate worker.
+
 | Purpose | Command |
 |---|---|
 | Architecture contracts | `npm run architecture` |

@@ -12,5 +12,6 @@ data/
 *.db-wal
 *.tsbuildinfo
 .env
+.venv/
 __pycache__/
 *.py[cod]

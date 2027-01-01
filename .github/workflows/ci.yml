@@ -30,6 +30,7 @@ jobs:
 
       - run: npm ci
       - run: npm run architecture
+      - run: npm run test:bootstrap
       # Workspace consumers resolve @machbar/shared from its generated dist.
       - run: npm run build -w @machbar/shared
       - run: npm run mcp:check
@@ -93,6 +94,8 @@ jobs:
   browser:
     name: Browser contracts
     runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: "0"
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

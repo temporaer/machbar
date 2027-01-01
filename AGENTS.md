@@ -238,9 +238,18 @@ This repository is set up for an autonomous verify-until-green agent loop.
 
 - Verify everything with a single command: `bash scripts/verify.sh`. It runs the
   Node checks (`npm run verify`: architecture, shared build, typecheck, tests,
-  build) followed by `python -m pytest`. No external server is needed; cross-runtime tests start their own isolated API.
-- Dependencies are installed once by `scripts/codex-setup.sh` during the
-  network-enabled setup phase; the loop itself runs offline.
+  build) followed by `.venv`'s `python -m pytest`. No external server is needed; cross-runtime tests start their own isolated API.
+- Copilot setup and Codex's network-enabled setup both run
+  `bash scripts/codex-setup.sh`: Node 22/npm 10+, Python 3.13 (`MACHBAR_PYTHON`
+  may select its executable), locked npm dependencies, shared build, pinned
+  Python requirements in `.venv`, and Chromium with OS dependencies.
+  Unsupported runtimes fail before installation; configure the host first.
+- In each fresh worker shell, run `source scripts/agent-env.sh` before focused
+  Python or browser commands. `verify.sh` and `bash scripts/agent-smoke.sh`
+  select this environment themselves. Smoke checks import shared from an API
+  workspace, import the Python test stack and actually launch Chromium.
+  Do not reinstall dependencies on every focused test; the loop stays offline.
+  See `docs/loop-engineering.md` for owner configuration and handoff limits.
 - Network/loopback tests are skipped under `CODEX_SANDBOX_NETWORK_DISABLED` and
   are covered by CI instead; do not try to make them pass in the sandbox.
 - Definition of Done: all of `scripts/verify.sh` passes AND a PR is open.

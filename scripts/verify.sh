@@ -7,5 +7,7 @@ set -euo pipefail
 # contracts self-start a disposable built API on loopback (skipped offline).
 # Playwright uses a separate disposable server in the parallel browser CI job.
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source scripts/agent-env.sh
 npm run verify
 python -m pytest

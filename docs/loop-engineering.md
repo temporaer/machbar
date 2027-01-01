@@ -15,11 +15,73 @@ Two halves make it work: a local/CI verifier that the project owns, and an
   `pytest-homeassistant-custom-component` harness. The Python cross-runtime tests additionally self-start a disposable built Node
   API over loopback. Playwright self-starts a separate disposable API using
   `playwright.config.ts` and runs in its own parallel CI job.
-- `scripts/codex-setup.sh` installs everything the offline loop needs
-  (`npm ci`, then the Python test requirements). It is idempotent.
+- `scripts/codex-setup.sh` is the common network-enabled bootstrap for Codex
+  and `.github/workflows/copilot-setup-steps.yml`. It checks Node 22/npm 10+
+  and Python 3.13, runs `npm ci`, builds shared, installs `requirements-test.txt`
+  in `.venv`, and installs Playwright Chromium with OS dependencies. It ends
+  with real workspace/Python imports and a headless Chromium launch.
+  Re-running it is safe; do not run it inside every focused test.
 - Tests that need a real loopback socket (e.g. the MCP OAuth JWKS server) are
   skipped under `CODEX_SANDBOX_NETWORK_DISABLED=1` and are covered by CI
   instead. Do not try to make them pass inside the offline sandbox.
+
+### Agent setup and execution handoff
+
+From the repository root during **network-enabled setup**:
+
+```bash
+bash scripts/codex-setup.sh
+```
+
+The host must supply Node 22, npm 10+ and Python 3.13 before this command.
+Copilot selects them using the existing setup-node/setup-python Actions.
+For an owner-controlled Codex environment, select Node 22 and Python 3.13 in
+that environment's supported runtime/image settings, and set its setup command
+to `bash scripts/codex-setup.sh`. If Python is not named `python3.13`, set
+`MACHBAR_PYTHON` to the absolute Python 3.13 executable in the setup environment.
+The script does not install a runtime provider or downgrade the pinned HA
+dependencies to accommodate Python 3.12. If that host cannot provide Python
+3.13, or cannot install Playwright's Linux system dependencies (root/sudo), the
+owner must supply a compatible image; setup fails rather than declaring ready.
+No live environment settings or authentication are changed by repository setup.
+
+In **each fresh execution shell**, from the repository root:
+
+```bash
+source scripts/agent-env.sh
+bash scripts/agent-smoke.sh
+npm test -w @machbar/api -- tests/agenda.test.ts
+python -m pytest tests/test_calendar_bridge.py
+```
+
+Then use `bash scripts/verify.sh` for the full Node/Python loop and
+`npm run build && npm run test:e2e` for desktop/mobile Chromium contracts when
+loopback is allowed. `verify.sh` and `agent-smoke.sh` source the environment
+themselves, even when invoked by absolute path from another directory. Neither
+installs dependencies or downloads browsers. `npm run test:bootstrap` tests
+runtime rejection, fail-fast installation and fresh-shell selection using
+temporary command fixtures; these do not substitute for the real smoke check.
+
+`.venv` selects the actual Python used by tests, independent of ambient
+`python`. `PLAYWRIGHT_BROWSERS_PATH=0` keeps Chromium inside the installed
+Playwright package under `node_modules`, avoiding a setup-user HOME cache
+handoff. Preserve the checkout location, `.venv`, `node_modules` (including its
+browser), generated shared `dist`, and the host's Node/Python runtimes and OS
+libraries into execution. Venvs are not portable between different paths/images.
+All generated artifacts remain ignored; none are committed.
+
+The Copilot workflow persists the venv PATH and browser selection using
+`GITHUB_PATH`/`GITHUB_ENV`, checks that a subsequent step selects that Python,
+smoke-tests with a different HOME, and runs focused real API/Python tests.
+Normal CI retains its independent Node/Python and desktop/mobile lanes; the
+browser lane also uses the repository-local browser. These verify their runners,
+not a separate owner-controlled agent. Setup-shell PATH/exports and Actions caches alone do
+not prove they reached an offline worker. A separate worker must source the
+environment and pass the real smoke check there. If a platform does not
+preserve these files/runtimes, the owner must configure its supported setup
+handoff or image and rerun smoke in execution; a successful hosted setup is
+not evidence that all agent environments are fixed. The setup workflow only
+becomes automatic for Copilot once merged onto the default branch.
 
 ## Test execution
 
