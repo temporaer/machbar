@@ -127,7 +127,12 @@ function useTaskActionsState() {
   const runTransition = useCallback((task: Pick<Task, "id">, mutate: () => Promise<Task>, throwOnError = false) =>
     run({ id: task.id, mutate, throwOnError }), [run]);
   const retireAttempt = useCallback((attempt: DecisionAttempt, preserveFeedback = false) => {
-    if (!preserveFeedback) attempt.feedbackRetired = true;
+    if (preserveFeedback && attempt.inFlight) {
+      attempt.superseded = true;
+      if (attempt.published) setDecisions(current => current.filter(item => item !== attempt));
+      return;
+    }
+    attempt.feedbackRetired = true;
     if (attempts.current.delete(attempt) && attempt.published) {
       setDecisions(current => current.filter(item => item !== attempt));
     }
@@ -139,12 +144,7 @@ function useTaskActionsState() {
       if (older === decision) break;
       if (older.decisionOwner === decision.decisionOwner &&
         older.commandEligibility?.id === decision.commandEligibility?.id) {
-        if (older.inFlight && older.task.id !== decision.task.id) {
-          older.superseded = true;
-          if (older.published) setDecisions(current => current.filter(item => item !== older));
-        } else {
-          retireAttempt(older);
-        }
+        retireAttempt(older, older.task.id !== decision.task.id);
       }
     }
     feedback.clearError(decision.task.id);
@@ -343,6 +343,7 @@ export function useTaskActions() {
   const reconcileDecisions = useCallback((lookup: (id: number) => Task | undefined) =>
     retireMatching(attempt => {
       if (!owns(attempt)) return false;
+      if (attempt.commandEligibility?.active === false && attempt.commandEligibility.feedbackActive === true) return false;
       const current = lookup(attempt.task.id);
       return !current || !sameDecisionTree(attempt.task, current);
     }), [owns, retireMatching]);

@@ -268,6 +268,59 @@ describe("server-confirmed task sequence contract", () => {
     expect(result.current.pendingTask).toBe(replacement);
   });
 
+  it("retires preserved success feedback if task access is lost after an ordinary read failure", async () => {
+    const task = makeTask({ id: 92 });
+    const scope = { id: Symbol("view"), active: true, feedbackActive: true };
+    const owner = Symbol("source-view");
+    const observer = { pendingMessage: "Pending", onCommitted: vi.fn() };
+    function scopedWrapper({ children }: { children: ReactNode }) {
+      return <LocaleProvider initialLocale="de"><RefreshProvider><TaskActionsProvider>
+        <TaskCommandEligibilityProvider scope={scope}>
+          <CompletionFeedbackOwnerProvider owner={owner}>{children}</CompletionFeedbackOwnerProvider>
+        </TaskCommandEligibilityProvider>
+      </TaskActionsProvider></RefreshProvider></LocaleProvider>;
+    }
+    let confirm!: (value: typeof task) => void;
+    mockedApi.cancelTask.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper: scopedWrapper });
+    result.current.registerCompletionFeedback(owner, observer);
+    act(() => result.current.requestCancel(task));
+    act(() => { scope.active = false; result.current.retirePendingDecisions(scope); });
+    act(() => result.current.retirePendingDecisions(scope, task.id));
+    scope.active = true;
+    await act(async () => confirm({ ...task, revision: task.revision + 1, status: "cancelled" }));
+    expect(observer.onCommitted).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("requalifies a held write after a temporary read failure, tree changed: %s", async changed => {
+    const task = makeTask({ id: 93 });
+    const scope = { id: Symbol("view"), active: true, feedbackActive: true };
+    const owner = Symbol("source-view");
+    const observer = { pendingMessage: "Pending", onCommitted: vi.fn() };
+    function scopedWrapper({ children }: { children: ReactNode }) {
+      return <LocaleProvider initialLocale="de"><RefreshProvider><TaskActionsProvider>
+        <TaskCommandEligibilityProvider scope={scope}>
+          <CompletionFeedbackOwnerProvider owner={owner}>{children}</CompletionFeedbackOwnerProvider>
+        </TaskCommandEligibilityProvider>
+      </TaskActionsProvider></RefreshProvider></LocaleProvider>;
+    }
+    let confirm!: (value: typeof task) => void;
+    mockedApi.cancelTask.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper: scopedWrapper });
+    result.current.registerCompletionFeedback(owner, observer);
+    act(() => result.current.requestCancel(task));
+    act(() => {
+      scope.active = false;
+      result.current.retirePendingDecisions(scope);
+      result.current.reconcileDecisions(() => undefined);
+    });
+    scope.active = true;
+    act(() => result.current.reconcileDecisions(() =>
+      changed ? { ...task, revision: task.revision + 1 } : task));
+    await act(async () => confirm({ ...task, revision: task.revision + 1, status: "cancelled" }));
+    expect(observer.onCommitted).toHaveBeenCalledTimes(changed ? 0 : 1);
+  });
+
   it("keeps a duplicated policy choice from ending the original write lifetime", async () => {
     const first = makeTask({ id: 82, children: [makeTask({ id: 83 })] });
     const replacement = makeTask({ id: 84, children: [makeTask({ id: 85 })] });
