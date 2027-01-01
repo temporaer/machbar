@@ -199,6 +199,7 @@ describe("server-confirmed compiled task rows", () => {
 
     expect(within(dialog).getByText(second.title)).toBeVisible();
     expect(within(dialog).queryByText(first.title)).not.toBeInTheDocument();
+    expect(within(firstRow).queryByText("Policy required")).not.toBeInTheDocument();
     expect(mockedApi.completeTask).toHaveBeenCalledTimes(2);
   });
 

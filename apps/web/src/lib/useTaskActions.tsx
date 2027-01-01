@@ -28,6 +28,8 @@ interface DecisionAttempt {
   completionFeedbackOwner: CompletionFeedbackOwner | undefined;
   decisionOwner: symbol | null;
   published: boolean;
+  inFlight: boolean;
+  superseded: boolean;
 }
 type WithoutExpectedRevision<T> = T extends unknown ? Omit<T, "expectedRevision"> : never;
 
@@ -135,7 +137,12 @@ function useTaskActionsState() {
       if (older === decision) break;
       if (older.decisionOwner === decision.decisionOwner &&
         older.commandEligibility?.id === decision.commandEligibility?.id) {
-        retireAttempt(older);
+        if (older.inFlight && older.task.id !== decision.task.id) {
+          older.superseded = true;
+          if (older.published) setDecisions(current => current.filter(item => item !== older));
+        } else {
+          retireAttempt(older);
+        }
       }
     }
     feedback.clearError(decision.task.id);
@@ -194,13 +201,14 @@ function useTaskActionsState() {
     attempt: DecisionAttempt, policy?: ChildPolicy, throwOnError = false,
   ) => {
     const { task, action, completionFeedbackOwner, commandEligibility, inlineCompletion, criteriaToCheck } = attempt;
-    if (attempt.published && !attempts.current.has(attempt)) return;
+    if (attempt.inFlight || attempt.superseded || (attempt.published && !attempts.current.has(attempt))) return;
     attempts.current.add(attempt);
+    attempt.inFlight = true;
     const onError = (error: unknown) => {
       if (!attempts.current.has(attempt) || commandEligibility?.active === false) return true;
-      if (policy === undefined && isDescendantsPolicyRequired(error, task.id, action)) {
-        publishDecision(attempt);
-        return true;
+      if (isDescendantsPolicyRequired(error, task.id, action)) {
+        if (policy === undefined && !attempt.superseded) publishDecision(attempt);
+        if (policy === undefined || attempt.superseded) return true;
       }
       if (isReadAccessError(error) || isStaleWriteConflict(error)) retireAttempt(attempt);
       return false;
@@ -216,7 +224,8 @@ function useTaskActionsState() {
       if (result !== undefined) retireAttempt(attempt);
       return result;
     } finally {
-      if (!attempt.published || commandEligibility?.active === false) retireAttempt(attempt);
+      attempt.inFlight = false;
+      if (!attempt.published || attempt.superseded || commandEligibility?.active === false) retireAttempt(attempt);
     }
   }, [publishDecision, retireAttempt, runLifecycle]);
   const reopen = useCallback((
@@ -333,6 +342,7 @@ export function useTaskActions() {
     }), [owns, retireMatching]);
   const intent = useCallback((task: Task, action: PendingAction, criteriaToCheck?: number[]): DecisionAttempt => ({
     task, action, criteriaToCheck: criteriaToCheck?.slice(), decisionOwner, inlineCompletion: false, published: false,
+    inFlight: false, superseded: false,
     commandEligibility: commandEligibility ?? undefined, completionFeedbackOwner: completionFeedbackOwner ?? undefined,
   }), [commandEligibility, completionFeedbackOwner, decisionOwner]);
   const requestToggle = useCallback(

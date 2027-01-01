@@ -115,6 +115,35 @@ describe("TodayPage", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["complete", "cancel"] as const)("keeps %s failure on its Today row when another decision opens", async action => {
+    const first = makeTask({ id: 9601, title: "Independent Today task" });
+    const second = makeTask({ id: 9602, title: "Today decision", children: [
+      makeTask({ id: 9603, parentTaskId: 9602 }),
+    ] });
+    mockedApi.getAgenda.mockResolvedValue({ ...makeEmptyAgenda(), planned: [first, second] });
+    let reject!: (error: Error) => void;
+    mockedApi[action === "complete" ? "completeTask" : "cancelTask"]
+      .mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    renderWithProviders(<TodayPage />);
+    const row = (await screen.findByText(first.title)).closest("li")!;
+    if (action === "complete") {
+      fireEvent.click(within(row).getByRole("button", { name: "Erledigt" }));
+    } else {
+      const content = row.querySelector(".task-row-content")!;
+      fireEvent.pointerDown(content, { clientX: 0, pointerId: 1 });
+      fireEvent.pointerMove(content, { clientX: 140, pointerId: 1 });
+      fireEvent.pointerUp(content, { clientX: 140, pointerId: 1 });
+      fireEvent.click(within(row).getByRole("button", { name: "Verworfen" }));
+    }
+    const otherRow = screen.getByText(second.title).closest("li")!;
+    fireEvent.click(otherRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const dialog = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await act(async () => reject(new Error("Independent Today failure")));
+    expect(within(row).getByText("Independent Today failure")).toBeVisible();
+    expect(within(dialog).getByText(second.title)).toBeVisible();
+    expect(within(dialog).queryByText("Independent Today failure")).not.toBeInTheDocument();
+  });
+
   it("labels parked and privacy-uncertain deadline tasks without hiding their detail path", async () => {
     mockedApi.getAgenda.mockResolvedValue({
       ...makeEmptyAgenda(),

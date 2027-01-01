@@ -138,7 +138,7 @@ describe("server-confirmed task sequence contract", () => {
       expect(other.onCommitted).not.toHaveBeenCalled();
   });
 
-  it.each(["complete", "cancel"] as const)("suppresses a retired %s request's network failure", async action => {
+  it.each(["complete", "cancel"] as const)("retains an independent %s request's network failure after prompt replacement", async action => {
     const initial = makeTask({ id: 81 });
     const replacement = makeTask({ id: 82, children: [makeTask({ id: 83 })] });
     const { result } = renderHook(() => useTaskActions(), { wrapper });
@@ -148,7 +148,7 @@ describe("server-confirmed task sequence contract", () => {
     act(() => action === "cancel" ? result.current.requestCancel(initial) : result.current.requestToggle(initial));
     act(() => result.current.requestToggle(replacement));
     await act(async () => reject(new Error("Expired")));
-    expect(result.current.errors[initial.id]).toBeUndefined();
+    expect(result.current.errors[initial.id]).toBe("Expired");
     expect(result.current.pendingTask).toBe(replacement);
   });
 
@@ -164,7 +164,7 @@ describe("server-confirmed task sequence contract", () => {
     expect(result.current.errors[task.id]).toBeUndefined();
   });
 
-  it("does not apply an old continuation failure to a replacement decision", async () => {
+  it("keeps an independent stale-write failure on its task, not the replacement decision", async () => {
     const first = makeTask({ id: 70, children: [makeTask({ id: 71 })] });
     const replacement = makeTask({ id: 72, children: [makeTask({ id: 73 })] });
     let reject!: (error: Error) => void;
@@ -179,7 +179,77 @@ describe("server-confirmed task sequence contract", () => {
       await oldWrite;
     });
     expect(result.current.pendingTask).toBe(replacement);
+    expect(result.current.errors[first.id]).toBeTruthy();
+    expect(result.current.errors[replacement.id]).toBeUndefined();
+  });
+
+  it("retires superseded feedback when the original tree changes even if it later returns", async () => {
+    const first = makeTask({ id: 74 });
+    const replacement = makeTask({ id: 75, children: [makeTask({ id: 76 })] });
+    let reject!: (error: Error) => void;
+    mockedApi.completeTask.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper });
+    act(() => result.current.requestToggle(first));
+    act(() => result.current.requestToggle(replacement));
+    act(() => result.current.reconcileDecisions(id =>
+      id === first.id ? { ...first, revision: first.revision + 1 } : replacement));
+    act(() => result.current.reconcileDecisions(id => id === first.id ? first : replacement));
+    await act(async () => reject(new Error("Expired tree")));
     expect(result.current.errors[first.id]).toBeUndefined();
+    expect(result.current.pendingTask).toBe(replacement);
+  });
+
+  it("does not apply an old request failure to a replacement decision for the same task", async () => {
+    const first = makeTask({ id: 77 });
+    const replacement = { ...first, children: [makeTask({ id: 78 })] };
+    let reject!: (error: Error) => void;
+    mockedApi.completeTask.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper });
+    act(() => result.current.requestToggle(first));
+    act(() => result.current.requestToggle(replacement));
+    await act(async () => reject(new Error("Expired request")));
+    expect(result.current.errors[first.id]).toBeUndefined();
+    expect(result.current.pendingTask).toBe(replacement);
+  });
+
+  it("retires superseded write feedback when the originating scope is retired", async () => {
+    const first = makeTask({ id: 79 });
+    const replacement = makeTask({ id: 80, children: [makeTask({ id: 81 })] });
+    const scope = { id: Symbol("view"), active: true };
+    function scopedWrapper({ children }: { children: ReactNode }) {
+      return <LocaleProvider initialLocale="de"><RefreshProvider><TaskActionsProvider>
+        <TaskCommandEligibilityProvider scope={scope}>{children}</TaskCommandEligibilityProvider>
+      </TaskActionsProvider></RefreshProvider></LocaleProvider>;
+    }
+    let reject!: (error: Error) => void;
+    mockedApi.cancelTask.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper: scopedWrapper });
+    act(() => result.current.requestCancel(first));
+    act(() => result.current.requestToggle(replacement));
+    act(() => { scope.active = false; result.current.retirePendingDecisions(scope); });
+    scope.active = true;
+    await act(async () => reject(new Error("Retired scope")));
+    expect(result.current.errors[first.id]).toBeUndefined();
+    expect(result.current.pendingTask).toBeNull();
+  });
+
+  it("keeps a duplicated policy choice from ending the original write lifetime", async () => {
+    const first = makeTask({ id: 82, children: [makeTask({ id: 83 })] });
+    const replacement = makeTask({ id: 84, children: [makeTask({ id: 85 })] });
+    let reject!: (error: Error) => void;
+    mockedApi.completeTask.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper });
+    act(() => result.current.requestToggle(first));
+    let write!: Promise<unknown>;
+    act(() => {
+      write = result.current.resolvePolicy("leave_open");
+      void result.current.resolvePolicy("leave_open");
+      result.current.requestToggle(replacement);
+    });
+    await act(async () => { reject(new Error("Policy write failed")); await write; });
+    expect(mockedApi.completeTask).toHaveBeenCalledOnce();
+    expect(result.current.errors[first.id]).toBe("Policy write failed");
+    expect(result.current.pendingTask).toBe(replacement);
   });
 
   it("does not confirm a rejected cancellation or leak a late status commit to a retired owner", async () => {

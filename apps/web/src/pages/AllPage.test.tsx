@@ -26,6 +26,7 @@ vi.mock("../lib/api", () => ({
     getProjects: vi.fn(),
     searchTasks: vi.fn(),
     completeTask: vi.fn(),
+    cancelTask: vi.fn(),
     getPaperlessStatus: vi.fn(),
   },
 }));
@@ -107,6 +108,36 @@ describe("AllPage", () => {
     });
   });
   afterEach(() => { vi.useRealTimers(); });
+
+  it.each(["complete", "cancel"] as const)("keeps %s failure on its All row when another decision opens", async action => {
+    const first = makeTask({ id: 9601, title: "Independent All task" });
+    const second = makeTask({ id: 9602, title: "All decision", children: [
+      makeTask({ id: 9603, parentTaskId: 9602 }),
+    ] });
+    mockedApi.getProjects.mockResolvedValue([]);
+    mockedApi.searchTasks.mockResolvedValue([first, second]);
+    let reject!: (error: Error) => void;
+    mockedApi[action === "complete" ? "completeTask" : "cancelTask"]
+      .mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    renderWithProviders(<AllPage />);
+    const row = (await screen.findByText(first.title)).closest("li")!;
+    if (action === "complete") {
+      fireEvent.click(within(row).getByRole("button", { name: "Erledigt" }));
+    } else {
+      const content = row.querySelector(".task-row-content")!;
+      fireEvent.pointerDown(content, { clientX: 0, pointerId: 1 });
+      fireEvent.pointerMove(content, { clientX: 140, pointerId: 1 });
+      fireEvent.pointerUp(content, { clientX: 140, pointerId: 1 });
+      fireEvent.click(within(row).getByRole("button", { name: "Verworfen" }));
+    }
+    const otherRow = screen.getByText(second.title).closest("li")!;
+    fireEvent.click(otherRow.querySelector<HTMLButtonElement>(".task-row-checkbox")!);
+    const dialog = await screen.findByRole("dialog", { name: "Diese Aufgabe hat offene Teilaufgaben." });
+    await act(async () => reject(new Error("Independent All failure")));
+    expect(within(row).getByText("Independent All failure")).toBeVisible();
+    expect(within(dialog).getByText(second.title)).toBeVisible();
+    expect(within(dialog).queryByText("Independent All failure")).not.toBeInTheDocument();
+  });
 
   it("keeps text search first in the inventory and waits for intentional focus", async () => {
     renderWithProviders(<AllPage />);
