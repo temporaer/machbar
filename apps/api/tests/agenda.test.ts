@@ -7,7 +7,8 @@ import {
 import { buildAgenda } from "../src/domain/agenda.js";
 import { Graph } from "../src/domain/graph.js";
 import { ChangeNotifier } from "../src/changeNotifier.js";
-import { closeTestContext, createTestContext, insertTestTask, type TestContext } from "./helpers.js";
+import * as schema from "../src/db/schema.js";
+import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
 const TEST_NOW = "2026-10-09T12:00:00+02:00";
 
@@ -343,6 +344,94 @@ describe("Heute agenda: query-derived planned + blocked revisit reminders", () =
 
     expect(await bucketsContaining("Machbar ohne Termin")).toEqual(["unscheduled"]);
   });
+
+  it.each(["project", "intermediate"] as const)(
+    "does not let a hidden %s change a visible project's next action",
+    async (hiddenShape) => {
+      const owner = (await ctx.app.inject({ method: "POST", url: "/api/members", payload: { name: "Owner" } })).json();
+      const other = (await ctx.app.inject({ method: "POST", url: "/api/members", payload: { name: "Other" } })).json();
+      const db = ctx.handle.db;
+      const project = insertTestProject(db, { title: "Visible project", status: "active", ownerMemberId: owner.id });
+      const task = insertTestTask(db, { title: "Visible action", projectId: project.id });
+      const hidden = hiddenShape === "project"
+        ? insertTestProject(db, { title: "Hidden project", parentId: task.id, status: "active", scope: "work", ownerMemberId: other.id })
+        : insertTestTask(db, { title: "Hidden intermediate", parentTaskId: task.id, scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit" });
+      if (hiddenShape === "intermediate") {
+        insertTestTask(db, { title: "Visible beyond hidden", parentTaskId: hidden.id });
+      }
+      const before = ctx.handle.sqlite.serialize();
+      const response = await ctx.app.inject({
+        method: "GET",
+        url: `/api/agenda/today?memberId=${owner.id}`,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().unscheduled).toContainEqual(expect.objectContaining({ id: task.id }));
+      expect(JSON.stringify(response.json())).not.toContain(hidden.title);
+      const graph = Graph.load(db, today, owner.id);
+      expect(graph.taskContainsUnfinishedWork(task.id)).toBe(false);
+      expect(graph.taskContainsOpenProject(task.id)).toBe(false);
+      const otherGraph = Graph.load(db, today, other.id);
+      expect(otherGraph.taskContainsUnfinishedWork(task.id)).toBe(true);
+      expect(otherGraph.taskContainsOpenProject(task.id)).toBe(hiddenShape === "project");
+      expect(ctx.handle.sqlite.serialize().equals(before)).toBe(true);
+    },
+  );
+
+  it.each(["household", "work"] as const)(
+    "keeps the visible open-project guard for a valid %s tree",
+    async (scope) => {
+      const owner = (await ctx.app.inject({ method: "POST", url: "/api/members", payload: { name: "Owner" } })).json();
+      const other = (await ctx.app.inject({ method: "POST", url: "/api/members", payload: { name: "Delegate" } })).json();
+      const db = ctx.handle.db;
+      const task = insertTestTask(db, {
+        title: "Containing action", taskKind: "action", scope,
+        ownerMemberId: owner.id, ownerInheritanceMode: "explicit",
+      });
+      insertTestProject(db, {
+        title: "Open child", parentId: task.id, status: "active", scope,
+        ownerMemberId: scope === "work" ? owner.id : other.id,
+      });
+      const before = ctx.handle.sqlite.serialize();
+      expect(Graph.load(db, today, owner.id).taskContainsOpenProject(task.id)).toBe(true);
+      const response = await ctx.app.inject({
+        method: "POST",
+        url: `/api/tasks/${task.id}/complete`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+        payload: { expectedRevision: task.revision, descendantsPolicy: "complete_children" },
+      });
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json().error.details.reason).toBe("project_descendants");
+      expect(ctx.handle.sqlite.serialize().equals(before)).toBe(true);
+    },
+  );
+
+  it.each(["actionable", "done"] as const)(
+    "does not reveal a hidden prerequisite's %s status through deferred next action",
+    async (status) => {
+      const owner = (await ctx.app.inject({ method: "POST", url: "/api/members", payload: { name: "Owner" } })).json();
+      const other = (await ctx.app.inject({ method: "POST", url: "/api/members", payload: { name: "Other" } })).json();
+      const db = ctx.handle.db;
+      const project = insertTestProject(db, { title: "Visible project", status: "active", ownerMemberId: owner.id });
+      const task = insertTestTask(db, {
+        title: "Deferred action", taskKind: "action", projectId: project.id, revisitAt: "2999-01-01T00:00:00.000Z",
+      });
+      const hidden = insertTestTask(db, {
+        title: "Hidden prerequisite", taskKind: "action", scope: "work", status,
+        ownerMemberId: other.id, ownerInheritanceMode: "explicit",
+      });
+      db.insert(schema.taskDependencies).values({ taskId: task.id, dependsOnTaskId: hidden.id }).run();
+      const before = ctx.handle.sqlite.serialize();
+      const response = await ctx.app.inject({
+        method: "GET",
+        url: `/api/projects/${project.id}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().deferredNextAction).toBeNull();
+      expect(JSON.stringify(response.json())).not.toContain(hidden.title);
+      expect(ctx.handle.sqlite.serialize().equals(before)).toBe(true);
+    },
+  );
 
   it("keeps reminder-only commitments in Today after re-clarification and honors work ownership", async () => {
     const ownerResponse = await ctx.app.inject({

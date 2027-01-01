@@ -2388,7 +2388,11 @@ Open projects block task ancestors from candidacy; completed, cancelled or
 archived project subtrees stop traversal. Its projection supplies the same
 open-project container IDs to `Graph.taskContainsOpenProject`, ordinary Today
 selection (including standalone tasks) and lifecycle guards. Child projects keep
-their own normal next-action lane. Task lifecycle descendant collection skips
+their own normal next-action lane. Viewer-scoped projections traverse only
+connected authorized rows, so hidden legacy branches cannot alter visible
+container facts or join visible descendants across an inaccessible edge.
+Dependency resolution retains its separate member-authorized scope.
+Task lifecycle descendant collection skips
 terminal project subtrees entirely, preserving their statuses, revisions and
 history while allowing the containing task to complete or cancel.
 

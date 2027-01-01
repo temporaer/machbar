@@ -49,6 +49,8 @@ export function getNextActionTaskIdsByProject(
 export function getNextActionTaskIdsByProjectProjection(
   db: Db,
   now = new Date().toISOString(),
+  visibleIds?: readonly number[],
+  resolvedTaskIds?: readonly number[],
 ): NextActionTaskIdsByProject {
   const rows = db.all<{
     project_id: number | null;
@@ -57,41 +59,45 @@ export function getNextActionTaskIdsByProjectProjection(
     key: string | null;
     descendant_id: number | null;
   }>(sql`
-    WITH RECURSIVE sortkey(task_id, project_id, key) AS (
+    WITH RECURSIVE visible_work_items AS NOT MATERIALIZED (
+      SELECT * FROM work_items
+      ${visibleIds === undefined ? sql`` : sql`WHERE id IN (SELECT value FROM json_each(${JSON.stringify(visibleIds)}))`}
+    ),
+    sortkey(task_id, project_id, key) AS (
       SELECT task.id, story.id, printf('%08d', task.position)
-      FROM work_items task
-      JOIN work_items story ON story.id = task.parent_id AND story.role = 'story'
+      FROM visible_work_items task
+      JOIN visible_work_items story ON story.id = task.parent_id AND story.role = 'story'
       WHERE task.role = 'task'
       UNION ALL
       SELECT task.id, sk.project_id, sk.key || '.' || printf('%08d', task.position)
-      FROM work_items task
+      FROM visible_work_items task
       JOIN sortkey sk ON task.parent_id = sk.task_id
       WHERE task.role = 'task'
     ),
     relevant_descendants(descendant_id, descendant_role, parent_id) AS (
       -- Only open actions and projects can affect the container projection.
       SELECT id, role, parent_id
-      FROM work_items
+      FROM visible_work_items
       WHERE role = 'task'
         AND COALESCE(task_kind, 'action') = 'action'
         AND status NOT IN ('done', 'cancelled')
       UNION ALL
       SELECT id, role, parent_id
-      FROM work_items
+      FROM visible_work_items
       WHERE role = 'story' AND archived_at IS NULL
         AND status NOT IN ('done', 'cancelled')
     ),
     ancestor_walk(node_id, descendant_id, descendant_role) AS (
       -- Walk upward from relevant descendants instead of materializing every
       -- task-to-descendant pair, including pairs in terminal or irrelevant branches.
-      SELECT parent_id, descendant_id, descendant_role
-      FROM relevant_descendants
-      WHERE parent_id IS NOT NULL
+      SELECT parent.id, descendant.descendant_id, descendant.descendant_role
+      FROM relevant_descendants descendant
+      JOIN visible_work_items parent ON parent.id = descendant.parent_id
       UNION ALL
       SELECT parent.id, walk.descendant_id, walk.descendant_role
       FROM ancestor_walk walk
-      JOIN work_items current ON current.id = walk.node_id
-      JOIN work_items parent ON parent.id = current.parent_id
+      JOIN visible_work_items current ON current.id = walk.node_id
+      JOIN visible_work_items parent ON parent.id = current.parent_id
       WHERE (
         current.role = 'task' AND parent.role IN ('task', 'story')
       ) OR (
@@ -104,20 +110,26 @@ export function getNextActionTaskIdsByProjectProjection(
       -- Each row is an open action and one of its task ancestors.
       SELECT walk.node_id AS task_id, walk.descendant_id
       FROM ancestor_walk walk
-      JOIN work_items ancestor ON ancestor.id = walk.node_id AND ancestor.role = 'task'
+      JOIN visible_work_items ancestor ON ancestor.id = walk.node_id AND ancestor.role = 'task'
       WHERE walk.descendant_role IN ('task', 'story')
     ),
     candidates AS (
       SELECT sk.task_id, sk.project_id, sk.key
       FROM sortkey sk
-      JOIN work_items t ON t.id = sk.task_id
+      JOIN visible_work_items t ON t.id = sk.task_id
       WHERE sk.project_id IS NOT NULL
         AND t.status = 'active'
         AND COALESCE(t.task_kind, 'action') = 'action'
         AND NOT EXISTS (
-          SELECT 1 FROM task_dependencies td
-          JOIN work_items dep ON dep.id = td.depends_on_task_id
-          WHERE td.task_id = t.id AND dep.status NOT IN ('done', 'cancelled')
+          ${resolvedTaskIds === undefined ? sql`
+            SELECT 1 FROM task_dependencies td
+            JOIN work_items dep ON dep.id = td.depends_on_task_id
+            WHERE td.task_id = t.id AND dep.status NOT IN ('done', 'cancelled')
+          ` : sql`
+            SELECT 1 FROM task_dependencies td
+            WHERE td.task_id = t.id
+              AND td.depends_on_task_id NOT IN (SELECT value FROM json_each(${JSON.stringify(resolvedTaskIds)}))
+          `}
         )
         AND NOT EXISTS (
           SELECT 1 FROM task_external_waits ew WHERE ew.task_id = t.id
@@ -134,13 +146,13 @@ export function getNextActionTaskIdsByProjectProjection(
          ELSE 'deferred'
         END AS availability
       FROM candidates c
-      JOIN work_items t ON t.id = c.task_id
+      JOIN visible_work_items t ON t.id = c.task_id
     )
     SELECT project_id, task_id, availability, key, NULL AS descendant_id FROM eligible
     UNION ALL
     SELECT NULL, walk.node_id, 'project_container', NULL, NULL
     FROM ancestor_walk walk
-    JOIN work_items ancestor ON ancestor.id = walk.node_id AND ancestor.role = 'task'
+    JOIN visible_work_items ancestor ON ancestor.id = walk.node_id AND ancestor.role = 'task'
     WHERE walk.descendant_role = 'story'
     GROUP BY walk.node_id
     UNION ALL

@@ -356,33 +356,9 @@ export class Graph {
   ): Graph {
     const startedAt = performance.now();
     // --- SQL/CTE-computed derivations (repo layer) ---------------------
-    // These run unrestricted (no viewer filtering): scope is uniform down
-    // an entire subtree by construction, so a task these CTEs compute a
-    // value for but that the viewer must not see is simply never looked
-    // up below — `rawTasks`/`rawProjects` (built from the viewer-filtered
-    // `workItemRows`) never include it.
     const effectiveOwners = getEffectiveOwners(db);
     const effectiveTagIdsByTask = getEffectiveTagIds(db);
     const effectiveContextIdsByTask = getEffectivePhysicalContextIds(db);
-    const nextActionProjection: NextActionTaskIdsByProject = includeProjectAnalysis
-      ? getNextActionTaskIdsByProjectProjection(db, now)
-      : {
-          available: new Map(),
-          ordered: new Map(),
-          openProjectContainers: new Set(),
-          unfinishedWorkContainers: new Set(),
-          unfinishedWorkDescendantsByContainer: new Map(),
-        };
-    const nextActionIdsByProject = nextActionProjection.available;
-    const graph = new Graph(
-      Date.parse(now),
-      new Map(),
-      nextActionIdsByProject,
-      nextActionProjection.ordered,
-      nextActionProjection.openProjectContainers,
-      nextActionProjection.unfinishedWorkContainers,
-      nextActionProjection.unfinishedWorkDescendantsByContainer,
-    );
 
     // --- ordinary CRUD reads (plain Drizzle query builder) --------------
     // Single funnel point for the "work" scope's owner-only invariant: a
@@ -411,6 +387,30 @@ export class Graph {
       ? authorizedRows
       : authorizedRows.filter((row) => row.scope === viewerScope);
     const visibleIds = new Set(workItemRows.map((row) => row.id));
+    const nextActionProjection: NextActionTaskIdsByProject = includeProjectAnalysis
+      ? getNextActionTaskIdsByProjectProjection(
+          db,
+          now,
+          restrictToViewer || viewerScope !== undefined ? [...visibleIds] : undefined,
+          restrictToViewer ? [...resolvedTaskIds] : undefined,
+        )
+      : {
+          available: new Map(),
+          ordered: new Map(),
+          openProjectContainers: new Set(),
+          unfinishedWorkContainers: new Set(),
+          unfinishedWorkDescendantsByContainer: new Map(),
+        };
+    const nextActionIdsByProject = nextActionProjection.available;
+    const graph = new Graph(
+      Date.parse(now),
+      new Map(),
+      nextActionIdsByProject,
+      nextActionProjection.ordered,
+      nextActionProjection.openProjectContainers,
+      nextActionProjection.unfinishedWorkContainers,
+      nextActionProjection.unfinishedWorkDescendantsByContainer,
+    );
     // A visible task behind an invisible edge is not a branch of the
     // visible project above it, even if SQL finds that project by ancestry.
     const hiddenIds = allWorkItemRows.filter((row) => !visibleIds.has(row.id)).map((row) => row.id);
