@@ -77,6 +77,9 @@ interface TextFieldsSnapshot {
 type TextExit = {
   run: () => void;
   cancel?: () => void;
+  acceptReceipt?: (receipt: TaskDetailEditReceipt) => boolean;
+  expectedRevision?: () => number;
+  current?: () => boolean;
 };
 
 function DetailExitGuard({
@@ -86,13 +89,15 @@ function DetailExitGuard({
   pending,
   setPending,
   finish,
+  isPending,
 }: {
   textSaving: boolean;
-  saveText: () => Promise<boolean>;
+  saveText: (pending: TextExit) => Promise<boolean>;
   discardText: () => void;
   pending: TextExit | null;
   setPending: (pending: TextExit | null) => void;
   finish: (pending: TextExit) => void;
+  isPending: (pending: TextExit) => boolean;
 }) {
   const strings = useStrings();
   const [savingExit, setSavingExit] = useState(false);
@@ -103,8 +108,9 @@ function DetailExitGuard({
     return () => { mounted.current = false; };
   }, []);
   const cancelExit = () => {
+    if (!pending || !isPending(pending)) return;
     setSaveFailed(false);
-    pending?.cancel?.();
+    pending.cancel?.();
     setPending(null);
   };
   const stay = () => {
@@ -119,18 +125,22 @@ function DetailExitGuard({
       <div className="row">
         <button type="button" className="btn" disabled={savingExit || textSaving} onClick={stay}>{strings.cancel}</button>
         <button type="button" className="btn" disabled={savingExit || textSaving} onClick={() => {
+          if (!isPending(pending) || pending.current?.() === false) return;
           discardText();
           finish(pending);
         }}>{strings.discard}</button>
         <button type="button" className="btn btn-primary" disabled={savingExit || textSaving} onClick={() => {
           setSavingExit(true);
           setSaveFailed(false);
-          void saveText().then((saved) => {
-            if (!mounted.current) return;
+          void saveText(pending).then((saved) => {
+            if (!mounted.current || !isPending(pending)) return;
             if (saved) finish(pending);
+            else if (pending.acceptReceipt) setPending(null);
             else setSaveFailed(true);
           }).catch(() => {
-            if (mounted.current) setSaveFailed(true);
+            if (!mounted.current || !isPending(pending)) return;
+            if (pending.acceptReceipt) setPending(null);
+            else setSaveFailed(true);
           }).finally(() => { if (mounted.current) setSavingExit(false); });
         }}>{strings.save}</button>
       </div>
@@ -193,6 +203,7 @@ function TaskDetailSheetContent() {
     updateTextExit(version => version + 1);
   }, []);
   const finishTextExit = (pending: TextExit) => {
+    if (textExit.current !== pending || pending.current?.() === false) return;
     setTextExit(null);
     pending.run();
   };
@@ -512,16 +523,18 @@ function TaskDetailSheetContent() {
   const contentDirty = titleDirty || notesDirty;
   const pendingTextExit = textExit.current;
   const guardEnabled = openTaskId !== null && (attachmentPending || contentDirty || savingTextFields || !!pendingTextExit);
+  const requestTextExit = (proceed: () => void, cancel: () => void, preserveText?: boolean, intent?: TextExit) => {
+    if (attachmentPending || textExit.current || detailEditSession.retired) {
+      if (textExit.current?.acceptReceipt) setTextExit(null);
+      cancel();
+    } else if (savingTextFields || (contentDirty && !preserveText)) {
+      setTextExit(intent ?? { run: proceed, cancel });
+    } else {
+      proceed();
+    }
+  };
   useTaskWorkflowNavigationGuard("detail", !detailEditSession.retired && (attachmentPending || contentDirty || savingTextFields),
-    (proceed, cancel, preserveText) => {
-      if (attachmentPending || textExit.current || detailEditSession.retired) {
-        cancel();
-      } else if (savingTextFields || (contentDirty && !preserveText)) {
-        setTextExit({ run: proceed, cancel });
-      } else {
-        proceed();
-      }
-    }, guardEnabled, `${taskWorkflow.detailOpeningId}:${openTaskId}`);
+    requestTextExit, guardEnabled, `${taskWorkflow.detailOpeningId}:${openTaskId}`);
   useLayoutEffect(() => {
     if (detailEditSession.retired && pendingTextExit) {
       pendingTextExit.cancel?.();
@@ -541,12 +554,13 @@ function TaskDetailSheetContent() {
       ? textFieldsSnapshot(latest) : null;
   };
 
-  const saveContentField = async (field: "title" | "notes"): Promise<TaskDetailEditReceipt | null> => {
+  const saveContentField = async (field: "title" | "notes", requiredRevision?: number): Promise<TaskDetailEditReceipt | null> => {
     if (!task || savingTextFields) return null;
     if (detailEditSession.retired) return null;
     if (textConflictState(field) !== null) {
       if (!detailEditSession.recoverDraft(field, taskRead?.textConflicts, task.revision, task[field])) return null;
     }
+    if (requiredRevision !== undefined && detailEditSession.revisionForDraft(field) !== requiredRevision) return null;
     const value = field === "title" ? titleDraft.trim() : notesDraft;
     if (field === "title" && !value) return null;
     const dirty = field === "title" ? titleDirty : notesDirty;
@@ -632,13 +646,27 @@ function TaskDetailSheetContent() {
     detailEditSession.endDraft("notes");
     setNotesEditing(false);
   };
-  const saveTextFieldsForExit = async () => {
+  const saveTextFieldsForExit = async (pending: TextExit) => {
+    const save = async (field: "title" | "notes") => {
+      if (textExit.current !== pending || pending.current?.() === false) return false;
+      const expected = pending.expectedRevision?.();
+      if (expected !== undefined && (currentTaskRef.current?.revision ?? Infinity) > expected) return false;
+      const receipt = await saveContentField(field, expected);
+      return textExit.current === pending && pending.current?.() !== false && !!receipt &&
+        (pending.acceptReceipt?.(receipt) ?? true);
+    };
     if (titleDirty) {
-      if (!await saveContentField("title")) return false;
+      if (!await save("title")) {
+        if (pending.acceptReceipt && pending.current?.() !== false) setSaveError(current => current ?? strings.detailExitSaveFailed);
+        return false;
+      }
       setTitleEditing(false);
     }
     if (notesDirty) {
-      if (!await saveContentField("notes")) return false;
+      if (!await save("notes")) {
+        if (pending.acceptReceipt && pending.current?.() !== false) setSaveError(current => current ?? strings.detailExitSaveFailed);
+        return false;
+      }
       setNotesEditing(false);
     }
     return true;
@@ -657,35 +685,56 @@ function TaskDetailSheetContent() {
   };
 
   const taskMutationPending = task ? taskActions.isPending(task.id) : false;
-  const classificationDisabled = readOnlyInspection || contentDirty ||
+  const directClassificationDisabled = readOnlyInspection || attachmentPending || !!pendingTextExit ||
     savingTextFields || taskMutationPending || detailEditSession.retired || deleting;
-  const classifyCapture = async (status: "actionable" | "someday") => {
-    if (!task || classificationDisabled) return;
+  const classificationDisabled = directClassificationDisabled || contentDirty;
+  const classifyCapture = (status: "actionable" | "someday") => {
+    if (!task || directClassificationDisabled) return;
     const session = detailEditSession.begin();
     if (!session) return;
     const opening = contentOpeningRef.current;
     const detailOpening = taskWorkflow.detailOpeningId;
+    const memberId = currentMemberId;
+    let revision = contentDirty ? task.revision : session.revision;
     const isCurrent = () => opening === contentOpeningRef.current &&
       detailOpening === currentDetailOpeningRef.current &&
+      currentTaskIdRef.current === task.id && currentMemberIdRef.current === memberId &&
       detailEditSessionRef.current?.sessionId === session.sessionId &&
       !detailEditSessionRef.current.retired;
-    setSaveError(null);
-    try {
-      const classificationTask = { ...task, revision: session.revision };
-      const updated =
-        status === "actionable"
-          ? await taskActions.clarify(classificationTask)
-          : await taskActions.setStatus(classificationTask, "someday");
-      if (!updated || !isCurrent()) return;
-      finishClassification();
-    } catch (err) {
+    const run = async () => {
       if (!isCurrent()) return;
-      if (isStaleWriteConflict(err)) {
-        bump();
-        reload();
+      setSaveError(null);
+      try {
+        const classificationTask = { ...task, revision };
+        const updated =
+          status === "actionable"
+            ? await taskActions.clarify(classificationTask)
+            : await taskActions.setStatus(classificationTask, "someday");
+        if (!updated || !isCurrent()) return;
+        finishClassification();
+      } catch (err) {
+        if (!isCurrent()) return;
+        if (isStaleWriteConflict(err)) {
+          bump();
+          reload();
+        }
+        setSaveError(localizedErrorMessage(err, strings));
       }
-      setSaveError(localizedErrorMessage(err, strings));
-    }
+    };
+    const proceed = () => { void run(); };
+    requestTextExit(proceed, () => {}, false, {
+      run: proceed,
+      current: isCurrent,
+      expectedRevision: () => revision,
+      acceptReceipt: receipt => {
+        if (receipt.sessionId !== session.sessionId || receipt.taskId !== task.id ||
+          receipt.openingId !== (detailOpening ?? 0) || receipt.expectedRevision !== revision ||
+          receipt.revision < revision || receipt.revision > revision + 1 ||
+          (currentTaskRef.current?.revision ?? Infinity) > receipt.revision) return false;
+        revision = receipt.revision;
+        return true;
+      },
+    });
   };
 
   const isReference = task?.kind === "reference";
@@ -1103,7 +1152,7 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn btn-primary capture-shape-action"
-                disabled={classificationDisabled}
+                disabled={directClassificationDisabled}
                 onClick={() => void classifyCapture("actionable")}
               >
                 {strings.classifyAsAction}
@@ -1119,7 +1168,7 @@ function TaskDetailSheetContent() {
               <button
                 type="button"
                 className="btn capture-shape-action"
-                disabled={classificationDisabled}
+                disabled={directClassificationDisabled}
                 onClick={() => void classifyCapture("someday")}
               >
                 {strings.classifyAsSomeday}
@@ -1536,7 +1585,7 @@ function TaskDetailSheetContent() {
     {(attachmentPending || contentDirty || savingTextFields || pendingTextExit) ? (
       <DetailExitGuard textSaving={savingTextFields} saveText={saveTextFieldsForExit}
         discardText={discardTextFieldsForExit} pending={pendingTextExit}
-        setPending={setTextExit} finish={finishTextExit} />
+        setPending={setTextExit} finish={finishTextExit} isPending={pending => textExit.current === pending} />
     ) : null}
 
     </>

@@ -416,6 +416,316 @@ describe("TaskDetailSheet", () => {
     await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, latest.revision));
   });
 
+  it.each(["actionable", "someday"] as const)("saves both drafts before classifying %s using contiguous receipts", async status => {
+    let task = makeTask({ id: 530, title: "Original", notes: "Notes", status: "captured", revision: 1 });
+    mockedApi.getTask.mockImplementation(async () => task);
+    mockedApi.updateTask.mockImplementation(async (_id, patch) => {
+      task = { ...task, ...("title" in patch ? { title: patch.title! } : {}),
+        ...("notes" in patch ? { notes: patch.notes! } : {}), revision: task.revision + 1 };
+      return task;
+    });
+    mockedApi.clarifyTask.mockImplementation(async () => ({ ...task, status: "actionable", revision: 4 }));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    setMarkdownValue(await openNotesEditor(), "Draft notes");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(status === "someday" ? 3 : 2));
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(1, task.id, { title: "Original draft", expectedRevision: 1 });
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, { notes: "Draft notes", expectedRevision: 2 });
+    if (status === "actionable") expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, 3);
+    else expect(mockedApi.updateTask).toHaveBeenNthCalledWith(3, task.id, { status: "someday", expectedRevision: 3 });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.taskDetails })).not.toBeInTheDocument());
+  });
+
+  it.each(["actionable", "someday"] as const)("offers Stay and Discard for dirty %s classification", async status => {
+    const task = makeTask({ id: 531, title: "Original", notes: "Notes", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.clarifyTask.mockResolvedValue({ ...task, status: "actionable", revision: 2 });
+    mockedApi.updateTask.mockResolvedValue({ ...task, status: "someday", revision: 2 });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " draft");
+    const classify = screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    });
+    await userEvent.click(classify);
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.cancel }));
+    expect(title).toHaveValue("Original draft");
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+    await userEvent.click(classify);
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.discard }));
+    if (status === "actionable") {
+      await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, 1));
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, { status: "someday", expectedRevision: 1 }));
+      expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["actionable", "someday"] as const)("rejects a receipt gap before %s classification", async status => {
+    const task = makeTask({ id: 532, title: "Original", notes: "Notes", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce({ ...task, title: "Original draft", revision: 3 });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    setMarkdownValue(await openNotesEditor(), "Draft notes");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+    expect(screen.getByText(strings.detailExitSaveFailed)).toBeVisible();
+    expect(markdownValue(screen.getByLabelText(strings.notes))).toBe("Draft notes");
+  });
+
+  it.each(["actionable", "someday"] as const)("does not adopt an unrelated refreshed revision for %s classification", async status => {
+    let task = makeTask({ id: 533, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockImplementation(async () => task);
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    task = { ...task, priority: 2, revision: 2 };
+    await act(async () => { await refresh(); });
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+    expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+  });
+
+  it.each(["actionable", "someday"] as const)("accepts a confirmed unchanged text receipt for %s classification", async status => {
+    let task = makeTask({ id: 534, title: "Original", notes: "Notes", status: "captured", revision: 1 });
+    mockedApi.getTask.mockImplementation(async () => task);
+    mockedApi.updateTask.mockImplementation(async (_id, patch) => {
+      if ("notes" in patch) task = { ...task, notes: patch.notes!, revision: 2 };
+      return task;
+    });
+    mockedApi.clarifyTask.mockResolvedValue({ ...task, status: "actionable", revision: 3 });
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " ");
+    setMarkdownValue(await openNotesEditor(), "Draft notes");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledTimes(status === "someday" ? 3 : 2));
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(1, task.id, { title: "Original", expectedRevision: 1 });
+    expect(mockedApi.updateTask).toHaveBeenNthCalledWith(2, task.id, { notes: "Draft notes", expectedRevision: 1 });
+    if (status === "actionable") expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, 2);
+    else expect(mockedApi.updateTask).toHaveBeenNthCalledWith(3, task.id, { status: "someday", expectedRevision: 2 });
+  });
+
+  it.each(["actionable", "someday"] as const)("does not resume %s classification after a failed save", async status => {
+    const task = makeTask({ id: 535, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockRejectedValueOnce(new Error("Offline"));
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    expect(await screen.findByText("Offline")).toBeVisible();
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+    const detail = screen.getByRole("dialog", { name: strings.taskDetails });
+    fireEvent.click(within(detail).getByRole("button", { name: strings.close }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.discard }));
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+  });
+
+  it.each(["actionable", "someday"] as const)("does not classify %s after a newer read during a held save", async status => {
+    let task = makeTask({ id: 536, title: "Original", notes: "Notes", status: "captured", revision: 1 });
+    const original = task;
+    mockedApi.getTask.mockImplementation(async () => task);
+    let finish!: (value: Task) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    setMarkdownValue(await openNotesEditor(), "Draft notes");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(finish).toBeDefined());
+    task = { ...task, revision: 3, priority: 2 };
+    await act(async () => { await refresh(); });
+    await act(async () => finish({ ...original, title: "Original draft", revision: 2 }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+  });
+
+  it.each(["actionable", "someday"] as const)("does not resume %s classification after a competing exit during save", async status => {
+    const task = makeTask({ id: 537, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    let finish!: (value: Task) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.click(screen.getByText("Captured close", { selector: "button" }));
+    await act(async () => finish({ ...task, title: "Original draft", revision: 2 }));
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: strings.taskDetails })).toBeVisible();
+  });
+
+  it.each(["actionable", "someday"] as const)("discards against the captured %s revision after a newer read", async status => {
+    let task = makeTask({ id: 538, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockImplementation(async () => task);
+    mockedApi.clarifyTask.mockResolvedValue({ ...task, status: "actionable", revision: 2 });
+    mockedApi.updateTask.mockResolvedValue({ ...task, status: "someday", revision: 2 });
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    task = { ...task, priority: 2, revision: 2 };
+    await act(async () => { await refresh(); });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+    if (status === "actionable") {
+      await waitFor(() => expect(mockedApi.clarifyTask).toHaveBeenCalledWith(task.id, 1));
+      expect(mockedApi.updateTask).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(task.id, { status: "someday", expectedRevision: 1 }));
+    }
+  });
+
+  it.each(["actionable", "someday"] as const)("does not resume %s classification after access is denied during save", async status => {
+    const task = makeTask({ id: 539, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    let finish!: (value: Task) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(finish).toBeDefined());
+    mockedApi.getTask.mockRejectedValueOnce(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 }));
+    await act(async () => { await refresh(); });
+    await act(async () => finish({ ...task, title: "Original draft", revision: 2 }));
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+  });
+
+  it.each(["actionable", "someday"] as const)("does not resume %s classification in a replacement opening", async status => {
+    const task = makeTask({ id: 543, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockImplementation(async id => id === task.id ? task : makeTask({ id, title: `Replacement ${id}` }));
+    let finish!: (value: Task) => void;
+    mockedApi.updateTask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.click(screen.getByText("Retire navigation opening", { selector: "button" }));
+    fireEvent.click(screen.getByText("Replace twice", { selector: "button" }));
+    await waitForTaskTitle("Replacement 545");
+    await act(async () => finish({ ...task, title: "Original draft", revision: 2 }));
+    expect(await waitForTaskTitle("Replacement 545")).toBeVisible();
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+  });
+
+  it.each(["actionable", "someday"] as const)("does not classify %s after an unconfirmed editor response", async status => {
+    const task = makeTask({ id: 540, title: "Original", status: "captured", revision: 1 });
+    mockedApi.getTask.mockResolvedValue(task);
+    mockedApi.updateTask.mockResolvedValueOnce(task);
+    renderSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", {
+      name: status === "actionable" ? strings.classifyAsAction : strings.classifyAsSomeday,
+    }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: strings.discard })).not.toBeInTheDocument());
+    expect(mockedApi.updateTask).toHaveBeenCalledOnce();
+    expect(mockedApi.clarifyTask).not.toHaveBeenCalled();
+  });
+
+  it("advances the Inbox queue after saving and classifying the captured task", async () => {
+    let first = makeTask({ id: 541, title: "First capture", status: "captured", revision: 1 });
+    const next = makeTask({ id: 542, title: "Next capture", status: "captured" });
+    mockedApi.getTask.mockImplementation(async id => id === first.id ? first : next);
+    mockedApi.updateTask.mockImplementationOnce(async () => {
+      first = { ...first, title: "First capture draft", revision: 2 };
+      return first;
+    });
+    mockedApi.clarifyTask.mockResolvedValue({ ...first, status: "actionable", revision: 3 });
+    renderQueueSheet([first.id, next.id]);
+    await userEvent.click(screen.getByText("open queue"));
+    await waitForTaskTitle(first.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsAction }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.save }));
+    await waitForTaskTitle(next.title);
+    expect(mockedApi.clarifyTask).toHaveBeenCalledWith(first.id, 2);
+  });
+
   it("never resumes a failed classification when saving a later title on close", async () => {
     let task = makeTask({ id: 530, title: "Original", status: "captured", revision: 1 });
     mockedApi.getTask.mockImplementation(async () => task);
