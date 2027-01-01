@@ -104,6 +104,19 @@ describe("api request() Content-Type handling", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/search?kinds=reference");
   });
 
+  it("uses an explicitly selected viewer only for the requested search", async () => {
+    setRequestActorMemberId(9);
+    const fetchMock = mockFetchOnce({ text: async () => "[]" });
+    await api.searchTasks({ includeTerminal: true }, undefined, true, 7);
+    expect(headersOf(fetchMock)).toMatchObject({ [ACTIVITY_ACTOR_HEADER]: "7" });
+    const bootstrapRead = mockFetchOnce({ text: async () => "[]" });
+    await api.searchTasks({});
+    expect(headersOf(bootstrapRead)).not.toHaveProperty(ACTIVITY_ACTOR_HEADER);
+    const nullRead = mockFetchOnce({ text: async () => "[]" });
+    await api.searchTasks({}, undefined, true, null);
+    expect(headersOf(nullRead)).not.toHaveProperty(ACTIVITY_ACTOR_HEADER);
+  });
+
   it("binds intake reads to the committed initiating identity, without trusting raw local storage", async () => {
     setRequestActorMemberId(7);
     window.localStorage.setItem("machbar:identity-member-id", "999");

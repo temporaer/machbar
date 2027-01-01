@@ -51,6 +51,51 @@ async function task(page: Page, extra: object = {}) {
   return result.json();
 }
 
+test("Work Today uses the selected member's real inventory for commands", async ({ page, request, isMobile }) => {
+  const memberId = memberIds.get(page)!;
+  const other = await (await request.post("/api/members", { data: { name: `Other ${randomUUID()}` } })).json();
+  const createWork = async (ownerId: number) => {
+    const created = await request.post("/api/tasks", {
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(ownerId) },
+      data: { title: `Work ${randomUUID()}`, status: "actionable", scope: "work", ownerMemberId: ownerId, ownerInheritanceMode: "explicit", dueDate: "2000-01-01" },
+    });
+    expect(created.status()).toBe(201);
+    return created.json();
+  };
+  const own = await createWork(memberId);
+  const foreign = await createWork(other.id);
+  await page.addInitScript(() => sessionStorage.setItem("machbar:today-scope", "work"));
+  const inventories: Array<Array<{ id: number; revision: number }>> = [];
+  page.on("response", async response => {
+    if (new URL(response.url()).pathname === "/api/search" && response.ok()) {
+      try { inventories.push(await response.json()); } catch { /* Navigation can cancel the initial read. */ }
+    }
+  });
+  await page.goto("/#/today");
+  const row = page.locator("li").filter({ hasText: own.title });
+  await expect(row).toBeVisible();
+  await expect.poll(() => inventories.at(-1)?.find(item => item.id === own.id)?.revision).toBe(own.revision);
+  expect(inventories.at(-1)?.find(item => item.id === foreign.id)).toBeUndefined();
+  const completed = page.waitForResponse(r => new URL(r.url()).pathname === `/api/tasks/${own.id}/complete`);
+  if (isMobile) {
+    const box = await row.locator(".task-row-content").boundingBox();
+    expect(box).not.toBeNull();
+    const x = box!.x + 50, y = box!.y + box!.height / 2;
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (const distance of [25, 50, 75, 96]) {
+      await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + distance, y }] });
+    }
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await touch.detach();
+  } else {
+    await row.locator(".task-row-checkbox").click();
+  }
+  expect((await completed).status()).toBe(200);
+  const detail = await request.get(`/api/tasks/${own.id}`, { headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) } });
+  expect((await detail.json()).status).toBe("done");
+});
+
 test("guided capture refreshes Inbox when a pending save finishes after navigation", async ({ page }) => {
   const title = `Pending thought ${randomUUID()}`;
   let release!: () => void;

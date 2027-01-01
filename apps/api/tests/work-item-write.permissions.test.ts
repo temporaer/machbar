@@ -145,6 +145,31 @@ describe("hidden work-item writes are rejected before mutation", () => {
 describe("authenticated viewer wins over a spoofed actor", () => {
   let ctx: TestContext;
   afterEach(async () => closeTestContext(ctx));
+  it("uses the session for both Today and compact inventory despite a foreign selection", async () => {
+    ctx = createTestContext({ oidc: { issuerUrl: "https://id.example", clientId: "test", clientSecret: "test", publicUrl: "https://app.example", sessionTtlDays: 30 } });
+    const db = ctx.handle.db;
+    const owner = db.insert(schema.members).values({ name: "Owner", color: "#111111" }).returning().get();
+    const other = db.insert(schema.members).values({ name: "Other", color: "#222222" }).returning().get();
+    const own = insertTestTask(db, { title: "Own work", scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit", status: "actionable", dueDate: "2000-01-01" });
+    const foreign = insertTestTask(db, { title: "Foreign work", scope: "work", ownerMemberId: other.id, ownerInheritanceMode: "explicit", status: "actionable", dueDate: "2000-01-01" });
+    const session = createSession(db, owner.id, 30);
+    const headers = { cookie: `${SESSION_COOKIE}=${session.token}`, origin: "https://app.example", [ACTIVITY_ACTOR_HEADER]: String(other.id) };
+    const agenda = await ctx.app.inject({ method: "GET", url: `/api/agenda/today?scope=work&memberId=${other.id}`, headers });
+    const inventory = await ctx.app.inject({ method: "GET", url: "/api/search?includeTerminal=true&compact=true", headers });
+    expect(agenda.statusCode).toBe(200);
+    expect(inventory.statusCode).toBe(200);
+    expect(agenda.json().overdue.map((item: { id: number }) => item.id)).toContain(own.id);
+    expect(agenda.body).not.toContain("Foreign work");
+    expect(inventory.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: own.id, revision: own.revision })]));
+    expect(inventory.body).not.toContain("Foreign work");
+    const denied = await ctx.app.inject({ method: "POST", url: `/api/tasks/${foreign.id}/complete`, headers, payload: { expectedRevision: foreign.revision } });
+    expect(denied.statusCode).toBe(404);
+    const stale = await ctx.app.inject({ method: "POST", url: `/api/tasks/${own.id}/complete`, headers, payload: { expectedRevision: own.revision + 1 } });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe("stale_write_conflict");
+    expect(db.select().from(schema.workItems).where(eq(schema.workItems.id, own.id)).get()).toMatchObject({ status: "active", revision: own.revision });
+  });
+
   it.each(["work", "private"])("protects %s writes using the session identity", async scope => {
     ctx = createTestContext({ oidc: { issuerUrl: "https://id.example", clientId: "test", clientSecret: "test", publicUrl: "https://app.example", sessionTtlDays: 30 } });
     const member = (name: string) => ctx.handle.db.insert(schema.members).values({ name, color: "#111111" }).returning().get();

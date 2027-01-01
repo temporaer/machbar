@@ -1021,7 +1021,7 @@ export const api = {
     request<void>(`/integrations/mcp/agents/${id}`, {
       method: "DELETE",
     }),
-  searchTasks: (filters: SearchFilters, signal?: AbortSignal, compact = false) =>
+  searchTasks: (filters: SearchFilters, signal?: AbortSignal, compact = false, viewerMemberId?: number | null) =>
     request<Task[]>(
       `/search${query({
         text: filters.text,
@@ -1039,7 +1039,10 @@ export const api = {
         compact: compact || undefined,
         kinds: filters.kinds?.join(","),
       })}`,
-      signal ? { signal } : undefined,
+      {
+        ...(signal ? { signal } : {}),
+        headers: viewerMemberId == null ? {} : { [ACTIVITY_ACTOR_HEADER]: String(viewerMemberId) },
+      },
     ),
 
   getTask: (id: number) => request<TaskDetail>(`/tasks/${id}`),

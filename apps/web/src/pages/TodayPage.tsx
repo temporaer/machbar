@@ -66,7 +66,7 @@ export function TodayPage() {
       const selectionDate = browserCalendarDate();
       const [agenda, inventory] = await Promise.all([
         api.getAgenda(currentMemberId, scope, selectionDate),
-        api.searchTasks({ includeTerminal: true }, signal, true),
+        api.searchTasks({ includeTerminal: true }, signal, true, scope === "all" ? null : currentMemberId),
       ]);
       return {
         selectionKey: agendaSelectionKey,
