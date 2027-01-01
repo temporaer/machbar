@@ -372,7 +372,7 @@ export function TodayPage() {
         {agenda ? (
           <InterventionFocusStrip focus={agenda.interventions} />
         ) : null}
-        <fieldset className="today-agenda" disabled={commandError !== null}>
+        <fieldset className="today-agenda" aria-label={strings.today} disabled={commandError !== null}>
         {agenda
           ? (() => {
               const total =

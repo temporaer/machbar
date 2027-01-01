@@ -98,6 +98,8 @@ test("Work Today uses the selected member's real inventory for commands", async 
 
 test("Today keeps the agenda readable and commands disabled when inventory fails", async ({ page, isMobile }) => {
   const item = await task(page, { dueDate: "2000-01-01" });
+  const additional = await task(page);
+  try {
   let unavailable = true, writes = 0;
   await page.route("**/api/search?**", route => unavailable
     ? route.fulfill({ status: 503, json: { error: { message: "Offline" } } })
@@ -108,6 +110,9 @@ test("Today keeps the agenda readable and commands disabled when inventory fails
   await page.goto("/#/today");
   const row = page.locator(`[data-workitem-id="${item.id}"]`).first();
   await expect(row).toBeVisible();
+  await expect(page.getByRole("group", { name: "Heute" })).toBeVisible();
+  await page.getByText(/^Weitere machbare Aufgaben/).click();
+  await expect(page.locator(`[data-workitem-id="${additional.id}"]`).first()).toBeVisible();
   await expect(row.getByRole("button", { name: new RegExp(item.title) })).toBeDisabled();
   await expect(page.getByText("Bitte aktualisiere die Ansicht, bevor du diese Aufgabe abschließt.")).toBeVisible();
   await page.keyboard.press("j");
@@ -130,6 +135,10 @@ test("Today keeps the agenda readable and commands disabled when inventory fails
   unavailable = false;
   await page.getByRole("button", { name: "Erneut versuchen" }).click();
   await expect(row.getByRole("button", { name: new RegExp(item.title) })).toBeEnabled();
+  } finally {
+    expect((await page.request.delete(`/api/tasks/${item.id}`)).ok()).toBe(true);
+    expect((await page.request.delete(`/api/tasks/${additional.id}`)).ok()).toBe(true);
+  }
 });
 
 test("guided capture refreshes Inbox when a pending save finishes after navigation", async ({ page }) => {

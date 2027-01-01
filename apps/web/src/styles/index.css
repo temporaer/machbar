@@ -921,7 +921,7 @@ a {
   padding: 0;
 }
 
-.today-agenda:disabled {
+.today-agenda:disabled .task-row-content {
   pointer-events: none;
 }
 
