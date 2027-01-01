@@ -42,6 +42,7 @@ export function assertIntakeDestinations(
   committedKeys: ReadonlySet<string> = new Set(),
   committedIds: ReadonlyMap<string, number> = new Map(),
   actorMemberId: number | null = viewerMemberId,
+  hasRetainedSource = false,
 ): void {
   const eligible = new Map(intakeExistingProjects(db, scope, viewerMemberId).map((project) => [project.id, project]));
   const issues = draft.workItems.flatMap((item, index) => {
@@ -60,6 +61,29 @@ export function assertIntakeDestinations(
   const enabled = new Map(draft.workItems.filter(item => item.enabled).map(item => [item.key, item]));
   let owners: ReturnType<typeof getEffectiveOwners> | undefined;
   const resolved = new Map<string, { owner: number | null; privacy: number | null }>();
+  const requiredKeys = new Set([...enabled.values()]
+    .filter(item => !committedKeys.has(item.key) && item.parentKey !== null && committedKeys.has(item.parentKey))
+    .map(item => item.parentKey!));
+  if (draft.retainSourceInPaperless && hasRetainedSource) {
+    const firstRoot = [...enabled.values()].find(item => item.parentKey === null);
+    if (firstRoot && committedKeys.has(firstRoot.key)) requiredKeys.add(firstRoot.key);
+  }
+  for (const key of requiredKeys) {
+    const item = enabled.get(key);
+    const id = committedIds.get(key);
+    const row = id === undefined ? undefined : db.select({
+      id: schema.workItems.id, role: schema.workItems.role, taskKind: schema.workItems.taskKind,
+      scope: schema.workItems.scope, ownerMemberId: schema.workItems.ownerMemberId,
+      privacyOwnerMemberId: schema.workItems.privacyOwnerMemberId,
+    }).from(schema.workItems).where(eq(schema.workItems.id, id)).get();
+    const owner = row?.role === "task" && row.scope === "work"
+      ? (owners ??= getEffectiveOwners(db)).get(row.id)?.ownerId ?? null : null;
+    if (!item || !row || row.scope !== scope || (item.kind === "project" ? row.role !== "story"
+      : row.role !== "task" || row.taskKind !== item.kind)
+      || !workItemVisibleToViewer(row, viewerMemberId ?? undefined, owner)) {
+      throw AppError.badRequest("intake_draft_invalid", "The destination is unavailable or has changed.");
+    }
+  }
   const resolve = (key: string): { owner: number | null; privacy: number | null } => {
     const cached = resolved.get(key);
     if (cached) return cached;
@@ -91,5 +115,5 @@ export function assertIntakeDestinations(
     resolved.set(key, state);
     return state;
   };
-  for (const key of enabled.keys()) resolve(key);
+  for (const key of enabled.keys()) if (!committedKeys.has(key)) resolve(key);
 }
