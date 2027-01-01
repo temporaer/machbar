@@ -1,7 +1,7 @@
 {
   "name": "machbar",
   "private": true,
-  "version": "0.57.43",
+  "version": "0.57.44",
   "type": "module",
   "workspaces": [
     "apps/*",
@@ -15,7 +15,7 @@
   },
   "scripts": {
     "architecture": "node --test scripts/check-architecture.test.mjs && node scripts/check-architecture.mjs",
-    "verify": "npm run architecture && npm run build -w @machbar/shared && npm run mcp:check && npm run typecheck && npm test && npm run build:apps",
+    "verify": "npm run architecture && npm run test:bootstrap && npm run build -w @machbar/shared && npm run mcp:check && npm run typecheck && npm test && npm run build:apps",
     "verify:all": "bash scripts/verify.sh",
     "build": "npm run build -w @machbar/shared && npm run build:apps",
     "build:apps": "npm run build -w @machbar/web && npm run build -w @machbar/api",
@@ -23,6 +23,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present && npm run typecheck:contracts && npm run typecheck:e2e",
     "test": "npm run test --workspaces --if-present",
     "test:e2e": "playwright test",
+    "test:bootstrap": "node --test scripts/agent-bootstrap.test.mjs",
     "mcp:export": "tsx apps/api/scripts/mcp-contract-cli.ts export",
     "mcp:check": "tsx apps/api/scripts/mcp-contract-cli.ts check",
     "mcp:diff": "tsx apps/api/scripts/mcp-contract-cli.ts diff",

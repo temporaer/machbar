@@ -30,6 +30,7 @@ jobs:
 
       - run: npm ci
       - run: npm run architecture
+      - run: npm run test:bootstrap
       # Workspace consumers resolve @machbar/shared from its generated dist.
       - run: npm run build -w @machbar/shared
       - run: npm run mcp:check
