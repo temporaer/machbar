@@ -1951,7 +1951,9 @@ or discard. Settled or retired continuations cannot navigate a replacement
 opening. Clean sheets do not warn on unload.
 
 The workflow owner also routes detail replacement, dismissal, queue advancement
-and replacing workflow openings through the detail text guard. Same-task
+and replacing workflow openings through that same registered detail exit handler.
+The detail decision dialog renders its pending decision; it does not register
+another guard. Same-task
 planning, availability and waiting property opens preserve text normally, but
 explicit Save/Discard after a pending write fails still saves/discards that text.
 Read-only SEPA material has no editor draft or exit participant.

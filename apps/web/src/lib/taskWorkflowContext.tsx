@@ -43,7 +43,7 @@ interface TaskWorkflowOrigin {
 type NavigationOwner = "detail" | "planning";
 type NavigationGuard = {
   blocked: boolean;
-  requestExit: (proceed: () => void, cancel: () => void) => void;
+  requestExit: (proceed: () => void, cancel: () => void, preserveText?: boolean) => void;
 };
 type NavigationGuards = Partial<Record<NavigationOwner, NavigationGuard>>;
 
@@ -206,7 +206,6 @@ interface TaskWorkflowContextValue {
   detailVisible: boolean;
   navigateProject: () => void;
   historyChanged: () => void;
-  registerDetailExitGuard: (guard: (continuation: () => void, preserveText?: boolean) => void) => () => void;
   requestDetailExit: (continuation: () => void) => void;
   registerNavigationGuard: (owner: NavigationOwner, guard: NavigationGuard) => () => void;
 }
@@ -224,25 +223,21 @@ const TaskWorkflowContext = createContext<TaskWorkflowContextValue | null>(null)
 
 export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(workflowReducer, initialState);
-  const [navigationGuards, setNavigationGuards] = useState<NavigationGuards>({});
+  const navigationGuards = useRef<NavigationGuards>({});
+  const [, updateGuards] = useState(0);
   const registerNavigationGuard = useCallback((owner: NavigationOwner, guard: NavigationGuard) => {
-    setNavigationGuards(current => ({ ...current, [owner]: guard }));
-    return () => setNavigationGuards(current => {
-      if (current[owner] !== guard) return current;
-      const next = { ...current };
-      delete next[owner];
-      return next;
-    });
-  }, []);
-  const detailExitGuard = useRef<((continuation: () => void, preserveText?: boolean) => void) | null>(null);
-  const registerDetailExitGuard = useCallback((guard: (continuation: () => void, preserveText?: boolean) => void) => {
-    detailExitGuard.current = guard;
+    navigationGuards.current = { ...navigationGuards.current, [owner]: guard };
+    updateGuards(version => version + 1);
     return () => {
-      if (detailExitGuard.current === guard) detailExitGuard.current = null;
+      if (navigationGuards.current[owner] !== guard) return;
+      const { [owner]: _, ...remaining } = navigationGuards.current;
+      navigationGuards.current = remaining;
+      updateGuards(version => version + 1);
     };
   }, []);
   const requestDetailExit = useCallback((continuation: () => void, preserveText = false) => {
-    if (detailExitGuard.current) detailExitGuard.current(continuation, preserveText);
+    const guard = navigationGuards.current.detail;
+    if (guard) guard.requestExit(continuation, () => {}, preserveText);
     else continuation();
   }, []);
   const detailVisible = state.detail !== null;
@@ -280,16 +275,15 @@ export function TaskWorkflowProvider({ children }: { children: ReactNode }) {
       getDetailHandoff: () => state.detail,
       navigateProject: () => requestDetailExit(() => dispatch({ type: "PROJECT_NAVIGATE" })),
       historyChanged: () => dispatch({ type: "PROJECT_NAVIGATE" }),
-      registerDetailExitGuard,
       requestDetailExit,
       registerNavigationGuard,
     }),
-    [detailVisible, state, registerDetailExitGuard, requestDetailExit],
+    [detailVisible, state, requestDetailExit, registerNavigationGuard],
   );
   return <TaskWorkflowContext.Provider value={value}>
     {children}
-    {navigationGuards.detail || navigationGuards.planning
-      ? <TaskNavigationBlocker guards={navigationGuards} />
+    {navigationGuards.current.detail || navigationGuards.current.planning
+      ? <TaskNavigationBlocker guards={navigationGuards.current} />
       : null}
   </TaskWorkflowContext.Provider>;
 }
@@ -298,13 +292,15 @@ export function useTaskWorkflowNavigationGuard(
   owner: NavigationOwner,
   blocked: boolean,
   requestExit: NavigationGuard["requestExit"],
+  enabled = true,
+  opening?: string,
 ) {
   const { registerNavigationGuard } = useTaskWorkflow();
   const latest = useRef(requestExit);
   useLayoutEffect(() => { latest.current = requestExit; });
-  const request = useCallback<NavigationGuard["requestExit"]>((proceed, cancel) => latest.current(proceed, cancel), []);
-  useLayoutEffect(() => registerNavigationGuard(owner, { blocked, requestExit: request }),
-    [registerNavigationGuard, owner, blocked, request]);
+  const request = useCallback<NavigationGuard["requestExit"]>((proceed, cancel, preserveText) => latest.current(proceed, cancel, preserveText), [opening]);
+  useLayoutEffect(() => enabled ? registerNavigationGuard(owner, { blocked, requestExit: request }) : undefined,
+    [registerNavigationGuard, owner, blocked, request, enabled]);
 }
 
 export function useTaskWorkflow(): TaskWorkflowActions {

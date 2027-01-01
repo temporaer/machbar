@@ -80,9 +80,6 @@ type TextExit = {
 };
 
 function DetailExitGuard({
-  attachmentPending,
-  textDirty,
-  textRetired,
   textSaving,
   saveText,
   discardText,
@@ -90,9 +87,6 @@ function DetailExitGuard({
   setPending,
   finish,
 }: {
-  attachmentPending: boolean;
-  textDirty: boolean;
-  textRetired: boolean;
   textSaving: boolean;
   saveText: () => Promise<boolean>;
   discardText: () => void;
@@ -108,14 +102,6 @@ function DetailExitGuard({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  useTaskWorkflowNavigationGuard("detail", !textRetired && (attachmentPending || textDirty || textSaving), (proceed, cancel) => {
-    // Leave the attachment dialog in front for delivery or retry, not a text decision.
-    if (attachmentPending || pending || textRetired) {
-      cancel();
-      return;
-    }
-    setPending({ run: proceed, cancel });
-  });
   const cancelExit = () => {
     setSaveFailed(false);
     pending?.cancel?.();
@@ -125,10 +111,6 @@ function DetailExitGuard({
     if (savingExit || textSaving) return;
     cancelExit();
   };
-  // A denied write retires the decision even though the task stays readable.
-  useLayoutEffect(() => {
-    if (textRetired && pending) cancelExit();
-  }, [textRetired, pending]);
   if (!pending) return null;
   return (
     <BottomSheet title={strings.discard} initialFocus="first-control" stackPriority={3} onClose={stay}>
@@ -201,31 +183,16 @@ function TaskDetailSheetContent() {
   const dispatch = useWorkItemCommands();
   const taskWorkflow = useTaskWorkflow();
   const detailEditSessionRef = useRef<ReturnType<typeof useTaskDetailEditingSession> | null>(null);
-  const textDirtyRef = useRef(false);
-  const textSavingRef = useRef(false);
   const [attachmentPending, setAttachmentPending] = useState(false);
   const attachmentConflictRevisionRef = useRef<number | null>(null);
   const [textExit, setTextExit] = useState<TextExit | null>(null);
-  const textExitRef = useRef<TextExit | null>(null);
-  const setPendingTextExit = useCallback((pending: TextExit | null) => {
-    textExitRef.current = pending;
-    setTextExit(pending);
-  }, []);
-  useLayoutEffect(() => taskWorkflow.registerDetailExitGuard((continuation, preserveText) => {
-    if (attachmentPending || textExitRef.current) return;
-    if ((textDirtyRef.current && !preserveText) || textSavingRef.current) {
-      setPendingTextExit({ run: continuation });
-    } else {
-      continuation();
-    }
-  }), [taskWorkflow.registerDetailExitGuard, setPendingTextExit, attachmentPending]);
   const finishTextExit = (pending: TextExit) => {
-    setPendingTextExit(null);
+    setTextExit(null);
     pending.run();
   };
   useLayoutEffect(() => {
-    setPendingTextExit(null);
-  }, [openTaskId, taskWorkflow.detailOpeningId, setPendingTextExit]);
+    setTextExit(null);
+  }, [openTaskId, taskWorkflow.detailOpeningId]);
   const workflowKind = taskWorkflow.current?.kind ?? null;
   const readOnlyInspection = taskWorkflow.detailMode === "prerequisite";
   const dispatchCommand = (...args: Parameters<typeof dispatch>) => {
@@ -319,8 +286,8 @@ function TaskDetailSheetContent() {
   // unmounts its guard, which drops a blocked navigation and ignores late saves.
   useLayoutEffect(() => {
     if (task) return;
-    setPendingTextExit(null);
-  }, [task, setPendingTextExit]);
+    setTextExit(null);
+  }, [task]);
   const contentOpeningRef = useRef(0);
   useEffect(() => {
     contentOpeningRef.current += 1;
@@ -531,20 +498,30 @@ function TaskDetailSheetContent() {
     previousWorkflowKindRef.current = workflowKind;
   }, [workflowKind]);
 
-  if (openTaskId === null) {
-    textDirtyRef.current = false;
-    textSavingRef.current = false;
-    return null;
-  }
-
   const titleIsValid = titleDraft.trim().length > 0;
   const titleDirty =
     textFieldsBaseline !== null && titleDraft !== textFieldsBaseline.title;
   const notesDirty =
     textFieldsBaseline !== null && notesDraft !== textFieldsBaseline.notes;
   const contentDirty = titleDirty || notesDirty;
-  textDirtyRef.current = (titleEditing || notesEditing) && contentDirty && !savingTextFields;
-  textSavingRef.current = savingTextFields;
+  const guardEnabled = openTaskId !== null && (attachmentPending || contentDirty || savingTextFields || !!textExit);
+  useTaskWorkflowNavigationGuard("detail", !detailEditSession.retired && (attachmentPending || contentDirty || savingTextFields),
+    (proceed, cancel, preserveText) => {
+      if (attachmentPending || textExit || detailEditSession.retired) {
+        cancel();
+      } else if (savingTextFields || (contentDirty && !preserveText)) {
+        setTextExit(current => current ?? { run: proceed, cancel });
+      } else {
+        proceed();
+      }
+    }, guardEnabled, `${taskWorkflow.detailOpeningId}:${openTaskId}`);
+  useLayoutEffect(() => {
+    if (detailEditSession.retired && textExit) {
+      textExit.cancel?.();
+      setTextExit(null);
+    }
+  }, [detailEditSession.retired, textExit]);
+  if (openTaskId === null) return null;
   const textConflictState = (field: "title" | "notes") =>
     detailEditSession.conflictState(field, taskRead?.textConflicts, task?.revision, task?.[field]);
 
@@ -1550,11 +1527,9 @@ function TaskDetailSheetContent() {
       />
     ) : null}
     {(attachmentPending || contentDirty || savingTextFields || textExit) ? (
-      <DetailExitGuard attachmentPending={attachmentPending} textDirty={contentDirty}
-        textRetired={detailEditSession.retired}
-        textSaving={savingTextFields} saveText={saveTextFieldsForExit}
+      <DetailExitGuard textSaving={savingTextFields} saveText={saveTextFieldsForExit}
         discardText={discardTextFieldsForExit} pending={textExit}
-        setPending={setPendingTextExit} finish={finishTextExit} />
+        setPending={setTextExit} finish={finishTextExit} />
     ) : null}
 
     </>

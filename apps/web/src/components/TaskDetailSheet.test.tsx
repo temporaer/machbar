@@ -2,7 +2,7 @@ import { markdownValue, selectMarkdown, setMarkdownValue } from "../test/markdow
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { Task } from "@machbar/shared";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { IdentityProvider } from "../lib/identity";
@@ -2634,10 +2634,13 @@ describe("TaskDetailSheet", () => {
     const location = useLocation();
     const detail = useTaskDetail();
     const workflow = useTaskWorkflow();
+    const capturedClose = useRef(workflow.closeDetail);
     return <>
       <output data-testid="location">{location.pathname}</output>
       <button onClick={() => navigate(-1)}>Browser Back</button>
       <button onClick={() => workflow.historyChanged()}>Retire navigation opening</button>
+      <button onClick={() => capturedClose.current()}>Captured close</button>
+      <button onClick={() => { detail.open(taskId + 1); detail.open(taskId + 2); }}>Replace twice</button>
       {(["plan", "availability", "waitingLifecycle"] as const).map(kind =>
         <button key={kind} onClick={() => workflow.open(kind, taskId, "scheduled", detail.getHandoff())}>
           Open {kind}
@@ -2645,6 +2648,37 @@ describe("TaskDetailSheet", () => {
       )}
     </>;
   }
+
+  it("uses the current detail guard for a close captured before the draft existed", async () => {
+    const task = makeTask({ id: 60, title: "Original" });
+    mockedApi.getTask.mockResolvedValue(task);
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    const title = await openTitleEditor();
+    await userEvent.type(title, " draft");
+    fireEvent.click(screen.getByText("Captured close"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.cancel }));
+    expect(title).toHaveValue("Original draft");
+    fireEvent.click(screen.getByText("Captured close"));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.discard }));
+    expect(screen.queryByRole("dialog", { name: strings.taskDetails })).not.toBeInTheDocument();
+  });
+
+  it("keeps the first exit decision when two replacements are requested together", async () => {
+    const task = makeTask({ id: 60, title: "Original" });
+    mockedApi.getTask.mockImplementation(async id => makeTask({ id, title: id === 60 ? "Original" : `Task ${id}` }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    fireEvent.click(screen.getByText("Replace twice"));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
+      .getByRole("button", { name: strings.discard }));
+    await waitForTaskTitle("Task 61");
+  });
 
   function renderNavigationSheet(taskId: number) {
     return renderWithProviders(
