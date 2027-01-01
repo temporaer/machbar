@@ -65,19 +65,28 @@ export function TodayPage() {
   } = useAsync(
     async signal => {
       const selectionDate = browserCalendarDate();
-      const [agenda, inventory] = await Promise.all([
-        api.getAgenda(currentMemberId, scope, selectionDate),
+      const rethrowRetirement = (cause: unknown) => {
+        if (signal.aborted || isReadAccessError(cause) ||
+            (cause instanceof Error && cause.name === "AbortError")) throw cause;
+      };
+      const [agendaResult, inventory] = await Promise.all([
+        api.getAgenda(currentMemberId, scope, selectionDate)
+          .then(agenda => ({ agenda }))
+          .catch((cause: unknown) => {
+            rethrowRetirement(cause);
+            return { error: cause };
+          }),
         api.searchTasks({ includeTerminal: true }, signal, true, scope === "all" ? null : currentMemberId)
           .catch((cause: unknown) => {
-            if (signal.aborted || isReadAccessError(cause) ||
-                (cause instanceof Error && cause.name === "AbortError")) throw cause;
+            rethrowRetirement(cause);
             return null;
           }),
       ]);
+      if ("error" in agendaResult) throw agendaResult.error;
       return {
         selectionKey: agendaSelectionKey,
         selectionDate,
-        agenda,
+        agenda: agendaResult.agenda,
         inventory,
       };
     },

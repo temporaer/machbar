@@ -524,6 +524,39 @@ describe("TodayPage", () => {
     expect(screen.queryByText(task.title)).not.toBeInTheDocument();
   });
 
+  it("retires the agenda when a held inventory denial follows an ordinary agenda failure", async () => {
+    const task = makeTask({ id: 9378, title: "Previously authorized" });
+    mockedApi.getAgenda.mockResolvedValueOnce({ ...makeEmptyAgenda(), planned: [task] })
+      .mockRejectedValue(new Error("Agenda offline"));
+    let deny!: (reason: Error) => void;
+    mockedApi.searchTasks.mockResolvedValueOnce([task])
+      .mockImplementation(() => new Promise((_resolve, reject) => { deny = reject; }));
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    await screen.findByText(task.title);
+    act(() => { void refresh(); });
+    await waitFor(() => expect(deny).toBeDefined());
+    await act(async () => { deny(Object.assign(new Error("Denied"), { name: "ApiError", status: 403 })); });
+    await waitFor(() => expect(screen.queryByText(task.title)).not.toBeInTheDocument());
+  });
+
+  it.each(["agenda", "inventory"] as const)("retires promptly when %s denies access while the other read is held", async denied => {
+    const task = makeTask({ id: 9379, title: "Access must retire" });
+    const error = Object.assign(new Error("Denied"), { name: "ApiError", status: 403 });
+    const held = new Promise<never>(() => {});
+    mockedApi.getAgenda.mockResolvedValueOnce({ ...makeEmptyAgenda(), planned: [task] })
+      .mockImplementation(() => denied === "agenda" ? Promise.reject(error) : held);
+    mockedApi.searchTasks.mockResolvedValueOnce([task])
+      .mockImplementation(() => denied === "inventory" ? Promise.reject(error) : held);
+    let refresh!: () => Promise<void>;
+    function Control() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<><TodayPage /><Control /></>);
+    await screen.findByText(task.title);
+    await act(async () => { await refresh(); });
+    expect(screen.queryByText(task.title)).not.toBeInTheDocument();
+  });
+
   it("does not publish an old held inventory failure after switching scope", async () => {
     const old = makeTask({ id: 9375, title: "Old selection" });
     const current = makeTask({ id: 9376, title: "Current selection" });
