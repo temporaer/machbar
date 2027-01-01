@@ -5,13 +5,111 @@ import { eq } from "drizzle-orm";
 import { ChangeNotifier } from "../src/changeNotifier.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
-import { createProject } from "../src/domain/storyCrud.js";
-import { createTask } from "../src/domain/taskCrud.js";
+import { createProject, updateProject } from "../src/domain/storyCrud.js";
+import { createTask, updateTask } from "../src/domain/taskCrud.js";
+import { activateProject, reopenProject } from "../src/domain/storyWorkflow.js";
 import * as schema from "../src/db/schema.js";
 import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
 
 const operations = ["task-update", "task-delete", "task-move", "project-update", "project-delete", "project-move", "move-to-hidden-project", "depend-on-hidden-task"] as const;
 const cases = ["work", "private"].flatMap(scope => ["other", "unknown"].flatMap(viewer => operations.map(operation => ({ scope, viewer, operation }))));
+
+describe("private owner changes preserve the initiating viewer", () => {
+  let ctx: TestContext;
+  afterEach(async () => closeTestContext(ctx));
+
+  it.each(["task", "project", "activate", "reopen"] as const)(
+    "rejects %s transfers before changing persisted state",
+    async operation => {
+      ctx = createTestContext();
+      const db = ctx.handle.db;
+      const owner = db.insert(schema.members).values({ name: "Owner", color: "#111111" }).returning().get();
+      const other = db.insert(schema.members).values({ name: "Other", color: "#222222" }).returning().get();
+      const item = operation === "task"
+        ? insertTestTask(db, { title: "Work task", scope: "work", ownerMemberId: owner.id, ownerInheritanceMode: "explicit" })
+        : insertTestProject(db, { title: "Work project", scope: "work", ownerMemberId: owner.id, status: operation === "reopen" ? "completed" : "backlog" });
+      insertTestTask(db, {
+        title: "Descendant", scope: "work",
+        ...(operation === "task" ? { parentTaskId: item.id } : { projectId: item.id }),
+      });
+      const context = { viewerMemberId: owner.id, actorMemberId: owner.id };
+      const before = createHash("sha256").update(ctx.handle.sqlite.serialize()).digest("hex");
+      const input = { ownerMemberId: other.id, expectedRevision: item.revision };
+      const invoke = () => {
+        if (operation === "task") return updateTask(db, item.id, input, context);
+        if (operation === "project") return updateProject(db, item.id, input, context);
+        if (operation === "activate") return activateProject(db, item.id, { ...input, nextActionTitle: "Next" }, context);
+        return reopenProject(db, item.id, context, item.revision, other.id, "Next");
+      };
+      expect(invoke).toThrow(expect.objectContaining({ statusCode: 409, code: "scope_mismatch" }));
+      const base = operation === "task" ? "tasks" : "projects";
+      const response = await ctx.app.inject({
+        method: operation === "task" || operation === "project" ? "PATCH" : "POST",
+        url: `/api/${base}/${item.id}${operation === "activate" || operation === "reopen" ? `/${operation}` : ""}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+        payload: { ...input, ...(operation === "activate" || operation === "reopen" ? { nextActionTitle: "Next" } : {}) },
+      });
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json().error.code).toBe("scope_mismatch");
+      expect(createHash("sha256").update(ctx.handle.sqlite.serialize()).digest("hex")).toBe(before);
+      const read = await ctx.app.inject({ method: "GET", url: `/api/${base}/${item.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) } });
+      expect(read.statusCode).toBe(200);
+      const stale = await ctx.app.inject({
+        method: operation === "task" || operation === "project" ? "PATCH" : "POST",
+        url: `/api/${base}/${item.id}${operation === "activate" || operation === "reopen" ? `/${operation}` : ""}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+        payload: { ...input, expectedRevision: item.revision + 1 },
+      });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().error.code).toBe("stale_write_conflict");
+      const inaccessible = await ctx.app.inject({
+        method: operation === "task" || operation === "project" ? "PATCH" : "POST",
+        url: `/api/${base}/${item.id}${operation === "activate" || operation === "reopen" ? `/${operation}` : ""}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(other.id) },
+        payload: input,
+      });
+      expect(inaccessible.statusCode).toBe(404);
+      expect(createHash("sha256").update(ctx.handle.sqlite.serialize()).digest("hex")).toBe(before);
+    },
+  );
+
+  it.each(["task", "project"] as const)("preserves household delegation and same-owner work edits for %s", async kind => {
+    ctx = createTestContext();
+    const db = ctx.handle.db;
+    const owner = db.insert(schema.members).values({ name: "Owner", color: "#111111" }).returning().get();
+    const other = db.insert(schema.members).values({ name: "Other", color: "#222222" }).returning().get();
+    const make = (scope: "household" | "work") => kind === "task"
+      ? insertTestTask(db, { title: "Task", scope, ownerMemberId: owner.id, ownerInheritanceMode: "explicit" })
+      : insertTestProject(db, { title: "Project", scope, ownerMemberId: owner.id, status: "active" });
+    for (const scope of ["household", "work"] as const) {
+      const item = make(scope);
+      const response = await ctx.app.inject({
+        method: "PATCH", url: `/api/${kind === "task" ? "tasks" : "projects"}/${item.id}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+        payload: { ownerMemberId: scope === "work" ? owner.id : other.id, title: "Updated", expectedRevision: item.revision },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toMatchObject({ title: "Updated", ownerMemberId: scope === "work" ? owner.id : other.id });
+    }
+  });
+
+  it.each(["activate", "reopen"] as const)("allows %s with the existing work owner", async operation => {
+    ctx = createTestContext();
+    const db = ctx.handle.db;
+    const owner = db.insert(schema.members).values({ name: "Owner", color: "#111111" }).returning().get();
+    const project = insertTestProject(db, {
+      title: "Work project", scope: "work", ownerMemberId: owner.id,
+      status: operation === "reopen" ? "completed" : "backlog",
+    });
+    const response = await ctx.app.inject({
+      method: "POST", url: `/api/projects/${project.id}/${operation}`,
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+      payload: { expectedRevision: project.revision, ownerMemberId: owner.id, nextActionTitle: "Next" },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({ status: "active", ownerMemberId: owner.id });
+  });
+});
 
 describe("hidden work-item writes are rejected before mutation", () => {
   let ctx: TestContext;

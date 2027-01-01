@@ -39,7 +39,7 @@ import { assertActionTask } from "./taskKindGuard.js";
 import { assertAcceptanceCriteriaChecked } from "./acceptanceCriteria.js";
 import { insertTaskRow, nextTaskPosition, storedTaskStatus } from "./taskRowInsert.js";
 import { cascadeDescendantScope } from "./scopeCascade.js";
-import { assertTreePrivacy, taskSiblings } from "./treePrivacy.js";
+import { assertOwnerChangeVisible, assertTreePrivacy, taskSiblings } from "./treePrivacy.js";
 import {
   MutationContext,
   actor,
@@ -1336,6 +1336,7 @@ export function updateTask(
         }
       }
     }
+    if (changesOwnership) assertOwnerChangeVisible(txDb, id, patch, context);
     if (recurrence.enabled) {
       if (recurrence.dueDate !== currentTask.dueDate) {
         patch.dueDate = recurrence.dueDate;

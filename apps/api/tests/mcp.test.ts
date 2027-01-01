@@ -261,6 +261,26 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it("keeps work-scope project ownership on the authenticated MCP member", async () => {
+    const owner = await createMember("Owner");
+    const other = await createMember("Other");
+    const project = insertTestProject(ctx.handle.db, { title: "Work project", scope: "work", ownerMemberId: owner.id });
+    const { client, server } = await connectMcp(owner.id, "work");
+    try {
+      const result = await client.callTool({
+        name: "machbar_update_project",
+        arguments: { projectId: project.id, expectedRevision: project.revision, ownerMemberId: other.id },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({ result: { ownerMemberId: owner.id } });
+      expect(ctx.handle.db.select().from(schema.workItems).where(eq(schema.workItems.id, project.id)).get())
+        .toMatchObject({ ownerMemberId: owner.id, revision: project.revision });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it.each(["project", "task"] as const)("limits inherited metadata across a hidden %s for API and scoped MCP", async (parentKind) => {
     const owner = await createMember("Hidden owner");
     const viewer = await createMember("Viewer");

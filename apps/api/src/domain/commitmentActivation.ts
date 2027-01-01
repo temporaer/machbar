@@ -5,7 +5,7 @@ import { AppError } from "../errors.js";
 import { recordActivity, recordContribution } from "../repo/index.js";
 import { getProjectActivationReadiness } from "./projectReadiness.js";
 import { insertTaskRow } from "./taskRowInsert.js";
-import { assertTreePrivacy } from "./treePrivacy.js";
+import { assertOwnerChangeVisible, assertTreePrivacy } from "./treePrivacy.js";
 import { type MutationContext, actor, nowIso } from "./workItemShared.js";
 
 /** Activate only the selected project; caller owns the surrounding transaction. */
@@ -25,6 +25,7 @@ export function activateProjectFromWorkflow(
   const member = db.select({ id: schema.members.id }).from(schema.members)
     .where(eq(schema.members.id, ownerMemberId)).get();
   if (!member) throw AppError.notFound("member_not_found", "The selected project driver was not found.", { memberId: ownerMemberId });
+  assertOwnerChangeVisible(db, projectId, { ownerMemberId }, context);
   assertTreePrivacy(db, projectId);
   const readiness = getProjectActivationReadiness(db, projectId, ownerMemberId);
   const title = nextActionTitle?.trim() ?? "";

@@ -34,7 +34,7 @@ import {
 } from "./workItemShared.js";
 import { cascadeDescendantScope } from "./scopeCascade.js";
 import { workItemVisibleToViewer } from "./workItemVisibility.js";
-import { assertTreePrivacy } from "./treePrivacy.js";
+import { assertOwnerChangeVisible, assertTreePrivacy } from "./treePrivacy.js";
 
 // ---------------------------------------------------------------------------
 // Projects
@@ -361,6 +361,7 @@ export function updateProject(
       }
     }
 
+    if (mayChangeEffectiveOwners) assertOwnerChangeVisible(txDb, id, patch, context);
     const existingTagIds = sortedIds(
       tx
         .select({ tagId: schema.workItemTags.tagId })

@@ -1,10 +1,11 @@
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { workItems } from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { getEffectiveOwners } from "../repo/effectiveRepo.js";
 import { getAncestorIds, getDescendantIds, getDirectChildren } from "../repo/treeRepo.js";
 import { workItemVisibleToViewer } from "./workItemVisibility.js";
+import type { MutationContext } from "./workItemShared.js";
 
 /** Compare actual visibility boundaries, not stored task assignments. SQLite
  * may have propagated durable privacy after INSERT/UPDATE ... RETURNING. */
@@ -34,6 +35,32 @@ export function assertTreePrivacy(db: Db, id: number): void {
   const root = getAncestorIds(db, id).at(-1) ?? id;
   if (hasMixedPrivacy(db, root)) {
     throw AppError.conflict("scope_mismatch", "A hierarchy must be shared or belong to one private owner.");
+  }
+}
+
+export function assertOwnerChangeVisible(
+  db: Db,
+  id: number,
+  patch: Partial<typeof workItems.$inferInsert>,
+  context?: MutationContext,
+): void {
+  if (!context || (!("viewerMemberId" in context) && context.viewerScope === undefined)) return;
+  const row = db.select().from(workItems).where(eq(workItems.id, id)).get();
+  if (!row || (row.scope !== "work" && row.privacyOwnerMemberId === null)) return;
+  const next = { ...row, ...patch };
+  let owner = next.ownerMemberId;
+  if (next.role === "task") {
+    if (next.ownerInheritanceMode === "none") owner = null;
+    if (next.ownerInheritanceMode === "inherit") {
+      const parent = next.parentId === null ? undefined
+        : db.select().from(workItems).where(eq(workItems.id, next.parentId)).get();
+      owner = parent?.role === "task"
+        ? getEffectiveOwners(db).get(parent.id)?.ownerId ?? null
+        : parent?.ownerMemberId ?? null;
+    }
+  }
+  if (!workItemVisibleToViewer(next, context.viewerMemberId ?? undefined, owner)) {
+    throw AppError.conflict("scope_mismatch", "A private item cannot be assigned away from its current viewer.");
   }
 }
 
