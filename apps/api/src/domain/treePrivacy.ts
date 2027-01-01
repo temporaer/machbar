@@ -7,6 +7,13 @@ import { getAncestorIds, getDescendantIds, getDirectChildren } from "../repo/tre
 import { workItemVisibleToViewer } from "./workItemVisibility.js";
 import type { MutationContext } from "./workItemShared.js";
 
+export function privateOwnerMismatch(
+  scope: string, owner: number | null, privacy: number | null, parentOwner?: number | null,
+): boolean {
+  return (scope === "work" && (owner === null || (parentOwner !== undefined && owner !== parentOwner)))
+    || (privacy !== null && owner !== null && owner !== privacy);
+}
+
 /** Compare actual visibility boundaries, not stored task assignments. SQLite
  * may have propagated durable privacy after INSERT/UPDATE ... RETURNING. */
 export function hasMixedPrivacy(db: Db, rootId?: number): boolean {
@@ -22,12 +29,11 @@ export function hasMixedPrivacy(db: Db, rootId?: number): boolean {
     row.role === "task" ? owners?.get(row.id)?.ownerId ?? null : row.owner;
   return rows.some(row => {
     const responsible = owner(row);
-    if (row.scope === "work" && responsible === null) return true;
-    if (row.privacy !== null && responsible !== null && responsible !== row.privacy) return true;
+    if (privateOwnerMismatch(row.scope, responsible, row.privacy)) return true;
     if (row.parentId === null) return false;
     const parent = byId.get(row.parentId);
     return !parent || parent.scope !== row.scope || parent.privacy !== row.privacy ||
-      (row.scope === "work" && responsible !== owner(parent));
+      privateOwnerMismatch(row.scope, responsible, row.privacy, owner(parent));
   });
 }
 
