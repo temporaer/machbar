@@ -70,9 +70,14 @@ Pick one of the following, in rough order of least to most setup:
      automatic review and fix-up on every PR without a per-PR trigger. These
      are maintained externally and handle the security-sensitive parts for you.
 
-Whichever path you choose, the **inner loop still gates everything**: a fix is
-only good once `bash scripts/verify.sh` is green (see `AGENTS.md` ->
-"Running the loop" for the Definition of Done and iteration cap).
+Whichever path you choose, the **inner loop still gates final acceptance**:
+`bash scripts/verify.sh`, applicable browser checks, exact-head CI and
+independent review must pass before merge. Follow `AGENTS.md` →
+"Keep PRs and review loops bounded" and "Running the loop". An explicitly
+owner-authorized isolated architecture-first checkpoint can be temporarily red
+with retained tests and a finite restoration backlog; it is not acceptance.
+Repeated fixes of the same failure class are a reason to revisit the design,
+not to keep patching simply because each intermediate verifier is green.
 
 ## Contract-first verification
 
