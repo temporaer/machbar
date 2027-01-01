@@ -7,9 +7,12 @@ describe("task detail draft provenance", () => {
     "does not advance the sibling of a %s save across an unrelated revision",
     async (field) => {
       const sibling = field === "title" ? "notes" : "title";
-      const { result } = renderHook(() => useTaskDetailEditingSession({
-        taskId: 7, openingId: 1, memberId: 1, readRevision: 1,
-      }));
+      const { result, rerender } = renderHook(
+        ({ revision }) => useTaskDetailEditingSession({
+          taskId: 7, openingId: 1, memberId: 1, readRevision: revision,
+        }),
+        { initialProps: { revision: 1 } },
+      );
       act(() => {
         result.current.begin("title", "Original title");
         result.current.begin("notes", "Original notes");
@@ -17,8 +20,13 @@ describe("task detail draft provenance", () => {
       const write = vi.fn(async (revision: number) => ({
         id: 7, revision: revision + 1, title: "Original title", notes: "Original notes",
       }));
+      rerender({ revision: 2 });
+      act(() => {
+        expect(result.current.refreshCleanDraft(field, field === "title" ? "Original title" : "Original notes",
+          field === "title" ? "Original title" : "Original notes")).toBe(true);
+      });
       await act(async () => {
-        await result.current.commit(field, write, undefined, 2);
+        await result.current.commit(field, write);
       });
       expect(write).toHaveBeenCalledWith(2);
       expect(result.current.revisionForDraft(sibling)).toBe(1);
@@ -58,11 +66,14 @@ describe("task detail draft provenance", () => {
       result.current.begin("notes", "Original notes");
     });
     rerender({ revision: 2 });
-    act(() => { expect(result.current.rebaseDraftToRead("notes", "Original notes")).toBe(true); });
+    act(() => {
+      expect(result.current.refreshCleanDraft("notes", "Original notes", "Original notes")).toBe(true);
+      expect(result.current.refreshCleanDraft("title", "Original title", "Original title")).toBe(true);
+    });
     await act(async () => {
       await result.current.commit("title", async (revision) => ({
         id: 7, revision: revision + 1, title: "Changed title", notes: "Original notes",
-      }), undefined, 2);
+      }));
     });
     expect(result.current.revisionForDraft("notes")).toBe(3);
   });
@@ -81,6 +92,47 @@ describe("task detail draft provenance", () => {
       }));
     });
     expect(result.current.revisionForDraft("notes")).toBe(1);
+  });
+
+  it("does not advance a sibling across a noncontiguous confirmed write", async () => {
+    const { result } = renderHook(() => useTaskDetailEditingSession({
+      taskId: 7, openingId: 1, memberId: 1, readRevision: 1,
+    }));
+    act(() => {
+      result.current.begin("title", "Original title");
+      result.current.begin("notes", "Original notes");
+    });
+    await act(async () => {
+      await result.current.commit("title", async () => ({
+        id: 7, revision: 3, title: "Changed title", notes: "Original notes",
+      }));
+    });
+    expect(result.current.revisionForDraft("notes")).toBe(1);
+  });
+
+  it.each(["title", "notes"] as const)("qualifies %s conflict recovery using a read started after the conflict", async (field) => {
+    const { result, rerender } = renderHook(
+      ({ revision }) => useTaskDetailEditingSession({
+        taskId: 7, openingId: 1, memberId: 1, readRevision: revision,
+      }),
+      { initialProps: { revision: 1 } },
+    );
+    act(() => { result.current.begin(field, "Original"); });
+    const oldRead = result.current.conflictRead();
+    await act(async () => {
+      await expect(result.current.commit(field, async () => {
+        throw Object.assign(new Error("stale"), { name: "ApiError", code: "stale_write_conflict" });
+      })).rejects.toThrow("stale");
+    });
+    const newRead = result.current.conflictRead();
+    rerender({ revision: 2 });
+    expect(result.current.conflictState(field, oldRead, 2, "Original")).toBe("unavailable");
+    expect(result.current.recoverDraft(field, oldRead, 2, "Original")).toBe(false);
+    expect(result.current.conflictState(field, newRead, 2, "Remote")).toBe("changed");
+    expect(result.current.recoverDraft(field, newRead, 2, "Remote")).toBe(false);
+    expect(result.current.recoverDraft(field, newRead, 1, "Original")).toBe(false);
+    act(() => { expect(result.current.recoverDraft(field, newRead, 2, "Original")).toBe(true); });
+    expect(result.current.revisionForDraft(field)).toBe(2);
   });
 
   it.each(["checklist", "attachment"] as const)(

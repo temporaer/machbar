@@ -10,14 +10,14 @@ type SessionIdentity = {
 type TextField = "title" | "notes";
 type OneShot = "checklist" | "attachment";
 type Operation = TextField | OneShot;
-type Draft = { revision: number; baseline?: string | undefined };
+type Draft = { revision: number; baseline?: string | undefined; conflict?: symbol };
+type ConflictRead = Record<TextField, symbol | undefined>;
 
 type Session = SessionIdentity & {
   id: symbol;
   revision: number;
   retired: boolean;
   drafts: Partial<Record<TextField, Draft>>;
-  conflictedDrafts: Set<TextField>;
   savingDrafts: Set<TextField>;
   lastReceipts: Partial<Record<TextField, TaskDetailEditReceipt>>;
 };
@@ -71,7 +71,7 @@ export function useTaskDetailEditingSession({
   if (identity && session === null && readRevision !== null) {
     session = { ...identity, id: Symbol("task-detail-edit-session"), revision: readRevision,
       retired: false, drafts: {},
-      conflictedDrafts: new Set(), savingDrafts: new Set(), lastReceipts: {} };
+      savingDrafts: new Set(), lastReceipts: {} };
     sessionRef.current = session;
   }
   // Open drafts keep their own revisions. Only new operations start from the
@@ -92,7 +92,6 @@ export function useTaskDetailEditingSession({
     if (draftOwner !== "title" && draftOwner !== "notes") return;
     if (!current || current.retired || !current.drafts[draftOwner]) return;
     delete current.drafts[draftOwner];
-    current.conflictedDrafts.delete(draftOwner);
     current.savingDrafts.delete(draftOwner);
     update();
   }, [update]);
@@ -109,23 +108,26 @@ export function useTaskDetailEditingSession({
     current.drafts[draftOwner] = {
       revision: readRevision, baseline: baseline ?? current.drafts[draftOwner]?.baseline,
     };
-    current.conflictedDrafts.delete(draftOwner);
     update();
     return true;
   }, [readRevision, update]);
+  const conflictState = (field: TextField, read: ConflictRead | undefined,
+    revision: number | undefined, value: string | undefined) => {
+    const draft = sessionRef.current?.drafts[field];
+    if (!draft?.conflict) return null;
+    if (read?.[field] !== draft.conflict || revision === undefined || revision <= draft.revision) return "unavailable";
+    return value === draft.baseline ? "compatible" : "changed";
+  };
   const commit = useCallback(async <T extends { id: number; revision: number; title: string; notes: string }>(
     operation: Operation,
     write: (expectedRevision: number) => Promise<T | undefined>,
     isUnchanged?: (value: T) => boolean,
-    explicitRevision?: number,
   ): Promise<TaskDetailEditCommit<T>> => {
     const current = sessionRef.current;
     if (!current || current.retired) return { kind: "retired" };
     const textField = operation === "title" || operation === "notes" ? operation : null;
-    if (textField && (current.savingDrafts.has(textField) || current.conflictedDrafts.has(textField))) return { kind: "unconfirmed" };
-    const capturedRevision = (textField ? current.drafts[textField]?.revision : undefined) ?? current.revision;
-    const expectedRevision = explicitRevision !== undefined &&
-      explicitRevision >= capturedRevision ? explicitRevision : capturedRevision;
+    if (textField && (current.savingDrafts.has(textField) || current.drafts[textField]?.conflict)) return { kind: "unconfirmed" };
+    const expectedRevision = (textField ? current.drafts[textField]?.revision : undefined) ?? current.revision;
     if (textField) {
       current.savingDrafts.add(textField);
       current.drafts[textField] = { ...current.drafts[textField], revision: expectedRevision };
@@ -138,12 +140,12 @@ export function useTaskDetailEditingSession({
         value.revision < expectedRevision ||
         (value.revision === expectedRevision && !isUnchanged?.(value))) return { kind: "unconfirmed" };
       if (value.revision >= current.revision) current.revision = value.revision;
-      if (textField) current.conflictedDrafts.delete(textField);
       for (const field of ["title", "notes"] as const) {
         const sibling = current.drafts[field];
-        if (field !== operation && (textField !== null || field === "title") &&
+        if (value.revision <= expectedRevision + 1 &&
+          field !== operation && (textField !== null || field === "title") &&
           sibling?.revision === expectedRevision &&
-          !current.conflictedDrafts.has(field) &&
+          !sibling.conflict &&
           sibling.baseline !== undefined && sibling.baseline === value[field]) {
           sibling.revision = value.revision;
         }
@@ -166,7 +168,8 @@ export function useTaskDetailEditingSession({
       if (isReadAccessError(cause)) {
         current.retired = true;
       } else if (textField && isStaleWriteConflict(cause)) {
-        current.conflictedDrafts.add(textField);
+        const draft = current.drafts[textField];
+        if (draft) draft.conflict = Symbol("text-conflict");
       }
       throw cause;
     } finally {
@@ -193,12 +196,22 @@ export function useTaskDetailEditingSession({
       sessionRef.current?.drafts[draftOwner]?.revision ??
       sessionRef.current?.revision ??
       null,
-    isDraftConflicted: (draftOwner: TextField) =>
-      sessionRef.current?.conflictedDrafts.has(draftOwner) ?? false,
+    conflictRead: () => ({
+      title: sessionRef.current?.drafts.title?.conflict,
+      notes: sessionRef.current?.drafts.notes?.conflict,
+    }),
+    conflictState,
+    refreshCleanDraft: (field: TextField, value: string, baseline: string) => {
+      const draft = sessionRef.current?.drafts[field];
+      if (!draft || draft.conflict || draft.baseline !== value) return false;
+      return rebaseDraftToRead(field, baseline);
+    },
     begin,
     commit,
     retire,
-    rebaseDraftToRead,
+    recoverDraft: (field: TextField, read: ConflictRead | undefined,
+      revision: number | undefined, value: string | undefined) =>
+      conflictState(field, read, revision, value) === "compatible" && rebaseDraftToRead(field),
     endDraft,
   };
 }

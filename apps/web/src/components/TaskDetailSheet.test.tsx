@@ -3487,6 +3487,35 @@ describe("TaskDetailSheet", () => {
     }));
   });
 
+  it.each(["title", "notes"] as const)("keeps a dirty %s revision across an unrelated refresh", async (field) => {
+    const original = makeTask({ id: 604, revision: 1, title: "Original title", notes: "Original notes", priority: null });
+    let current = original;
+    mockedApi.getTask.mockImplementation(async () => current);
+    mockedApi.updateTask.mockImplementation(async (_id, patch) => {
+      if (patch.expectedRevision !== current.revision) {
+        throw Object.assign(new Error("stale"), { name: "ApiError", code: "stale_write_conflict" });
+      }
+      current = { ...current, priority: patch.priority ?? current.priority, revision: current.revision + 1 };
+      return current;
+    });
+    renderSheet(original.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(original.title);
+    if (field === "title") await userEvent.type(await openTitleEditor(), " draft");
+    else setMarkdownValue(await openNotesEditor(), "Local notes");
+    await userEvent.click(screen.getByRole("button", { name: strings.detailMoreOptions }));
+    await userEvent.click(screen.getByRole("button", { name: "Priorität setzen …" }));
+    await userEvent.click(within(await screen.findByRole("group", { name: "Priorität" })).getByRole("button", { name: "2" }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenCalledWith(original.id, { priority: 2, expectedRevision: 1 }));
+    await waitFor(() => expect(mockedApi.getTask.mock.calls.length).toBeGreaterThan(1));
+    await userEvent.click(screen.getByRole("button", { name: field === "title" ? strings.save : strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(original.id, {
+      [field]: field === "title" ? "Original title draft" : "Local notes", expectedRevision: 1,
+    }));
+    await screen.findByText(strings.textConflictOccurred);
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a conflicted draft disabled until a failed refresh is retried", async () => {
     const original = makeTask({ id: 602, revision: 1, title: "Original title" });
     const remote = { ...original, revision: 2, priority: 2 };
@@ -3642,6 +3671,9 @@ describe("TaskDetailSheet", () => {
     let current = task;
     mockedApi.getTask.mockImplementation(async () => current);
     mockedApi.updateTask.mockImplementation(async (_id, patch) => {
+      if (patch.expectedRevision !== current.revision) {
+        throw Object.assign(new Error("stale"), { name: "ApiError", code: "stale_write_conflict" });
+      }
       current = {
         ...current,
         ...(typeof patch.priority === "number" ? { priority: patch.priority } : {}),
@@ -3674,6 +3706,14 @@ describe("TaskDetailSheet", () => {
     expect(notesField).toBeInTheDocument();
     expect(markdownValue(notesField)).toBe("alt neu");
     expect(mockedApi.updateTask).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
+    await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(49, {
+      notes: "alt neu",
+      expectedRevision: 1,
+    }));
+    await screen.findByText(strings.textConflictOccurred);
+    await waitFor(() => expect(screen.getByRole("button", { name: strings.saveNotes })).toBeEnabled());
+    expect(mockedApi.updateTask).toHaveBeenCalledTimes(2);
     await userEvent.click(screen.getByRole("button", { name: strings.saveNotes }));
     await waitFor(() => expect(mockedApi.updateTask).toHaveBeenLastCalledWith(49, {
       notes: "alt neu",
