@@ -489,6 +489,45 @@ describe("TaskDetailSheet", () => {
     expect(mockedApi.updateTask).not.toHaveBeenCalled();
   });
 
+  it("requalifies a dirty conversion again after a later host refresh and held read", async () => {
+    const task = makeTask({ id: 531, title: "Original", status: "captured", revision: 1 });
+    let server = task;
+    mockedApi.getTask.mockImplementation(async () => server);
+    mockedApi.convertTaskToStory.mockResolvedValue(makeProject({ id: task.id }));
+    let refresh!: () => Promise<void>;
+    function RefreshControl() { refresh = useRefresh().bump; return null; }
+    renderWithProviders(<OpenerHarness taskId={task.id}><RefreshControl /><TaskDetailSheet /><TaskWorkflowHost /></OpenerHarness>);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    await userEvent.click(screen.getByRole("button", { name: strings.classifyAsBacklog }));
+    server = { ...task, revision: 2, title: "Second" };
+    await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard })).getByRole("button", { name: strings.discard }));
+    const confirm = await screen.findByRole("button", { name: strings.convertToProjectBacklog });
+    await userEvent.click(await screen.findByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    server = { ...task, revision: 3, title: "Third" };
+    let resolveRead!: (value: Task) => void;
+    let reads = 0;
+    mockedApi.getTask.mockImplementation(async () => {
+      reads++;
+      if (reads > 2) return new Promise(resolve => { resolveRead = resolve; });
+      return server;
+    });
+    act(() => { void refresh(); });
+    await waitFor(() => expect(resolveRead).toBeDefined());
+    expect(confirm).toBeDisabled();
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    await act(async () => resolveRead(server));
+    expect(confirm).toBeDisabled();
+    mockedApi.getTask.mockResolvedValue(server);
+    await userEvent.click(await screen.findByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    await userEvent.click(confirm);
+    await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenCalledWith(task.id, expect.objectContaining({ expectedRevision: 3 })));
+  });
+
   it("does not open conversion after a failed dirty save", async () => {
     const task = makeTask({ id: 531, title: "Original", status: "captured", revision: 1 });
     mockedApi.getTask.mockResolvedValue(task);

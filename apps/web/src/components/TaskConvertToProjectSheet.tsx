@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Task } from "@machbar/shared";
 import { api, type TaskDetail } from "../lib/api";
 import { useStrings } from "../lib/strings";
@@ -22,6 +22,11 @@ function openActionDescendants(tasks: Task[]): Task[] {
   ]);
 }
 
+type Qualification = {
+  revision: number;
+  status: "reading" | "reading-conflict" | "ready" | "conflict" | "failed";
+};
+
 /** Focused `task.convertToProject` workflow — the canonical destination regardless of rail/keyboard/detail invocation. */
 export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onFailure, isCurrent = () => true }: {
   task: Task; expectedRevision?: number | undefined; onClose: () => void; onFailure?: (cause: unknown) => void; isCurrent?: () => boolean;
@@ -36,43 +41,45 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
   const [preservedStepTitle, setPreservedStepTitle] = useState(task.title);
   const [preservedStepTitleEdited, setPreservedStepTitleEdited] = useState(false);
   const [dependencyTargets, setDependencyTargets] = useState<Record<number, number>>({});
-  const [qualifiedRevision, setQualifiedRevision] = useState(expectedRevision);
-  const [qualifiedRead, setQualifiedRead] = useState(expectedRevision === undefined);
-  const [reading, setReading] = useState(expectedRevision !== undefined);
-  const [revisionConflict, setRevisionConflict] = useState(false);
+  const [qualification, setQualification] = useState<Qualification | null>(
+    expectedRevision === undefined ? null : { revision: expectedRevision, status: "reading" },
+  );
   const readSequence = useRef(0);
 
   useEffect(() => {
-    setCurrentTask(task);
-    if (qualifiedRevision !== undefined && task.revision !== qualifiedRevision) setRevisionConflict(true);
+    if (!qualification) setCurrentTask(task);
   }, [task]);
   useEffect(() => {
     if (!preservedStepTitleEdited) setPreservedStepTitle(currentTask.title);
   }, [currentTask.title, preservedStepTitleEdited]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const sequence = ++readSequence.current;
-    if (qualifiedRevision !== undefined) {
-      setQualifiedRead(false);
-      setReading(true);
-    }
+    setQualification(current => current && {
+      ...current,
+      status: current.status === "conflict" || current.status === "failed" ||
+        current.status === "reading-conflict" || task.revision > current.revision ? "reading-conflict" : "reading",
+    });
     api.getTask(task.id).then((latest) => {
       if (sequence !== readSequence.current) return;
-      setCurrentTask(latest);
-      if (qualifiedRevision !== undefined) {
-        setReading(false);
-        if (latest.revision !== qualifiedRevision) setRevisionConflict(true);
-        else setQualifiedRead(true);
+      if (qualification) {
+        if (latest.revision === qualification.revision) setCurrentTask(latest);
+        setQualification(current => current && {
+          ...current,
+          status: current.status === "reading-conflict" || latest.revision !== current.revision ? "conflict" : "ready",
+        });
+      } else {
+        setCurrentTask(latest);
       }
     }).catch((cause) => {
       if (sequence !== readSequence.current) return;
       onFailure?.(cause);
-      setReading(false);
+      setQualification(current => current && { ...current, status: "failed" });
       setError(localizedErrorMessage(cause, strings));
     });
     return () => { readSequence.current++; };
   }, [task.id, task.revision, strings]);
-  const qualificationBlocked = qualifiedRevision !== undefined &&
-    (!qualifiedRead || revisionConflict || task.revision !== qualifiedRevision || currentTask.revision !== qualifiedRevision);
+  const qualificationBlocked = qualification !== null &&
+    (qualification.status !== "ready" || task.revision > qualification.revision || currentTask.revision !== qualification.revision);
   const retryQualification = async () => {
     if (!isCurrent()) return;
     const sequence = ++readSequence.current;
@@ -82,12 +89,12 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
       if (sequence !== readSequence.current || !isCurrent()) return;
       setCurrentTask(latest);
       setDependencyTargets({});
-      setQualifiedRevision(undefined);
-      setRevisionConflict(false);
+      setQualification({ revision: latest.revision, status: "ready" });
       setError(null);
     } catch (cause) {
       if (sequence !== readSequence.current || !isCurrent()) return;
       onFailure?.(cause);
+      setQualification(current => current && { ...current, status: "failed" });
       setError(localizedErrorMessage(cause, strings));
     } finally {
       if (isCurrent()) setBusy(false);
@@ -132,7 +139,7 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
         expectedDescendantRevisions: currentTask.hierarchyRevisions
           ? currentTask.hierarchyRevisions.filter((entry) => entry.id !== currentTask.id && !currentTask.ancestors?.some((parent) => parent.id === entry.id)).map(({ id, revision }) => ({ taskId: id, revision }))
           : descendantRevisions(currentTask.children),
-        expectedRevision: qualifiedRevision ?? currentTask.revision,
+        expectedRevision: qualification?.revision ?? currentTask.revision,
       };
       const converted = await api.convertTaskToStory(task.id, input);
       bump();
@@ -147,8 +154,8 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
       if (isStaleWriteConflict(cause)) {
         setDependencyTargets({});
         bump();
-        if (qualifiedRevision !== undefined) {
-          setRevisionConflict(true);
+        if (qualification) {
+          setQualification(current => current && { ...current, status: "conflict" });
           setError(localizedErrorMessage(cause, strings));
           return;
         }
@@ -181,10 +188,10 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
       }}
     >
       <div className="stack">
-        {qualifiedRevision !== undefined && (revisionConflict || task.revision !== qualifiedRevision || error) ? (
+        {qualification && (qualification.status === "conflict" || qualification.status === "failed" || task.revision > qualification.revision || error) ? (
           <div role="alert">
             <p>{error ?? strings.apiErrorMessages.stale_write_conflict}</p>
-            <button type="button" className="btn" disabled={busy || reading} onClick={() => void retryQualification()}>{strings.retry}</button>
+            <button type="button" className="btn" disabled={busy || qualification.status === "reading" || qualification.status === "reading-conflict"} onClick={() => void retryQualification()}>{strings.retry}</button>
           </div>
         ) : null}
         {blockReason ? (
@@ -220,7 +227,7 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
             ))}
           </>
         )}
-        {error && qualifiedRevision === undefined ? (
+        {error && qualification === null ? (
           <div className="task-row-error" role="alert">
             {error}
           </div>

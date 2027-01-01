@@ -187,6 +187,34 @@ describe("TaskConvertToProjectSheet", () => {
     await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenLastCalledWith(42, expect.objectContaining({ expectedRevision: 2 })));
   });
 
+  it("keeps a retried revision qualified across stale host props and a later held read", async () => {
+    const task = makeTask({ id: 42, status: "captured", revision: 1 });
+    const second = { ...task, revision: 2, title: "Second" };
+    const third = { ...task, revision: 3, title: "Third" };
+    mockedApi.getTask.mockResolvedValue(second);
+    const { rerender } = renderWithProviders(<TaskConvertToProjectSheet task={task} expectedRevision={1} onClose={vi.fn()} />);
+    const confirm = screen.getByRole("button", { name: strings.convertToProjectBacklog });
+    await userEvent.click(await screen.findByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    rerender(<TaskConvertToProjectSheet task={{ ...task }} expectedRevision={1} onClose={vi.fn()} />);
+    expect(await screen.findByText(/Second/)).toBeInTheDocument();
+    expect(confirm).toBeEnabled();
+    let resolveRead!: (value: typeof task) => void;
+    mockedApi.getTask.mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve; }));
+    rerender(<TaskConvertToProjectSheet task={third} expectedRevision={1} onClose={vi.fn()} />);
+    await waitFor(() => expect(resolveRead).toBeDefined());
+    expect(confirm).toBeDisabled();
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    await act(async () => resolveRead(third));
+    expect(confirm).toBeDisabled();
+    mockedApi.getTask.mockResolvedValue(third);
+    await userEvent.click(screen.getByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+    await userEvent.click(confirm);
+    await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenCalledWith(42, expect.objectContaining({ expectedRevision: 3 })));
+  });
+
   it("does not bypass an outstanding qualified read when the host revision differs", async () => {
     const task = makeTask({ id: 42, status: "captured", revision: 2 });
     const denied = Object.assign(new Error("Denied"), { name: "ApiError", status: 403 });
@@ -198,6 +226,44 @@ describe("TaskConvertToProjectSheet", () => {
     expect(retry).toBeDisabled();
     await act(async () => rejectRead(denied));
     expect(onFailure).toHaveBeenCalledWith(denied);
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+  });
+
+  it("keeps a retried conversion blocked after a later denied read", async () => {
+    const task = makeTask({ id: 42, status: "captured", revision: 1 });
+    const second = { ...task, revision: 2 };
+    const third = { ...task, revision: 3 };
+    const denied = Object.assign(new Error("Denied"), { name: "ApiError", status: 403 });
+    const onFailure = vi.fn();
+    mockedApi.getTask.mockResolvedValue(second);
+    const { rerender } = renderWithProviders(<TaskConvertToProjectSheet task={task} expectedRevision={1} onClose={vi.fn()} onFailure={onFailure} />);
+    const confirm = screen.getByRole("button", { name: strings.convertToProjectBacklog });
+    await userEvent.click(await screen.findByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    let rejectRead!: (cause: unknown) => void;
+    mockedApi.getTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRead = reject; }));
+    rerender(<TaskConvertToProjectSheet task={third} expectedRevision={1} onClose={vi.fn()} onFailure={onFailure} />);
+    await waitFor(() => expect(rejectRead).toBeDefined());
+    expect(confirm).toBeDisabled();
+    await act(async () => rejectRead(denied));
+    expect(onFailure).toHaveBeenCalledWith(denied);
+    expect(confirm).toBeDisabled();
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+  });
+
+  it("does not clear an observed host conflict when later reads return the pinned revision", async () => {
+    const task = makeTask({ id: 42, status: "captured", revision: 1 });
+    const second = { ...task, revision: 2 };
+    mockedApi.getTask.mockResolvedValue(second);
+    const { rerender } = renderWithProviders(<TaskConvertToProjectSheet task={task} expectedRevision={1} onClose={vi.fn()} />);
+    const confirm = screen.getByRole("button", { name: strings.convertToProjectBacklog });
+    await userEvent.click(await screen.findByRole("button", { name: strings.retry }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    rerender(<TaskConvertToProjectSheet task={{ ...task, revision: 3 }} expectedRevision={1} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: strings.retry })).toBeEnabled());
+    rerender(<TaskConvertToProjectSheet task={second} expectedRevision={1} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: strings.retry })).toBeEnabled());
+    expect(confirm).toBeDisabled();
     expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
   });
 
