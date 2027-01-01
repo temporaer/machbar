@@ -185,14 +185,20 @@ function TaskDetailSheetContent() {
   const detailEditSessionRef = useRef<ReturnType<typeof useTaskDetailEditingSession> | null>(null);
   const [attachmentPending, setAttachmentPending] = useState(false);
   const attachmentConflictRevisionRef = useRef<number | null>(null);
-  const [textExit, setTextExit] = useState<TextExit | null>(null);
+  const textExit = useRef<TextExit | null>(null);
+  const [, updateTextExit] = useState(0);
+  const setTextExit = useCallback((pending: TextExit | null) => {
+    if (textExit.current === pending) return;
+    textExit.current = pending;
+    updateTextExit(version => version + 1);
+  }, []);
   const finishTextExit = (pending: TextExit) => {
     setTextExit(null);
     pending.run();
   };
   useLayoutEffect(() => {
     setTextExit(null);
-  }, [openTaskId, taskWorkflow.detailOpeningId]);
+  }, [openTaskId, taskWorkflow.detailOpeningId, setTextExit]);
   const workflowKind = taskWorkflow.current?.kind ?? null;
   const readOnlyInspection = taskWorkflow.detailMode === "prerequisite";
   const dispatchCommand = (...args: Parameters<typeof dispatch>) => {
@@ -287,7 +293,7 @@ function TaskDetailSheetContent() {
   useLayoutEffect(() => {
     if (task) return;
     setTextExit(null);
-  }, [task]);
+  }, [task, setTextExit]);
   const contentOpeningRef = useRef(0);
   useEffect(() => {
     contentOpeningRef.current += 1;
@@ -504,23 +510,24 @@ function TaskDetailSheetContent() {
   const notesDirty =
     textFieldsBaseline !== null && notesDraft !== textFieldsBaseline.notes;
   const contentDirty = titleDirty || notesDirty;
-  const guardEnabled = openTaskId !== null && (attachmentPending || contentDirty || savingTextFields || !!textExit);
+  const pendingTextExit = textExit.current;
+  const guardEnabled = openTaskId !== null && (attachmentPending || contentDirty || savingTextFields || !!pendingTextExit);
   useTaskWorkflowNavigationGuard("detail", !detailEditSession.retired && (attachmentPending || contentDirty || savingTextFields),
     (proceed, cancel, preserveText) => {
-      if (attachmentPending || textExit || detailEditSession.retired) {
+      if (attachmentPending || textExit.current || detailEditSession.retired) {
         cancel();
       } else if (savingTextFields || (contentDirty && !preserveText)) {
-        setTextExit(current => current ?? { run: proceed, cancel });
+        setTextExit({ run: proceed, cancel });
       } else {
         proceed();
       }
     }, guardEnabled, `${taskWorkflow.detailOpeningId}:${openTaskId}`);
   useLayoutEffect(() => {
-    if (detailEditSession.retired && textExit) {
-      textExit.cancel?.();
+    if (detailEditSession.retired && pendingTextExit) {
+      pendingTextExit.cancel?.();
       setTextExit(null);
     }
-  }, [detailEditSession.retired, textExit]);
+  }, [detailEditSession.retired, pendingTextExit, setTextExit]);
   if (openTaskId === null) return null;
   const textConflictState = (field: "title" | "notes") =>
     detailEditSession.conflictState(field, taskRead?.textConflicts, task?.revision, task?.[field]);
@@ -1526,9 +1533,9 @@ function TaskDetailSheetContent() {
         }}
       />
     ) : null}
-    {(attachmentPending || contentDirty || savingTextFields || textExit) ? (
+    {(attachmentPending || contentDirty || savingTextFields || pendingTextExit) ? (
       <DetailExitGuard textSaving={savingTextFields} saveText={saveTextFieldsForExit}
-        discardText={discardTextFieldsForExit} pending={textExit}
+        discardText={discardTextFieldsForExit} pending={pendingTextExit}
         setPending={setTextExit} finish={finishTextExit} />
     ) : null}
 

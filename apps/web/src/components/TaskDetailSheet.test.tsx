@@ -2641,6 +2641,10 @@ describe("TaskDetailSheet", () => {
       <button onClick={() => workflow.historyChanged()}>Retire navigation opening</button>
       <button onClick={() => capturedClose.current()}>Captured close</button>
       <button onClick={() => { detail.open(taskId + 1); detail.open(taskId + 2); }}>Replace twice</button>
+      <button onClick={() => {
+        detail.open(taskId + 1);
+        workflow.open("plan", taskId, "scheduled", detail.getHandoff());
+      }}>Replace then plan</button>
       {(["plan", "availability", "waitingLifecycle"] as const).map(kind =>
         <button key={kind} onClick={() => workflow.open(kind, taskId, "scheduled", detail.getHandoff())}>
           Open {kind}
@@ -2678,6 +2682,21 @@ describe("TaskDetailSheet", () => {
     await userEvent.click(within(await screen.findByRole("dialog", { name: strings.discard }))
       .getByRole("button", { name: strings.discard }));
     await waitForTaskTitle("Task 61");
+  });
+
+  it("does not open a preserving workflow over a pending replacement in the same turn", async () => {
+    const task = makeTask({ id: 60, title: "Original" });
+    mockedApi.getTask.mockImplementation(async id => makeTask({ id, title: id === 60 ? "Original" : `Task ${id}` }));
+    renderNavigationSheet(task.id);
+    await userEvent.click(screen.getByText("open"));
+    await waitForTaskTitle(task.title);
+    await userEvent.type(await openTitleEditor(), " draft");
+    fireEvent.click(screen.getByText("Replace then plan"));
+    const prompt = await screen.findByRole("dialog", { name: strings.discard });
+    expect(screen.queryByRole("dialog", { name: strings.planning })).not.toBeInTheDocument();
+    await userEvent.click(within(prompt).getByRole("button", { name: strings.discard }));
+    await waitForTaskTitle("Task 61");
+    expect(screen.queryByRole("dialog", { name: strings.planning })).not.toBeInTheDocument();
   });
 
   function renderNavigationSheet(taskId: number) {
