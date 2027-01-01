@@ -197,6 +197,65 @@ Prefer behavioral, invariant, and concurrency tests over tests that freeze an
 internal call graph. Run `npm run architecture` before the normal typecheck,
 tests, and build.
 
+## Keep PRs and review loops bounded
+
+The default unit is one independently reviewable, mergeable behavior change or
+architectural seam. Do not accumulate adjacent cleanup, unrelated defects,
+new features or migration work merely because a file is already open. Prefer
+serial small PRs from current main when they can stand alone; propose that
+sequence before implementing if the request crosses several ownership/domain
+boundaries. Keep inherently atomic changes together. Do not split an unverified feature across main or
+start overlapping implementations. An owner-approved combined merge unit
+takes precedence over the default.
+
+For a nontrivial refactor, start with a short note in the existing PR (or
+initial working notes): approved scope and non-goals, actual callers and
+canonical state/mutation owners, smallest viable alternative including no
+change, intended deletions, and how the change can be verified. Resolve real
+product-rule ambiguities, especially authorization, data integrity and
+lifecycle, before building around an assumption. Do not require a separate
+specification or approval when the implementation is already authorized.
+
+- Architecture is about ownership and coupling, not just LOC or green tests.
+  Compare the actual production code and callers against main and the preceding
+  increment: who owns each lifetime, mutable copies of identity/draft/operation
+  state, required props/refs/effects/handles/continuations, integration points,
+  and production LOC. Prefer deleting coordination to relocating it. Explain
+  any net increase by a necessary invariant, not a hypothetical future caller.
+  A renamed registry, wrapper or generic protocol over the same duplicated
+  state is not simplification.
+- For an explicitly owner-authorized architecture-first refactor on an isolated
+  unmerged branch, establish the coherent structure first, then restore
+  behavior in small sequential increments, then run final integration checks.
+  Intermediate checkpoints may be temporarily red only within that authorization.
+  Keep retained tests and contract evidence intact; record a finite backlog of
+  known regressions with exact failing tests and intended restoration. Do not
+  add skips, weaken, fake or delete retained tests to obtain green, change
+  released behavior, merge, deploy, or call a checkpoint acceptance. Ordinary
+  review handoffs without that authorization remain green; final acceptance
+  is always fully green.
+- Watch for churn: if two focused review/fix iterations revisit the same
+  failure class, the refactor repeatedly adds coordination instead of removing
+  it, or the PR grows across an unplanned ownership/domain boundary, stop adding
+  patches. Inspect the root cause and compare a smaller replacement/seam or
+  deletion against continuing. Within authorized scope, choose the simpler
+  route; if it would alter product contract, merge unit or require additional
+  authority, report the concrete decision and wait. Do not create another
+  overlapping PR or throw away verified work without owner approval.
+- At each coding-session boundary report what actually changed, which
+  invariants are restored, known remaining failures and the next bounded
+  problem. Serialize overlapping sessions; do not queue another implementation
+  while one is active. Review an authorized checkpoint against its current phase;
+  known restoration backlog is not a request to revert the structure. No omnibus
+  review checklist on each increment. Classify feedback
+  by proven regression, separately authorized existing defect, obsolete or
+  unsupported finding; deduplicate against the current code. Fix the root
+  invariant at its canonical boundary with the relevant counterexamples, not
+  every bot comment mechanically. Do not silently relax acceptance or clear a
+  finding without evidence. If a security/privacy blocker is discovered,
+  prevent release and resolve it within the authorized scope or obtain a
+  scope decision; do not bypass it just to keep the PR small.
+
 ## Design verification before implementation
 
 For behavioral changes, establish the verification contract before editing
@@ -243,7 +302,11 @@ This repository is set up for an autonomous verify-until-green agent loop.
   network-enabled setup phase; the loop itself runs offline.
 - Network/loopback tests are skipped under `CODEX_SANDBOX_NETWORK_DISABLED` and
   are covered by CI instead; do not try to make them pass in the sandbox.
-- Definition of Done: all of `scripts/verify.sh` passes AND a PR is open.
+- Final Definition of Done: all of `scripts/verify.sh` passes, applicable
+  desktop/mobile browser checks pass, and a PR with the complete authorized
+  scope is open for independent review. Exact-head CI and independent review
+  must pass before merge. Session completion or a refactor checkpoint is not
+  final acceptance.
 - Before calling a behavioral change verified, identify the failure class and
   cover it at the lowest suitable level. Extend the existing authorization,
   transport-contract or event-sequence matrix when the changed behavior fits
@@ -263,12 +326,20 @@ This repository is set up for an autonomous verify-until-green agent loop.
   (desktop/mobile Chromium). Do not rely solely on provider-rich component test
   wrappers to prove the real app mount tree works. The browser CI job runs in
   parallel and saves failure traces.
-- Always run the verifier before finishing. Do not declare work complete on an
+- Run the appropriate focused checks early and the full verifier before final
+  acceptance. For an explicitly authorized architecture checkpoint, report
+  the actual check results and known failures rather than fighting expected
+  red tests before the structure is complete. Otherwise never finish on an
   unverified or red tree.
-- Iteration cap: if the verifier is still failing after a few focused attempts
-  (about three), stop and ask a human rather than continuing to loop.
-- When review comments arrive, address them, re-run `bash scripts/verify.sh`,
-  and only then re-request review.
+- Iteration cap: after about three focused attempts at an unexpected verifier
+  failure, stop and diagnose the failure class rather than continuing to loop.
+  Distinguish reproducible product regressions, transient infrastructure and
+  missing setup. Escalate only a genuine blocker/decision; do not weaken tests
+  or repeatedly rerun unexplained failures merely to obtain green.
+- Review/fix cycles follow the bounded loop above. Verify the actual fix against
+  the originating regression and adjacent canonical paths, then run the
+  appropriate full checks before re-requesting final review. Report local,
+  hosted exact-head and unrun checks separately.
 
 The review-to-fix loop is handled off the shelf rather than by a repo-owned
 workflow; see [`docs/loop-engineering.md`](docs/loop-engineering.md) for the
