@@ -914,6 +914,17 @@ a {
   flex-wrap: wrap;
 }
 
+.today-agenda {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.today-agenda:disabled {
+  pointer-events: none;
+}
+
 .today-page > .page-header > .page-header-actions {
   margin-left: auto;
   flex-wrap: wrap;

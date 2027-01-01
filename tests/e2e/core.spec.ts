@@ -96,6 +96,42 @@ test("Work Today uses the selected member's real inventory for commands", async 
   expect((await detail.json()).status).toBe("done");
 });
 
+test("Today keeps the agenda readable and commands disabled when inventory fails", async ({ page, isMobile }) => {
+  const item = await task(page, { dueDate: "2000-01-01" });
+  let unavailable = true, writes = 0;
+  await page.route("**/api/search?**", route => unavailable
+    ? route.fulfill({ status: 503, json: { error: { message: "Offline" } } })
+    : route.continue());
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === `/api/tasks/${item.id}/complete` && request.method() === "POST") writes++;
+  });
+  await page.goto("/#/today");
+  const row = page.locator(`[data-workitem-id="${item.id}"]`).first();
+  await expect(row).toBeVisible();
+  await expect(row.getByRole("button", { name: new RegExp(item.title) })).toBeDisabled();
+  await expect(page.getByText("Bitte aktualisiere die Ansicht, bevor du diese Aufgabe abschließt.")).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("Enter");
+  const box = await row.boundingBox();
+  expect(box).not.toBeNull();
+  const x = box!.x + 50, y = box!.y + box!.height / 2;
+  if (isMobile) {
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (const distance of [25, 50, 75, 96]) {
+      await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + distance, y }] });
+    }
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await touch.detach();
+  } else {
+    await page.mouse.click(x, y);
+  }
+  expect(writes).toBe(0);
+  unavailable = false;
+  await page.getByRole("button", { name: "Erneut versuchen" }).click();
+  await expect(row.getByRole("button", { name: new RegExp(item.title) })).toBeEnabled();
+});
+
 test("guided capture refreshes Inbox when a pending save finishes after navigation", async ({ page }) => {
   const title = `Pending thought ${randomUUID()}`;
   let release!: () => void;

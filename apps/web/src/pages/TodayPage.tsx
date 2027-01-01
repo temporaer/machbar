@@ -26,6 +26,7 @@ import { compactTaskTrees, flattenTasks } from "../lib/taskHelpers";
 import { InteractiveWorkItemView } from "../components/InteractiveWorkItemView";
 import { useResponsibilityHandoffActions } from "../lib/useResponsibilityHandoffActions";
 import { useResponsibilityHandoffs } from "../lib/useResponsibilityHandoffs";
+import { isReadAccessError } from "../lib/errorMessage";
 
 export function TodayPage() {
   const strings = useStrings();
@@ -66,7 +67,12 @@ export function TodayPage() {
       const selectionDate = browserCalendarDate();
       const [agenda, inventory] = await Promise.all([
         api.getAgenda(currentMemberId, scope, selectionDate),
-        api.searchTasks({ includeTerminal: true }, signal, true, scope === "all" ? null : currentMemberId),
+        api.searchTasks({ includeTerminal: true }, signal, true, scope === "all" ? null : currentMemberId)
+          .catch((cause: unknown) => {
+            if (signal.aborted || isReadAccessError(cause) ||
+                (cause instanceof Error && cause.name === "AbortError")) throw cause;
+            return null;
+          }),
       ]);
       return {
         selectionKey: agendaSelectionKey,
@@ -137,7 +143,7 @@ export function TodayPage() {
   );
   // The two viewer-authorized projections can straddle a write. Never
   // substitute an unseen revision or use the pruned agenda as a fallback.
-  const commandError = refreshError ?? (flattenTasks(visibleTasks).some(
+  const commandError = refreshError ?? (loadedAgenda?.inventory === null || flattenTasks(visibleTasks).some(
     task => commandTasks.get(task.id)?.revision !== task.revision,
   ) ? strings.taskCommandUnavailable : null);
   const containsImportantTask = (task: Task): boolean =>
@@ -366,7 +372,7 @@ export function TodayPage() {
         {agenda ? (
           <InterventionFocusStrip focus={agenda.interventions} />
         ) : null}
-        <div {...(commandError ? { inert: "" } : {})}>
+        <fieldset className="today-agenda" disabled={commandError !== null}>
         {agenda
           ? (() => {
               const total =
@@ -470,7 +476,7 @@ export function TodayPage() {
               );
             })()
           : null}
-        </div>
+        </fieldset>
         <QuickAdd {...(scope === "work" ? { defaultScope: "work" as const } : {})} />
       </div>
     </InteractiveWorkItemView>
