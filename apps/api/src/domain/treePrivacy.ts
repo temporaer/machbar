@@ -23,7 +23,7 @@ export function hasMixedPrivacy(db: Db, rootId?: number): boolean {
   }).from(workItems).where(rootId === undefined ? undefined
     : inArray(workItems.id, [rootId, ...getDescendantIds(db, rootId)])).all();
   const owners = rows.some(row => row.scope === "work" || row.privacy !== null)
-    ? getEffectiveOwners(db) : null;
+    ? getEffectiveOwners(db, [], rootId) : null;
   const byId = new Map(rows.map(row => [row.id, row]));
   const owner = (row: typeof rows[number]) =>
     row.role === "task" ? owners?.get(row.id)?.ownerId ?? null : row.owner;

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
@@ -15,6 +15,7 @@ import { completeTask } from "../src/domain/taskWorkflow.js";
 import { listResponsibilityHandoffs, offerResponsibility } from "../src/domain/responsibilityHandoffs.js";
 import { effectiveOwnerId } from "../src/domain/workItemShared.js";
 import { hasMixedPrivacy } from "../src/domain/treePrivacy.js";
+import * as effectiveRepo from "../src/repo/effectiveRepo.js";
 import { activateProject } from "../src/domain/storyWorkflow.js";
 import { getContributionSummary } from "../src/repo/contributionRepo.js";
 import { closeTestContext, createTestContext, insertTestProject, insertTestTask, type TestContext } from "./helpers.js";
@@ -27,6 +28,7 @@ describe("work-task scope", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await closeTestContext(ctx);
   });
 
@@ -37,6 +39,80 @@ describe("work-task scope", () => {
       .returning()
       .get();
   }
+
+  it.each(["work", "durable", "household"] as const)(
+    "bounds privacy owner computation during a 30-step %s batch",
+    kind => {
+      const db = ctx.handle.db;
+      const owner = member("Owner");
+      for (let i = 0; i < 60; i++) insertTestTask(db, { title: `Unrelated ${i}` });
+      const parent = kind === "work"
+        ? createTask(db, { title: "Work", scope: "work", createdByMemberId: owner.id })
+        : kind === "durable"
+          ? insertTestTask(db, { title: "Private", privacyOwnerMemberId: owner.id })
+          : createTask(db, { title: "Shared" });
+      const owners = vi.spyOn(effectiveRepo, "getEffectiveOwners");
+      const result = createTaskStepBatchForTask(db, parent.id, {
+        expectedRevision: parent.revision,
+        steps: Array.from({ length: 30 }, (_, i) => ({ title: `Step ${i}` })),
+      }, { viewerMemberId: owner.id });
+      expect(result.tasks).toHaveLength(30);
+      const scopedResults = owners.mock.calls.flatMap((args, index) =>
+        args[2] === parent.id ? [owners.mock.results[index]!.value as Map<number, unknown>] : []);
+      if (kind === "household") {
+        expect(scopedResults).toHaveLength(0);
+      } else {
+        expect(scopedResults.map(result => result.size)).toEqual(
+          Array.from({ length: 30 }, (_, i) => i + 2),
+        );
+        expect(effectiveRepo.getEffectiveOwners(db).size).toBe(91);
+      }
+      const rows = db.select().from(schema.workItems).where(eq(schema.workItems.parentId, parent.id)).all();
+      expect(rows).toHaveLength(30);
+      expect(rows.every(row => row.privacyOwnerMemberId === (kind === "durable" ? owner.id : null))).toBe(true);
+    },
+  );
+
+  it("rolls back a batch against a legacy mixed private tree", () => {
+    const db = ctx.handle.db;
+    const a = member("A"), b = member("B");
+    const root = createTask(db, { title: "Root", scope: "work", createdByMemberId: a.id });
+    insertTestProject(db, { title: "Hidden", parentId: root.id, scope: "work", ownerMemberId: b.id });
+    const before = ctx.handle.sqlite.serialize();
+    expect(() => createTaskStepBatchForTask(db, root.id, {
+      expectedRevision: root.revision,
+      steps: Array.from({ length: 30 }, (_, i) => ({ title: `Step ${i}` })),
+    }, { viewerMemberId: a.id })).toThrow(expect.objectContaining({ code: "scope_mismatch" }));
+    expect(ctx.handle.sqlite.serialize().equals(before)).toBe(true);
+  });
+
+  it("preserves effective-owner inheritance across task and nested-project roots", () => {
+    const db = ctx.handle.db;
+    const a = member("A"), b = member("B");
+    const project = insertTestProject(db, { title: "Project", ownerMemberId: a.id });
+    const inherited = insertTestTask(db, { title: "Inherited", projectId: project.id });
+    const explicit = insertTestTask(db, {
+      title: "Explicit", parentTaskId: inherited.id, ownerInheritanceMode: "explicit", ownerMemberId: b.id,
+    });
+    const nested = insertTestProject(db, { title: "Nested", parentId: explicit.id, ownerMemberId: b.id });
+    const leaf = insertTestTask(db, { title: "Leaf", projectId: nested.id });
+    const none = insertTestTask(db, { title: "None", parentTaskId: leaf.id, ownerInheritanceMode: "none" });
+    insertTestTask(db, { title: "Unrelated" });
+    const ids = [inherited.id, explicit.id, leaf.id, none.id];
+    for (const hidden of [[], [explicit.id]]) {
+      const all = effectiveRepo.getEffectiveOwners(db, hidden);
+      const scoped = effectiveRepo.getEffectiveOwners(db, hidden, project.id);
+      expect([...scoped]).toEqual([...all].filter(([id]) => ids.includes(id)));
+      expect([...effectiveRepo.getEffectiveOwners(db, hidden, explicit.id)]).toEqual([...scoped]);
+    }
+    const taskRoot = insertTestTask(db, {
+      title: "Task root", ownerInheritanceMode: "explicit", ownerMemberId: a.id,
+    });
+    const taskLeaf = insertTestTask(db, { title: "Task leaf", parentTaskId: taskRoot.id });
+    const taskTree = effectiveRepo.getEffectiveOwners(db, [], taskRoot.id);
+    expect(taskTree.get(taskLeaf.id)).toEqual({ ownerId: a.id, ownerSource: "parent" });
+    expect(taskTree.size).toBe(2);
+  });
 
   // Offers persisted before work transfers were restricted to inheriting trees.
   function legacyOffer(entityType: "task" | "project", item: { id: number; revision: number },

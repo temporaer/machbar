@@ -18,9 +18,10 @@ function inheritanceVisibility(hiddenIds: readonly number[]) {
 }
 
 /**
- * Computes effective owner inheritance for every task in the database in a
- * single pass, via a SQLite recursive CTE that walks the unified `parent_id`
- * chain top-down. Tasks directly below a story resolve against that story;
+ * Computes effective owner inheritance for every task in the database, or
+ * within the complete top-level hierarchy containing rootId, via a SQLite
+ * recursive CTE that walks the unified `parent_id` chain top-down.
+ * Tasks directly below a story resolve against that story;
  * tasks below tasks resolve against their parent task's already-computed
  * effective value. No parent-chain walking happens in application code.
  *
@@ -33,6 +34,7 @@ function inheritanceVisibility(hiddenIds: readonly number[]) {
 export function getEffectiveOwners(
   db: Db,
   hiddenIds: readonly number[] = [],
+  rootId?: number,
 ): Map<number, EffectiveOwner> {
   const visible = inheritanceVisibility(hiddenIds);
   const rows = db.all<{
@@ -40,7 +42,20 @@ export function getEffectiveOwners(
     owner_id: number | null;
     owner_source: EffectiveSource;
   }>(sql`
-    WITH RECURSIVE eff(task_id, owner_id, owner_source) AS (
+    WITH RECURSIVE
+    ${rootId === undefined ? sql`` : sql`
+    lineage(id, parent_id) AS (
+      SELECT id, parent_id FROM work_items WHERE id = ${rootId}
+      UNION ALL
+      SELECT parent.id, parent.parent_id FROM work_items parent
+      JOIN lineage ON parent.id = lineage.parent_id
+    ),
+    tree(id) AS (
+      SELECT id FROM lineage WHERE parent_id IS NULL
+      UNION ALL
+      SELECT child.id FROM work_items child JOIN tree ON child.parent_id = tree.id
+    ),`}
+    eff(task_id, owner_id, owner_source) AS (
       SELECT
         t.id,
         CASE
@@ -58,6 +73,7 @@ export function getEffectiveOwners(
       LEFT JOIN work_items story ON story.id = t.parent_id AND story.role = 'story' ${visible.story}
       WHERE t.role = 'task'
         ${visible.task}
+        ${rootId === undefined ? sql`` : sql`AND t.id IN (SELECT id FROM tree)`}
         AND (t.parent_id IS NULL OR story.id IS NOT NULL ${visible.parent})
 
       UNION ALL
