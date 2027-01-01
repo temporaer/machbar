@@ -30,6 +30,7 @@ interface DecisionAttempt {
   published: boolean;
   inFlight: boolean;
   superseded: boolean;
+  feedbackRetired: boolean;
 }
 type WithoutExpectedRevision<T> = T extends unknown ? Omit<T, "expectedRevision"> : never;
 
@@ -125,7 +126,8 @@ function useTaskActionsState() {
   }, []);
   const runTransition = useCallback((task: Pick<Task, "id">, mutate: () => Promise<Task>, throwOnError = false) =>
     run({ id: task.id, mutate, throwOnError }), [run]);
-  const retireAttempt = useCallback((attempt: DecisionAttempt) => {
+  const retireAttempt = useCallback((attempt: DecisionAttempt, preserveFeedback = false) => {
+    if (!preserveFeedback) attempt.feedbackRetired = true;
     if (attempts.current.delete(attempt) && attempt.published) {
       setDecisions(current => current.filter(item => item !== attempt));
     }
@@ -156,6 +158,7 @@ function useTaskActionsState() {
     throwOnError = false,
     inlineCompletion = false,
     onError?: (error: unknown) => boolean,
+    feedbackEligible?: () => boolean,
   ) => {
     if (commandEligibility && !commandEligibility.active) {
       if (throwOnError) throw new Error(strings.taskCommandUnavailable);
@@ -170,7 +173,7 @@ function useTaskActionsState() {
       pendingMessage: typeof observer?.pendingMessage === "function"
         ? observer.pendingMessage(action) : observer?.pendingMessage,
       refreshOptions: () => {
-        committedRefreshOptions = observer && completionFeedbackOwner && inlineCompletion &&
+        committedRefreshOptions = feedbackEligible?.() !== false && observer && completionFeedbackOwner && inlineCompletion &&
           completionFeedback.current.get(completionFeedbackOwner) === observer
           ? observer.refreshOptions?.({
           taskId: task.id, title: task.title,
@@ -182,6 +185,7 @@ function useTaskActionsState() {
       },
       ...(onError ? { onError } : {}),
       onCommitted: () => {
+        if (feedbackEligible?.() === false) return;
         if (commandEligibility && !(commandEligibility.feedbackActive ?? commandEligibility.active) &&
           !committedRefreshOptions?.deferQuery) return;
         if (observer && completionFeedbackOwner &&
@@ -220,7 +224,8 @@ function useTaskActionsState() {
             task.id, policy,
             task.repeatAfterDays !== null ? toIsoCalendarDate(new Date()) : undefined,
             task.revision, ...(criteriaToCheck !== undefined ? [criteriaToCheck] : []),
-          ), completionFeedbackOwner, commandEligibility, throwOnError, inlineCompletion, onError);
+          ), completionFeedbackOwner, commandEligibility, throwOnError, inlineCompletion, onError,
+      () => !attempt.feedbackRetired);
       if (result !== undefined) retireAttempt(attempt);
       return result;
     } finally {
@@ -295,16 +300,17 @@ function useTaskActionsState() {
       }
     }
   }, [publishDecision, reopen, runTerminal]);
-  const retireMatching = useCallback((matches: (attempt: DecisionAttempt) => boolean) => {
+  const retireMatching = useCallback((matches: (attempt: DecisionAttempt) => boolean, preserveFeedback = false) => {
     for (const attempt of attempts.current) {
-      if (matches(attempt)) retireAttempt(attempt);
+      if (matches(attempt)) retireAttempt(attempt, preserveFeedback);
     }
   }, [retireAttempt]);
   const retirePendingDecisions = useCallback((
     commandEligibility: TaskCommandEligibility,
     taskId?: number,
   ) => retireMatching(attempt => attempt.commandEligibility?.id === commandEligibility.id &&
-    (taskId === undefined || attempt.task.id === taskId)), [retireMatching]);
+    (taskId === undefined || attempt.task.id === taskId),
+  taskId === undefined && !commandEligibility.active && commandEligibility.feedbackActive === true), [retireMatching]);
   const retireOwnedDecision = useCallback((owner: symbol) =>
     retireMatching(attempt => attempt.decisionOwner === owner), [retireMatching]);
 
@@ -342,7 +348,7 @@ export function useTaskActions() {
     }), [owns, retireMatching]);
   const intent = useCallback((task: Task, action: PendingAction, criteriaToCheck?: number[]): DecisionAttempt => ({
     task, action, criteriaToCheck: criteriaToCheck?.slice(), decisionOwner, inlineCompletion: false, published: false,
-    inFlight: false, superseded: false,
+    inFlight: false, superseded: false, feedbackRetired: false,
     commandEligibility: commandEligibility ?? undefined, completionFeedbackOwner: completionFeedbackOwner ?? undefined,
   }), [commandEligibility, completionFeedbackOwner, decisionOwner]);
   const requestToggle = useCallback(

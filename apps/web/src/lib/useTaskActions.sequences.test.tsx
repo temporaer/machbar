@@ -233,6 +233,41 @@ describe("server-confirmed task sequence contract", () => {
     expect(result.current.pendingTask).toBeNull();
   });
 
+  it("does not publish a superseded write's success after the original tree retires", async () => {
+    const first = makeTask({ id: 86 });
+    const replacement = makeTask({ id: 87, children: [makeTask({ id: 88 })] });
+    const owner = Symbol("source-view");
+    const observer = { pendingMessage: "Pending", onCommitted: vi.fn() };
+    let confirm!: (value: typeof first) => void;
+    mockedApi.completeTask.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper: wrapperWithOwner(owner) });
+    result.current.registerCompletionFeedback(owner, observer);
+    act(() => result.current.requestToggle(first));
+    act(() => result.current.requestToggle(replacement));
+    act(() => result.current.reconcileDecisions(id =>
+      id === first.id ? { ...first, revision: first.revision + 1 } : replacement));
+    act(() => result.current.reconcileDecisions(id => id === first.id ? first : replacement));
+    await act(async () => confirm({ ...first, revision: first.revision + 1, status: "done" }));
+    expect(observer.onCommitted).not.toHaveBeenCalled();
+    expect(result.current.pendingTask).toBe(replacement);
+  });
+
+  it("reports a superseded independent write's success while its original tree remains current", async () => {
+    const first = makeTask({ id: 89 });
+    const replacement = makeTask({ id: 90, children: [makeTask({ id: 91 })] });
+    const owner = Symbol("source-view");
+    const observer = { pendingMessage: "Pending", onCommitted: vi.fn() };
+    let confirm!: (value: typeof first) => void;
+    mockedApi.completeTask.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+    const { result } = renderHook(() => useTaskActions(), { wrapper: wrapperWithOwner(owner) });
+    result.current.registerCompletionFeedback(owner, observer);
+    act(() => result.current.requestToggle(first));
+    act(() => result.current.requestToggle(replacement));
+    await act(async () => confirm({ ...first, revision: first.revision + 1, status: "done" }));
+    expect(observer.onCommitted).toHaveBeenCalledOnce();
+    expect(result.current.pendingTask).toBe(replacement);
+  });
+
   it("keeps a duplicated policy choice from ending the original write lifetime", async () => {
     const first = makeTask({ id: 82, children: [makeTask({ id: 83 })] });
     const replacement = makeTask({ id: 84, children: [makeTask({ id: 85 })] });
