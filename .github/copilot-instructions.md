@@ -11,8 +11,11 @@ Machbar is an npm-workspace TypeScript application for shared household work:
 - `apps/web` is a React/Vite mobile-first PWA. The API serves its compiled
   assets, so production is one process and one port.
 
-Read `docs/architecture-rules.md` before behavioral changes; it is normative.
-Use `docs/workflow.md` for product semantics and `docs/architecture.md` for the
+Read `AGENTS.md` and `docs/architecture-rules.md` before behavioral changes;
+both are normative. In particular follow **Keep PRs and review loops bounded**
+in `AGENTS.md`: one reviewable change, real ownership simplification, early
+churn detection, scoped review and separate final acceptance. Use
+`docs/workflow.md` for product semantics and `docs/architecture.md` for the
 data model and implementation rationale.
 
 ## Commands
@@ -36,18 +39,12 @@ Use Node.js 22+ and npm 10+. Install with `npm ci`. For local development, copy
 | Apply migrations | `npm run db:migrate` |
 | Load demo data | `npm run db:seed` |
 
-There is no separate lint script. Match CI's order for code changes:
-
-```bash
-npm run architecture
-npm run build -w @machbar/shared
-npm run typecheck
-npm test
-npm run build
-```
-
-Building `@machbar/shared` first matters on a clean checkout because workspace
-consumers resolve its generated `dist`.
+There is no separate lint script. Use `bash scripts/verify.sh` for complete
+local verification (Node architecture/shared build/MCP contract/typecheck/
+tests/production build and Python tests). `npm run build && npm run test:e2e`
+is also required for browser-visible changes. Use focused tests before full
+verification. Building `@machbar/shared` first matters on a clean checkout
+because workspace consumers resolve its generated `dist`.
 
 ## Architecture and data flow
 
@@ -60,8 +57,9 @@ Fastify route -> Zod schema/parseOrThrow -> domain mutation -> SQLite transactio
 ```
 
 Routes in `apps/api/src/routes` should remain thin. Domain invariants and
-multi-table operations belong in `apps/api/src/domain/mutations.ts`; SQL/CTE
-queries and hierarchy calculations belong in `apps/api/src/repo`. `Graph.load`
+multi-table operations belong in the existing operation-specific modules in
+`apps/api/src/domain`; SQL/CTE queries and hierarchy calculations belong in
+`apps/api/src/repo`. `Graph.load`
 combines raw rows and repository/domain derivations into the nested API
 projection. Fields such as effective ownership/tags, blockers, executability,
 next actions, activation readiness, and stuck reasons are derived rather than
@@ -73,10 +71,12 @@ The main web mutation flow is:
 page/component -> useTaskActions/useProjectActions -> taskMutations/API client
 ```
 
-`useRetainedMutations` owns pending state, optimistic retention, conflict
-refresh, and localized errors. The refresh provider consumes the authenticated
-SSE invalidation stream. Different views may project optimistic results
-differently, but they must not duplicate mutation semantics.
+`useItemMutations` owns pending/error feedback and mutation-triggered refresh;
+authorized server reads own domain values and row membership. The refresh
+provider consumes the authenticated SSE invalidation stream. Views may select,
+group, order and present work differently, but must not duplicate action
+authority, infer command prerequisites from filtered rows or create parallel
+state stores.
 
 Today, Review, Waiting, Projects, and All are different compiled views over the
 same task/project graph, not independent workflow stores. Review is a derived
@@ -92,8 +92,8 @@ consolidate the canonical implementation. Do not create a parallel path unless
 the existing primitive cannot express required semantics, and explain why.
 
 - Keep one canonical mutation path per domain operation. In particular, use
-  `taskMutations.ts`/`useTaskActions.ts` for task changes,
-  `useProjectActions.ts` for project changes, and
+  `taskMutations.ts`/`useTaskActions.tsx` for task changes,
+  `useProjectActions.tsx` for project changes, and
   `POST /api/tasks/:id/move` plus `taskTreeMove.ts`/`useOutlineOrganize.tsx` for
   every hierarchy move.
 - Classify UI editing correctly: atomic properties save immediately; authored
@@ -133,6 +133,18 @@ the existing primitive cannot express required semantics, and explain why.
   write transaction.
 - Multi-table writes are explicit transactions. Domain errors use `AppError`
   and stable `ApiErrorCode` values from `@machbar/shared`.
+
+## Review and implementation checkpoints
+
+Follow the bounded loop in `AGENTS.md`. A PR that is getting larger without
+getting structurally simpler needs re-evaluation, even when tests pass.
+Do not respond to recurring review feedback by piling on more flags, refs,
+registries, guards or compatibility paths. Establish the canonical owner and
+failure class first; keep fixes scoped and remove obsolete paths. For review,
+identify an actionable invariant violation with a concrete causal path and
+reproduction or counterexample. Do not confuse passing checks, resolved thread
+counts, or stylistic preferences with acceptance. Do not launch parallel
+implementations or request repeated approval for already authorized work.
 
 ## Verification before implementation
 
