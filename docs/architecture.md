@@ -1709,8 +1709,9 @@ clickable breadcrumbs, not as a second ownership/property control. Scheduled dat
 and deadlines have separate buttons and target the same planning draft.
 
 Within one task-detail opening, `useTaskDetailEditingSession` is the shared
-revision and callback-identity owner for title and notes drafts and one-shot
-checklist and attachment writes. Each dirty text draft retains its own captured
+revision and callback-identity owner for title and notes drafts. Checklist and
+attachment are one-shot writes, not registered drafts, and do not cache command
+receipts. Each dirty text draft retains its own captured
 revision and field baseline; an own confirmed write returns an immutable receipt
 that advances a sibling only when its captured revision equals the write's
 expected revision and its baseline field is unchanged in the confirmed result.

@@ -204,6 +204,7 @@ function TaskDetailSheetContent() {
   const textDirtyRef = useRef(false);
   const textSavingRef = useRef(false);
   const [attachmentPending, setAttachmentPending] = useState(false);
+  const attachmentConflictRevisionRef = useRef<number | null>(null);
   const titleDraftCapturedValueRef = useRef<string | null>(null);
   const notesDraftCapturedValueRef = useRef<string | null>(null);
   const [textExit, setTextExit] = useState<TextExit | null>(null);
@@ -326,6 +327,7 @@ function TaskDetailSheetContent() {
   const contentOpeningRef = useRef(0);
   useEffect(() => {
     contentOpeningRef.current += 1;
+    attachmentConflictRevisionRef.current = null;
     textConflictsRef.current = { title: null, notes: null };
     setSavingTextFields(false);
     setCriteriaError(null);
@@ -434,6 +436,7 @@ function TaskDetailSheetContent() {
   useEffect(() => {
     if (!detailEditSession.retired) return;
     setAttachmentOpening(null);
+    attachmentConflictRevisionRef.current = null;
     setSavingTextFields(false);
     setTitleDraft(currentTaskRef.current?.title ?? "");
     setNotesDraft(currentTaskRef.current?.notes ?? "");
@@ -576,26 +579,20 @@ function TaskDetailSheetContent() {
       ? textFieldsSnapshot(latest) : null;
   };
 
-  const saveContentField = async (
-    field: "title" | "notes",
-    checklistValue?: string,
-  ): Promise<TaskDetailEditReceipt | null> => {
+  const saveContentField = async (field: "title" | "notes"): Promise<TaskDetailEditReceipt | null> => {
     if (!task || savingTextFields) return null;
     if (detailEditSession.retired) return null;
-    if (checklistValue !== undefined && (readOnlyInspection || notesDraft !== task.notes)) return null;
-    const owner = checklistValue !== undefined ? "checklist" : field;
-    if (detailEditSession.isDraftConflicted(owner)) {
-      if (checklistValue !== undefined || textConflictState(field) !== "compatible" ||
+    if (detailEditSession.isDraftConflicted(field)) {
+      if (textConflictState(field) !== "compatible" ||
         !detailEditSession.rebaseDraftToRead(field)) return null;
     }
-    const value = field === "title" ? titleDraft.trim() : checklistValue ?? notesDraft;
+    const value = field === "title" ? titleDraft.trim() : notesDraft;
     if (field === "title" && !value) return null;
-    const dirty = checklistValue !== undefined || (field === "title" ? titleDirty : notesDirty);
+    const dirty = field === "title" ? titleDirty : notesDirty;
     if (!dirty) return detailEditSession.lastReceipt(field) ?? null;
-    if (checklistValue !== undefined && !detailEditSession.begin(owner)) return null;
     const sessionId = detailEditSession.sessionId;
     if (!sessionId) return null;
-    const capturedValue = checklistValue !== undefined ? task.notes : field === "title"
+    const capturedValue = field === "title"
       ? titleDraftCapturedValueRef.current
       : notesDraftCapturedValueRef.current;
     const remoteFieldUnchanged = capturedValue !== null &&
@@ -604,7 +601,7 @@ function TaskDetailSheetContent() {
     setSavingTextFields(true);
     setSaveError(null);
     try {
-      const result = await detailEditSession.commit(owner, (expectedRevision) =>
+      const result = await detailEditSession.commit(field, (expectedRevision) =>
         taskActions.update({ ...task, revision: expectedRevision }, { [field]: value }, true),
         (updated) => updated[field] === value,
         explicitRevision,
@@ -618,15 +615,13 @@ function TaskDetailSheetContent() {
       const savedValue = newerQueryText(updated)?.[field] ?? value;
       if (field === "title") setTitleDraft(savedValue);
       else setNotesDraft(savedValue);
-      detailEditSession.endDraft(owner);
-      if (checklistValue === undefined) textConflictsRef.current[field] = null;
+      detailEditSession.endDraft(field);
+      textConflictsRef.current[field] = null;
       setTextFieldsBaseline((current) =>
         current ? { ...current, [field]: savedValue } : current,
       );
-      if (checklistValue === undefined) {
-        if (field === "title") titleDraftCapturedValueRef.current = null;
-        else notesDraftCapturedValueRef.current = null;
-      }
+      if (field === "title") titleDraftCapturedValueRef.current = null;
+      else notesDraftCapturedValueRef.current = null;
       return result.receipt;
     } catch (err) {
       if (detailEditSessionRef.current?.sessionId !== sessionId) return null;
@@ -637,17 +632,42 @@ function TaskDetailSheetContent() {
         setNotesEditing(false);
       }
       if (isStaleWriteConflict(err)) {
-        if (checklistValue === undefined) textConflictsRef.current[field] = Symbol("text-conflict");
+        textConflictsRef.current[field] = Symbol("text-conflict");
         reload();
       }
-      setSaveError(isStaleWriteConflict(err) && checklistValue === undefined
+      setSaveError(isStaleWriteConflict(err)
         ? strings.textConflictOccurred : localizedErrorMessage(err, strings));
       return null;
     } finally {
       if (detailEditSessionRef.current?.sessionId === sessionId) {
-        if (checklistValue !== undefined) detailEditSession.endDraft(owner);
         setSavingTextFields(false);
       }
+    }
+  };
+
+  const toggleChecklist = async (value: string) => {
+    if (!task || savingTextFields || readOnlyInspection || notesDraft !== task.notes ||
+      detailEditSession.retired || detailEditSession.revision !== task.revision) return;
+    const sessionId = detailEditSession.sessionId;
+    if (!sessionId) return;
+    setSavingTextFields(true);
+    setSaveError(null);
+    try {
+      const result = await detailEditSession.commit("checklist", (revision) =>
+        taskActions.update({ ...task, revision }, { notes: value }, true),
+        (updated) => updated.notes === value,
+      );
+      if ((result.kind !== "committed" && result.kind !== "unchanged") ||
+        detailEditSessionRef.current?.sessionId !== sessionId) return;
+      const notes = newerQueryText(result.value)?.notes ?? value;
+      setNotesDraft(notes);
+      setTextFieldsBaseline((current) => current ? { ...current, notes } : current);
+    } catch (err) {
+      if (detailEditSessionRef.current?.sessionId !== sessionId) return;
+      if (isStaleWriteConflict(err)) reload();
+      setSaveError(localizedErrorMessage(err, strings));
+    } finally {
+      if (detailEditSessionRef.current?.sessionId === sessionId) setSavingTextFields(false);
     }
   };
 
@@ -1240,8 +1260,8 @@ function TaskDetailSheetContent() {
               </>
             ) : notesDraft.trim() ? (
               <DetailNotesPreview key={task.id} value={notesDraft}
-                checklistDisabled={readOnlyInspection || savingTextFields || taskMutationPending || detailEditSession.retired || !!refreshError || notesDraft !== task.notes}
-                onChecklistToggle={value => { void saveContentField("notes", value); }} />
+                checklistDisabled={readOnlyInspection || savingTextFields || taskMutationPending || detailEditSession.retired || !!refreshError || notesDraft !== task.notes || detailEditSession.revision !== task.revision}
+                onChecklistToggle={value => { void toggleChecklist(value); }} />
             ) : (
               <p className="text-muted">{strings.noNotes}</p>
             )}
@@ -1517,7 +1537,7 @@ function TaskDetailSheetContent() {
         key={`${attachmentOpening.openingId}:${task.id}:${currentMemberId}`}
         onDeliveryPendingChange={setAttachmentPending}
         onClose={() => {
-          detailEditSession.endDraft("attachment");
+          attachmentConflictRevisionRef.current = null;
           setAttachmentOpening(current => current === attachmentOpening ? null : current);
         }}
         onInsert={async (markdown) => {
@@ -1536,14 +1556,9 @@ function TaskDetailSheetContent() {
           if (!source || source.id !== task.id ||
             session.revision === null || source.revision < session.revision) return false;
           if (containsPaperlessReference(source.notes, markdown)) return true;
-          const previousRevision = session.revisionForDraft("attachment");
-          if (session.isDraftConflicted("attachment") &&
-            (previousRevision === null || source.revision <= previousRevision)) return false;
-          if (previousRevision !== null && source.revision > previousRevision) {
-            session.endDraft("attachment");
-          }
-          const draft = session.begin("attachment");
-          if (!draft || draft.revision !== source.revision) return false;
+          if (attachmentConflictRevisionRef.current !== null &&
+            source.revision <= attachmentConflictRevisionRef.current) return false;
+          if (session.revision !== source.revision) return false;
           const nextNotes = appendTextBlock(source.notes, markdown);
           setSaveError(null);
           try {
@@ -1553,7 +1568,7 @@ function TaskDetailSheetContent() {
             );
             if ((result.kind === "committed" || result.kind === "unchanged") &&
               opening === contentOpeningRef.current && isCurrentOpening()) {
-              session.endDraft("attachment");
+              attachmentConflictRevisionRef.current = null;
               const updated = result.value;
               const text = newerQueryText(updated) ?? textFieldsSnapshot(updated);
               setNotesDraft(text.notes);
@@ -1564,7 +1579,10 @@ function TaskDetailSheetContent() {
           } catch (cause) {
             if (opening !== contentOpeningRef.current || !isCurrentOpening()) throw cause;
             if (isReadAccessError(cause)) setAttachmentOpening(null);
-            if (isStaleWriteConflict(cause)) reload();
+            if (isStaleWriteConflict(cause)) {
+              attachmentConflictRevisionRef.current = source.revision;
+              reload();
+            }
             setSaveError(localizedErrorMessage(cause, strings));
             throw cause;
           }
