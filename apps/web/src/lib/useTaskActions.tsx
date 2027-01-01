@@ -310,7 +310,7 @@ function useTaskActionsState() {
     taskId?: number,
   ) => retireMatching(attempt => attempt.commandEligibility?.id === commandEligibility.id &&
     (taskId === undefined || attempt.task.id === taskId),
-  taskId === undefined && !commandEligibility.active && commandEligibility.feedbackActive === true), [retireMatching]);
+  taskId === undefined && !commandEligibility.active && commandEligibility.feedbackActive !== undefined), [retireMatching]);
   const retireOwnedDecision = useCallback((owner: symbol) =>
     retireMatching(attempt => attempt.decisionOwner === owner), [retireMatching]);
 
