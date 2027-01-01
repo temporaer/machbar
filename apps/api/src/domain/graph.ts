@@ -357,8 +357,6 @@ export class Graph {
     const startedAt = performance.now();
     // --- SQL/CTE-computed derivations (repo layer) ---------------------
     const effectiveOwners = getEffectiveOwners(db);
-    const effectiveTagIdsByTask = getEffectiveTagIds(db);
-    const effectiveContextIdsByTask = getEffectivePhysicalContextIds(db);
 
     // --- ordinary CRUD reads (plain Drizzle query builder) --------------
     // Single funnel point for the "work" scope's owner-only invariant: a
@@ -387,6 +385,10 @@ export class Graph {
       ? authorizedRows
       : authorizedRows.filter((row) => row.scope === viewerScope);
     const visibleIds = new Set(workItemRows.map((row) => row.id));
+    const hiddenIds = allWorkItemRows.filter((row) => !visibleIds.has(row.id)).map((row) => row.id);
+    const visibleOwners = hiddenIds.length ? getEffectiveOwners(db, hiddenIds) : effectiveOwners;
+    const effectiveTagIdsByTask = getEffectiveTagIds(db, hiddenIds);
+    const effectiveContextIdsByTask = getEffectivePhysicalContextIds(db, hiddenIds);
     const nextActionProjection: NextActionTaskIdsByProject = includeProjectAnalysis
       ? getNextActionTaskIdsByProjectProjection(
           db,
@@ -413,7 +415,6 @@ export class Graph {
     );
     // A visible task behind an invisible edge is not a branch of the
     // visible project above it, even if SQL finds that project by ancestry.
-    const hiddenIds = allWorkItemRows.filter((row) => !visibleIds.has(row.id)).map((row) => row.id);
     const taskProjectIds = getTaskProjectIds(db, hiddenIds);
     for (const row of workItemRows) {
       graph.visibleParentByWorkItem.set(
@@ -840,12 +841,12 @@ export class Graph {
 
     const toRecord = (raw: RawTask): TaskRecord => {
       const project = raw.projectId ? graph.projectsById.get(raw.projectId) ?? null : null;
-      const eff = effectiveOwners.get(raw.id);
+      const eff = visibleOwners.get(raw.id);
       const effectiveOwnerId = eff?.ownerId ?? null;
       const effectiveOwnerSource = eff?.ownerSource ?? "none";
       const inheritedOwnerId =
         raw.parentTaskId !== null
-          ? effectiveOwners.get(raw.parentTaskId)?.ownerId ?? null
+          ? visibleOwners.get(raw.parentTaskId)?.ownerId ?? null
           : project?.ownerMemberId ?? null;
 
       const explicitTags = dedupeTags(explicitTagsByTask.get(raw.id) ?? []);

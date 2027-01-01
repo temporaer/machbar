@@ -8,6 +8,15 @@ export interface EffectiveOwner {
   ownerSource: EffectiveSource;
 }
 
+function inheritanceVisibility(hiddenIds: readonly number[]) {
+  const hidden = JSON.stringify(hiddenIds);
+  return {
+    task: hiddenIds.length ? sql`AND t.id NOT IN (SELECT value FROM json_each(${hidden}))` : sql``,
+    story: hiddenIds.length ? sql`AND story.id NOT IN (SELECT value FROM json_each(${hidden}))` : sql``,
+    parent: hiddenIds.length ? sql`OR t.parent_id IN (SELECT value FROM json_each(${hidden}))` : sql``,
+  };
+}
+
 /**
  * Computes effective owner inheritance for every task in the database in a
  * single pass, via a SQLite recursive CTE that walks the unified `parent_id`
@@ -23,7 +32,9 @@ export interface EffectiveOwner {
  */
 export function getEffectiveOwners(
   db: Db,
+  hiddenIds: readonly number[] = [],
 ): Map<number, EffectiveOwner> {
+  const visible = inheritanceVisibility(hiddenIds);
   const rows = db.all<{
     task_id: number;
     owner_id: number | null;
@@ -44,9 +55,10 @@ export function getEffectiveOwners(
           ELSE 'none'
         END
       FROM work_items t
-      LEFT JOIN work_items story ON story.id = t.parent_id AND story.role = 'story'
+      LEFT JOIN work_items story ON story.id = t.parent_id AND story.role = 'story' ${visible.story}
       WHERE t.role = 'task'
-        AND (t.parent_id IS NULL OR story.id IS NOT NULL)
+        ${visible.task}
+        AND (t.parent_id IS NULL OR story.id IS NOT NULL ${visible.parent})
 
       UNION ALL
 
@@ -66,7 +78,7 @@ export function getEffectiveOwners(
         END
       FROM eff
       CROSS JOIN work_items t
-      WHERE t.parent_id = eff.task_id AND t.role = 'task'
+      WHERE t.parent_id = eff.task_id AND t.role = 'task' ${visible.task}
     )
     SELECT task_id, owner_id, owner_source FROM eff
   `);
@@ -89,7 +101,8 @@ export function getEffectiveOwners(
  * JSON set operations in SQL (`json_group_array` / `json_each`) rather than
  * as an in-memory recursive fold.
  */
-export function getEffectiveTagIds(db: Db): Map<number, number[]> {
+export function getEffectiveTagIds(db: Db, hiddenIds: readonly number[] = []): Map<number, number[]> {
+  const visible = inheritanceVisibility(hiddenIds);
   const rows = db.all<{ task_id: number; effective_json: string }>(sql`
     WITH RECURSIVE tag_state(task_id, effective_json) AS (
       SELECT
@@ -104,9 +117,10 @@ export function getEffectiveTagIds(db: Db): Map<number, number[]> {
           )
         )
       FROM work_items t
-      LEFT JOIN work_items story ON story.id = t.parent_id AND story.role = 'story'
+      LEFT JOIN work_items story ON story.id = t.parent_id AND story.role = 'story' ${visible.story}
       WHERE t.role = 'task'
-        AND (t.parent_id IS NULL OR story.id IS NOT NULL)
+        ${visible.task}
+        AND (t.parent_id IS NULL OR story.id IS NOT NULL ${visible.parent})
 
       UNION ALL
 
@@ -122,7 +136,7 @@ export function getEffectiveTagIds(db: Db): Map<number, number[]> {
         )
       FROM tag_state ts
       CROSS JOIN work_items t
-      WHERE t.parent_id = ts.task_id AND t.role = 'task'
+      WHERE t.parent_id = ts.task_id AND t.role = 'task' ${visible.task}
     )
     SELECT task_id, effective_json FROM tag_state
   `);
@@ -137,7 +151,9 @@ export function getEffectiveTagIds(db: Db): Map<number, number[]> {
 
 export function getEffectivePhysicalContextIds(
   db: Db,
+  hiddenIds: readonly number[] = [],
 ): Map<number, number[]> {
+  const visible = inheritanceVisibility(hiddenIds);
   const rows = db.all<{ task_id: number; effective_json: string }>(sql`
       WITH RECURSIVE context_state(task_id, effective_json) AS (
         SELECT
@@ -156,9 +172,10 @@ export function getEffectivePhysicalContextIds(
             )
           END
         FROM work_items t
-        LEFT JOIN work_items story ON story.id = t.parent_id AND story.role = 'story'
+        LEFT JOIN work_items story ON story.id = t.parent_id AND story.role = 'story' ${visible.story}
         WHERE t.role = 'task'
-          AND (t.parent_id IS NULL OR story.id IS NOT NULL)
+          ${visible.task}
+          AND (t.parent_id IS NULL OR story.id IS NOT NULL ${visible.parent})
 
         UNION ALL
 
@@ -175,7 +192,7 @@ export function getEffectivePhysicalContextIds(
           END
         FROM context_state parent
         CROSS JOIN work_items t
-        WHERE t.parent_id = parent.task_id AND t.role = 'task'
+        WHERE t.parent_id = parent.task_id AND t.role = 'task' ${visible.task}
       )
       SELECT task_id, effective_json FROM context_state
   `);

@@ -261,6 +261,100 @@ describe("MCP integration", () => {
     return { client, server };
   }
 
+  it.each(["project", "task"] as const)("limits inherited metadata across a hidden %s for API and scoped MCP", async (parentKind) => {
+    const owner = await createMember("Hidden owner");
+    const viewer = await createMember("Viewer");
+    const db = ctx.handle.db;
+    const tag = db.insert(schema.tags).values({ name: "Hidden area", kind: "area" }).returning().get();
+    const localTag = db.insert(schema.tags).values({ name: "Visible tag", kind: "actor" }).returning().get();
+    const context = db.insert(schema.physicalContexts).values({
+      source: "home_assistant", externalId: "hidden", name: "Hidden location",
+    }).returning().get();
+    const parent = parentKind === "project"
+      ? insertTestProject(db, { title: "Hidden work project", scope: "work", ownerMemberId: owner.id })
+      : insertTestTask(db, { title: "Hidden work task", scope: "work", ownerMemberId: owner.id,
+          ownerInheritanceMode: "explicit", physicalContextInheritanceMode: "explicit" });
+    db.insert(schema.workItemTags).values({ workItemId: parent.id, tagId: tag.id }).run();
+    db.insert(schema.workItemPhysicalContexts).values({ workItemId: parent.id, contextId: context.id }).run();
+    const child = insertTestTask(db, {
+      title: "Visible child", parentTaskId: parentKind === "task" ? parent.id : null,
+      projectId: parentKind === "project" ? parent.id : null,
+    });
+    const grandchild = insertTestTask(db, { title: "Visible grandchild", parentTaskId: child.id });
+    const workChild = insertTestTask(db, { title: "Work descendant", parentTaskId: child.id, scope: "work" });
+    db.insert(schema.workItemTags).values({ workItemId: child.id, tagId: localTag.id }).run();
+    const before = db.select().from(schema.workItems).all();
+    const { client, server } = await connectMcp(owner.id);
+    const workMcp = await connectMcp(owner.id, "work");
+    try {
+      for (const id of [child.id, grandchild.id]) {
+        const expected = {
+          effectiveOwnerId: null, effectiveOwnerSource: "none", inheritedOwnerId: null,
+          inheritedTags: id === child.id ? [] : [expect.objectContaining({ id: localTag.id })],
+          effectiveTags: [expect.objectContaining({ id: localTag.id })],
+          effectiveAreaTags: [], inheritedContexts: [], effectiveContexts: [],
+        };
+        for (const memberId of [viewer.id, undefined]) {
+          const response = await ctx.app.inject({
+            method: "GET", url: `/api/tasks/${id}`,
+            ...(memberId ? { headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) } } : {}),
+          });
+          expect(response.statusCode).toBe(200);
+          expect(response.json()).toMatchObject(expected);
+        }
+        const mcpResult = await client.callTool({ name: "machbar_get_task", arguments: { taskId: id } });
+        expect(mcpResult.structuredContent).toMatchObject({ result: expected });
+        expect(JSON.stringify(mcpResult)).not.toContain("Hidden location");
+        const ownerResponse = await ctx.app.inject({
+          method: "GET", url: `/api/tasks/${id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+        });
+        expect(ownerResponse.json()).toMatchObject({
+          effectiveOwnerId: owner.id, effectiveTags: expect.arrayContaining([expect.objectContaining({ id: tag.id })]),
+          effectiveContexts: [expect.objectContaining({ id: context.id })],
+        });
+      }
+      for (const compact of [false, true]) {
+        const search = await ctx.app.inject({
+          method: "GET", url: `/api/search?includeTerminal=true&compact=${compact}`,
+          headers: { [ACTIVITY_ACTOR_HEADER]: String(viewer.id) },
+        });
+        expect(search.statusCode).toBe(200);
+        const result = search.json<Array<{ id: number }>>().find((task) => task.id === child.id);
+        expect(result).toMatchObject({
+          effectiveOwnerId: null, effectiveOwnerSource: "none", inheritedOwnerId: null,
+          inheritedTags: [], effectiveTags: [expect.objectContaining({ id: localTag.id })],
+          inheritedContexts: [], effectiveContexts: [],
+        });
+      }
+      const ownerWorkRead = await ctx.app.inject({
+        method: "GET", url: `/api/tasks/${workChild.id}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(owner.id) },
+      });
+      expect(ownerWorkRead.statusCode).toBe(200);
+      expect(ownerWorkRead.json()).toMatchObject({ effectiveOwnerId: owner.id });
+      const otherWorkRead = await ctx.app.inject({
+        method: "GET", url: `/api/tasks/${workChild.id}`,
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(viewer.id) },
+      });
+      expect(otherWorkRead.statusCode).toBe(404);
+      const scopedWorkRead = await workMcp.client.callTool({
+        name: "machbar_get_task", arguments: { taskId: workChild.id },
+      });
+      expect(scopedWorkRead.structuredContent).toMatchObject({
+        result: {
+          effectiveOwnerId: null, effectiveOwnerSource: "none", inheritedOwnerId: null,
+          inheritedTags: [], effectiveTags: [], inheritedContexts: [], effectiveContexts: [],
+        },
+      });
+      expect(db.select().from(schema.workItems).all()).toEqual(before);
+    } finally {
+      await client.close();
+      await server.close();
+      await workMcp.client.close();
+      await workMcp.server.close();
+    }
+  });
+
   it.each([
     ["complete", false],
     ["cancel", false],
