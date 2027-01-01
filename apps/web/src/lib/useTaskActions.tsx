@@ -343,8 +343,8 @@ export function useTaskActions() {
   const reconcileDecisions = useCallback((lookup: (id: number) => Task | undefined) =>
     retireMatching(attempt => {
       if (!owns(attempt)) return false;
-      if (attempt.commandEligibility?.active === false && attempt.commandEligibility.feedbackActive === true) return false;
       const current = lookup(attempt.task.id);
+      if (!current && attempt.commandEligibility?.active === false && attempt.commandEligibility.feedbackActive === true) return false;
       return !current || !sameDecisionTree(attempt.task, current);
     }), [owns, retireMatching]);
   const intent = useCallback((task: Task, action: PendingAction, criteriaToCheck?: number[]): DecisionAttempt => ({
