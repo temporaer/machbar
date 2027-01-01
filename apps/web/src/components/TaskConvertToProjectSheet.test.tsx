@@ -187,4 +187,18 @@ describe("TaskConvertToProjectSheet", () => {
     await waitFor(() => expect(mockedApi.convertTaskToStory).toHaveBeenLastCalledWith(42, expect.objectContaining({ expectedRevision: 2 })));
   });
 
+  it("does not bypass an outstanding qualified read when the host revision differs", async () => {
+    const task = makeTask({ id: 42, status: "captured", revision: 2 });
+    const denied = Object.assign(new Error("Denied"), { name: "ApiError", status: 403 });
+    let rejectRead!: (cause: unknown) => void;
+    const onFailure = vi.fn();
+    mockedApi.getTask.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRead = reject; }));
+    renderWithProviders(<TaskConvertToProjectSheet task={task} expectedRevision={1} onClose={vi.fn()} onFailure={onFailure} />);
+    const retry = screen.getByRole("button", { name: strings.retry });
+    expect(retry).toBeDisabled();
+    await act(async () => rejectRead(denied));
+    expect(onFailure).toHaveBeenCalledWith(denied);
+    expect(mockedApi.convertTaskToStory).not.toHaveBeenCalled();
+  });
+
 });

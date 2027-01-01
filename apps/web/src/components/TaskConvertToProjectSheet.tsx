@@ -38,6 +38,7 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
   const [dependencyTargets, setDependencyTargets] = useState<Record<number, number>>({});
   const [qualifiedRevision, setQualifiedRevision] = useState(expectedRevision);
   const [qualifiedRead, setQualifiedRead] = useState(expectedRevision === undefined);
+  const [reading, setReading] = useState(expectedRevision !== undefined);
   const [revisionConflict, setRevisionConflict] = useState(false);
   const readSequence = useRef(0);
 
@@ -50,17 +51,22 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
   }, [currentTask.title, preservedStepTitleEdited]);
   useEffect(() => {
     const sequence = ++readSequence.current;
-    if (qualifiedRevision !== undefined) setQualifiedRead(false);
+    if (qualifiedRevision !== undefined) {
+      setQualifiedRead(false);
+      setReading(true);
+    }
     api.getTask(task.id).then((latest) => {
       if (sequence !== readSequence.current) return;
       setCurrentTask(latest);
       if (qualifiedRevision !== undefined) {
+        setReading(false);
         if (latest.revision !== qualifiedRevision) setRevisionConflict(true);
         else setQualifiedRead(true);
       }
     }).catch((cause) => {
       if (sequence !== readSequence.current) return;
       onFailure?.(cause);
+      setReading(false);
       setError(localizedErrorMessage(cause, strings));
     });
     return () => { readSequence.current++; };
@@ -178,7 +184,7 @@ export function TaskConvertToProjectSheet({ task, expectedRevision, onClose, onF
         {qualifiedRevision !== undefined && (revisionConflict || task.revision !== qualifiedRevision || error) ? (
           <div role="alert">
             <p>{error ?? strings.apiErrorMessages.stale_write_conflict}</p>
-            <button type="button" className="btn" disabled={busy} onClick={() => void retryQualification()}>{strings.retry}</button>
+            <button type="button" className="btn" disabled={busy || reading} onClick={() => void retryQualification()}>{strings.retry}</button>
           </div>
         ) : null}
         {blockReason ? (
