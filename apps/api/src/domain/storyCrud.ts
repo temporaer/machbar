@@ -615,6 +615,7 @@ export function deleteProject(
         entityType: "project",
         entityId: id,
       });
+      reconcileContextNotificationOpportunities(txDb, new Date());
       return;
     }
 
@@ -675,5 +676,6 @@ export function deleteProject(
         entityId: occurrenceId,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
   });
 }

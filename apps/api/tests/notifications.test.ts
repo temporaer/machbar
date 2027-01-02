@@ -1545,6 +1545,29 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it.each([false, true])("retires inherited episodes on project deletion (delete tasks: %s)", async (deleteTasks) => {
+    const member = addMember(ctx, "Mira");
+    let projectId = 0;
+    let childId = 0;
+    await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      childId = createTask(ctx.handle.db, {
+        title: "Laden", projectId, status: "actionable",
+        ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, childId))).get()!;
+    expect(event).toBeDefined();
+    expect((await ctx.app.inject({
+      method: "DELETE", url: `/api/projects/${projectId}?deleteTasks=${deleteTasks}`,
+    })).statusCode).toBe(204);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
   it.each([
     ["complete", false],
     ["complete", true],
