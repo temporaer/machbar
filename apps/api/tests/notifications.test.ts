@@ -1100,7 +1100,7 @@ describe("reminders and Push delivery", () => {
         kind: "context_entered",
         title: "Hier machbar",
         body: "Post: Paket abholen",
-        tag: `task:${task.id}:context`,
+        tag: `member:${hannes.id}:task:${task.id}:context`,
         context: {
           episodeId: event.id,
           expiresAt: new Date(Date.parse(event.createdAt) + 5 * 60_000).toISOString(),
@@ -1359,7 +1359,7 @@ describe("reminders and Push delivery", () => {
     await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
     expect(send).toHaveBeenCalledTimes(1);
     expect(JSON.parse(send.mock.calls[0]![1])).toMatchObject({
-      tag: `task:${task.id}:context`,
+      tag: `member:${member.id}:task:${task.id}:context`,
       context: {
         episodeId: event.id,
         expiresAt: new Date(Date.parse(event.createdAt) + 5 * 60_000).toISOString(),

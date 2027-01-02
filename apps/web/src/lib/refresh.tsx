@@ -50,12 +50,10 @@ export function RefreshProvider({
   children,
   remoteSyncEnabled = false,
   trackForeground = false,
-  contextRecipientMemberId = null,
 }: {
   children: ReactNode;
   remoteSyncEnabled?: boolean;
   trackForeground?: boolean;
-  contextRecipientMemberId?: number | null;
 }) {
   const [version, setVersion] = useState(0);
   const [queryClient] = useState(createReadQueryClient);
@@ -66,21 +64,18 @@ export function RefreshProvider({
   const latestInvalidation = useRef<Promise<void> | null>(null);
   const deferredQueryTimers = useRef(new Map<Query, ReturnType<typeof setTimeout>>());
   const lastPresenceWriteAt = useRef<number | null>(null);
-  const contextNotificationLifetime = useRef(new AbortController());
   useEffect(() => {
-    const lifetime = new AbortController();
-    const previousLifetime = contextNotificationLifetime.current;
-    contextNotificationLifetime.current = lifetime;
-    previousLifetime.abort();
-    return () => lifetime.abort();
-  }, [contextRecipientMemberId]);
+    void requestContextNotificationReconciliation().catch(() => undefined);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void requestContextNotificationReconciliation().catch(() => undefined);
+      }
+    }, TIMED_ELIGIBILITY_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, []);
   const reconcileContextNotifications = useCallback(() => {
-    if (!remoteSyncEnabled || contextRecipientMemberId === null) return;
-    void requestContextNotificationReconciliation(
-      contextRecipientMemberId,
-      contextNotificationLifetime.current.signal,
-    ).catch(() => undefined);
-  }, [contextRecipientMemberId, remoteSyncEnabled]);
+    void requestContextNotificationReconciliation().catch(() => undefined);
+  }, []);
   const clearDeferredQueryTimers = useCallback(() => {
     for (const timer of deferredQueryTimers.current.values()) clearTimeout(timer);
     deferredQueryTimers.current.clear();

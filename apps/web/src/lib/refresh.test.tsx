@@ -13,7 +13,7 @@ import {
 
 const recordPresenceMock = vi.hoisted(() => vi.fn<(signal: AbortSignal) => Promise<void>>().mockResolvedValue(undefined));
 const reconcileContextNotificationsMock = vi.hoisted(() =>
-  vi.fn<(memberId: number | null, signal?: AbortSignal) => Promise<void>>().mockResolvedValue(undefined),
+  vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 );
 
 vi.mock("./api", () => ({
@@ -174,48 +174,29 @@ describe("RefreshProvider synchronization", () => {
     expect(stream.close).toHaveBeenCalledOnce();
   });
 
-  it("wakes context reconciliation on refresh for the current member", () => {
-    const rendered = render(
-      <RefreshProvider remoteSyncEnabled contextRecipientMemberId={3}>
+  it("wakes context reconciliation on mount and refresh", () => {
+    render(
+      <RefreshProvider remoteSyncEnabled>
         <Version />
       </RefreshProvider>,
     );
     const stream = MockEventSource.instances[0]!;
     act(() => stream.onopen?.());
 
-    expect(reconcileContextNotificationsMock).toHaveBeenCalledWith(
-      3,
-      expect.any(AbortSignal),
-    );
+    expect(reconcileContextNotificationsMock).toHaveBeenCalledTimes(2);
+    expect(reconcileContextNotificationsMock).toHaveBeenLastCalledWith();
   });
 
-  it("retires a delayed worker wake when the current member changes", () => {
-    function IdentityRefresh({ memberId }: { memberId: number }) {
-      return (
-        <RefreshProvider
-          key={memberId}
-          remoteSyncEnabled
-          contextRecipientMemberId={memberId}
-        >
-          <Version />
-        </RefreshProvider>
-      );
-    }
-    const rendered = render(
-      <IdentityRefresh memberId={2} />,
-    );
+  it("wakes after logout and periodically while connected without invalidating reads", () => {
+    const rendered = render(<RefreshProvider key="login" remoteSyncEnabled><Version /></RefreshProvider>);
     act(() => MockEventSource.instances[0]?.onopen?.());
-    const oldSignal = reconcileContextNotificationsMock.mock.calls[0]?.[1];
-    expect(oldSignal?.aborted).toBe(false);
-
-    rendered.rerender(<IdentityRefresh memberId={3} />);
-    act(() => MockEventSource.instances.at(-1)?.onopen?.());
-
-    expect(oldSignal?.aborted).toBe(true);
-    expect(reconcileContextNotificationsMock).toHaveBeenLastCalledWith(
-      3,
-      expect.any(AbortSignal),
-    );
+    reconcileContextNotificationsMock.mockClear();
+    act(() => vi.advanceTimersByTime(TIMED_ELIGIBILITY_REFRESH_MS));
+    expect(reconcileContextNotificationsMock).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("version")).toHaveTextContent("1");
+    rendered.rerender(<RefreshProvider key="logout"><Version /></RefreshProvider>);
+    expect(reconcileContextNotificationsMock).toHaveBeenCalledTimes(2);
+    expect(reconcileContextNotificationsMock).toHaveBeenLastCalledWith();
   });
 
   it("runs timed eligibility refreshes only while the page is visible", () => {

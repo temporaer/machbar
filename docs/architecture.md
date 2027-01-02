@@ -1002,10 +1002,11 @@ does not match the current actor receives an empty 204, distinct from a
 successful validity response, without evaluating that recipient's events.
 The existing service worker checks context pushes against this route before
 display, serializes display and authenticated withdrawal reconciliation, and
-closes only the matching recipient/episode. `RefreshProvider` wakes that
-best-effort reconciliation on identity-scoped refreshes and reconnection;
-offline or closed PWA instances are bounded by the absolute episode deadline
-and reconcile when reachable again.
+closes only the matching recipient/task/episode. Context tags are stable per
+recipient and task. `RefreshProvider` wakes best-effort local reconciliation
+on mount, refresh, reconnection and visible periodic checks without supplying
+identity. An expired notification may remain visible while the PWA is closed
+or offline; it is checked on the next reachable wake.
 
 ### Copilot / MCP
 

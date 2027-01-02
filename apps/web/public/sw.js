@@ -154,6 +154,7 @@ export function validPayload(value) {
     if (value.entity?.type !== "task") return false;
     if (value.context === undefined) return true;
     return (
+      value.context !== null &&
       typeof value.context === "object" &&
       Number.isSafeInteger(value.context.episodeId) &&
       value.context.episodeId > 0 &&
@@ -185,7 +186,7 @@ function subscriptionBinding(subscription) {
 async function requestValidContextEpisodes(recipientMemberId, episodes, registration) {
   const subscription = await registration.pushManager.getSubscription();
   const binding = subscriptionBinding(subscription);
-  if (!binding) return null;
+  if (!binding) return new Set();
   const response = await fetch("/api/push/context-validity", {
     method: "POST",
     credentials: "same-origin",
@@ -199,7 +200,9 @@ async function requestValidContextEpisodes(recipientMemberId, episodes, registra
       episodes,
     }),
   });
-  if (response.status === 204) return null;
+  if (response.status === 204 || response.status === 401 || response.status === 403) {
+    return new Set();
+  }
   if (!response.ok) throw new Error(`Context notification check failed: ${response.status}`);
   const result = await response.json();
   if (
@@ -228,59 +231,59 @@ async function closeContextEpisodeIfCurrent(
       validPayload(payload) &&
       payload.kind === "context_entered" &&
       payload.recipientMemberId === recipientMemberId &&
+      payload.entity.id === staleNotification.data.entity.id &&
       payload.context?.episodeId === episodeId
     );
   });
   matching?.close();
 }
 
-async function reconcileContextNotifications(recipientMemberId, registration) {
+async function reconcileContextNotifications(registration) {
   const now = Date.now();
   const notifications = await registration.getNotifications();
-  const episodes = [];
+  const groups = new Map();
   for (const notification of notifications) {
     const payload = notification.data;
     if (
       !validPayload(payload) ||
-      payload.kind !== "context_entered" ||
-      payload.recipientMemberId !== recipientMemberId
+      payload.kind !== "context_entered"
     ) {
       continue;
     }
     if (payload.context === undefined) {
-      if (notification.timestamp + CONTEXT_OPPORTUNITY_TTL_MS <= now) {
-        await closeContextEpisodeIfCurrent(
-          registration,
-          notification,
-          recipientMemberId,
-          undefined,
-        );
-      }
+      await closeContextEpisodeIfCurrent(registration, notification, payload.recipientMemberId, undefined);
       continue;
     }
     if (!currentContextEpisode(payload, now)) {
       await closeContextEpisodeIfCurrent(
         registration,
         notification,
-        recipientMemberId,
+        payload.recipientMemberId,
         payload.context.episodeId,
       );
       continue;
     }
+    const episodes = groups.get(payload.recipientMemberId) ?? [];
     episodes.push({ notification, payload });
+    groups.set(payload.recipientMemberId, episodes);
   }
 
+  for (const [recipientMemberId, episodes] of groups) {
   for (let index = 0; index < episodes.length; index += CONTEXT_VALIDITY_BATCH_SIZE) {
     const batch = episodes.slice(index, index + CONTEXT_VALIDITY_BATCH_SIZE);
-    const validEpisodeIds = await requestValidContextEpisodes(
-      recipientMemberId,
-      batch.map(({ payload }) => ({
-        id: payload.context.episodeId,
-        taskId: payload.entity.id,
-      })),
-      registration,
-    );
-    if (validEpisodeIds === null) continue;
+    let validEpisodeIds;
+    try {
+      validEpisodeIds = await requestValidContextEpisodes(
+        recipientMemberId,
+        batch.map(({ payload }) => ({
+          id: payload.context.episodeId,
+          taskId: payload.entity.id,
+        })),
+        registration,
+      );
+    } catch {
+      continue;
+    }
     for (const { notification, payload } of batch) {
       if (
         !validEpisodeIds.has(payload.context.episodeId) ||
@@ -295,10 +298,32 @@ async function reconcileContextNotifications(recipientMemberId, registration) {
       }
     }
   }
+  }
 }
 
 async function showContextNotification(payload, registration) {
   if (!currentContextEpisode(payload)) return;
+  const tag = `member:${payload.recipientMemberId}:task:${payload.entity.id}:context`;
+  const displayed = await registration.getNotifications({ tag });
+  const legacy = await registration.getNotifications({
+    tag: `task:${payload.entity.id}:context`,
+  });
+  if (legacy.some((notification) => {
+    const current = notification.data;
+    return validPayload(current) &&
+      current.kind === "context_entered" &&
+      current.recipientMemberId === payload.recipientMemberId &&
+      current.entity.id === payload.entity.id &&
+      current.context?.episodeId > payload.context.episodeId;
+  })) return;
+  if (displayed.some((notification) => {
+    const current = notification.data;
+    return validPayload(current) &&
+      current.kind === "context_entered" &&
+      current.recipientMemberId === payload.recipientMemberId &&
+      current.entity.id === payload.entity.id &&
+      current.context?.episodeId >= payload.context.episodeId;
+  })) return;
   const validEpisodeIds = await requestValidContextEpisodes(
     payload.recipientMemberId,
     [{ id: payload.context.episodeId, taskId: payload.entity.id }],
@@ -310,18 +335,45 @@ async function showContextNotification(payload, registration) {
   ) {
     return;
   }
+  const normalizedPayload = { ...payload, tag };
   await registration.showNotification(payload.title, {
     body: payload.body,
     icon: notificationIconUrl(registration.scope),
-    tag: payload.tag,
+    tag,
     actions: payload.actions,
     timestamp: Date.parse(payload.context.expiresAt) - CONTEXT_OPPORTUNITY_TTL_MS,
-    data: payload,
+    data: normalizedPayload,
   });
-  if (!currentContextEpisode(payload)) {
+  for (const notification of legacy) {
+    const current = notification.data;
+    if (
+      validPayload(current) &&
+      current.kind === "context_entered" &&
+      current.recipientMemberId === payload.recipientMemberId &&
+      current.entity.id === payload.entity.id
+    ) {
+      await closeContextEpisodeIfCurrent(
+        registration,
+        notification,
+        payload.recipientMemberId,
+        current.context?.episodeId,
+      );
+    }
+  }
+  let validAfterShow;
+  try {
+    validAfterShow = await requestValidContextEpisodes(
+      payload.recipientMemberId,
+      [{ id: payload.context.episodeId, taskId: payload.entity.id }],
+      registration,
+    );
+  } catch {
+    validAfterShow = null;
+  }
+  if (!currentContextEpisode(payload) || (validAfterShow && !validAfterShow.has(payload.context.episodeId))) {
     await closeContextEpisodeIfCurrent(
       registration,
-      { tag: payload.tag },
+      { tag, data: normalizedPayload },
       payload.recipientMemberId,
       payload.context.episodeId,
     );
@@ -465,19 +517,12 @@ if (typeof self !== "undefined" && "addEventListener" in self) {
 
   self.addEventListener("message", (event) => {
     const message = event.data;
-    if (
-      message?.type !== CONTEXT_RECONCILE_MESSAGE ||
-      !Number.isSafeInteger(message.recipientMemberId) ||
-      message.recipientMemberId <= 0
-    ) {
+    if (message?.type !== CONTEXT_RECONCILE_MESSAGE) {
       return;
     }
     event.waitUntil(
       serializeContextNotificationWork(() =>
-        reconcileContextNotifications(
-          message.recipientMemberId,
-          self.registration,
-        ),
+        reconcileContextNotifications(self.registration),
       ).catch(() => undefined),
     );
   });

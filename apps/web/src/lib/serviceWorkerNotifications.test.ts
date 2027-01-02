@@ -7,7 +7,7 @@ const payload = {
   kind: "context_entered",
   title: "Laden starten",
   body: "Die PV-Überschuss-Situation ist verfügbar.",
-  tag: "task:42:context",
+  tag: "member:2:task:42:context",
   recipientMemberId: 2,
   entity: { type: "task", id: 42 },
   context: { episodeId: EPISODE_ID, expiresAt },
@@ -153,8 +153,8 @@ describe("service worker context notification lifecycle", () => {
   it("closes only stale notifications for the requested recipient", async () => {
     const staleForTwo = notification(payload, payload.tag);
     const otherMember = notification(
-      { ...payload, recipientMemberId: 3, context: { episodeId: 53, expiresAt } },
-      payload.tag,
+      { ...payload, recipientMemberId: 3, tag: "member:3:task:42:context", context: { episodeId: 53, expiresAt } },
+      "member:3:task:42:context",
     );
     const reminder = notification(
       {
@@ -166,7 +166,10 @@ describe("service worker context notification lifecycle", () => {
       "task:42:reminder:now",
     );
     registration.shown.push(staleForTwo, otherMember, reminder);
-    fetchMock.mockResolvedValue(response([]));
+    fetchMock.mockImplementation(async (_url, init) => {
+      const { recipientMemberId } = JSON.parse(init.body);
+      return response(recipientMemberId === 3 ? [53] : []);
+    });
 
     await dispatch("message", {
       data: {
@@ -183,11 +186,10 @@ describe("service worker context notification lifecycle", () => {
     ]);
   });
 
-  it("keeps notifications on identity mismatch or offline sync, then closes after reconnect", async () => {
+  it("keeps notifications on offline sync, then closes after reconnect", async () => {
     const displayed = notification(payload, payload.tag);
     registration.shown.push(displayed);
     fetchMock
-      .mockResolvedValueOnce(response([], 204))
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce(response([]));
     const syncMessage = {
@@ -197,7 +199,6 @@ describe("service worker context notification lifecycle", () => {
       },
     };
 
-    await dispatch("message", syncMessage);
     await dispatch("message", syncMessage);
     expect(displayed.close).not.toHaveBeenCalled();
 
@@ -277,5 +278,102 @@ describe("service worker context notification lifecycle", () => {
       reminder.title,
       expect.objectContaining({ tag: reminder.tag, data: reminder }),
     );
+  });
+
+  it("does not replace a newer displayed episode with a delayed older push", async () => {
+    const newer = notification({
+      ...payload,
+      context: { episodeId: 53, expiresAt },
+    }, payload.tag);
+    registration.shown.push(newer);
+    fetchMock.mockImplementation(async () => response([EPISODE_ID]));
+
+    await dispatch("push", { data: { json: () => payload } });
+
+    expect(registration.showNotification).not.toHaveBeenCalled();
+    expect(newer.close).not.toHaveBeenCalled();
+  });
+
+  it("withdraws an episode invalidated during the awaited show", async () => {
+    let finishShow!: () => void;
+    registration.showNotification.mockImplementationOnce(async (_title, options) => {
+      registration.shown.push(notification(options.data, options.tag));
+      await new Promise<void>((resolve) => { finishShow = resolve; });
+    });
+    fetchMock.mockResolvedValueOnce(response([EPISODE_ID]))
+      .mockResolvedValueOnce(response([], 401));
+
+    const push = dispatch("push", { data: { json: () => payload } });
+    await vi.waitFor(() => expect(registration.showNotification).toHaveBeenCalledOnce());
+    finishShow();
+    await push;
+
+    expect(registration.shown[0]?.close).toHaveBeenCalledOnce();
+  });
+
+  it("treats a wake as identity-free and closes definitively unauthorized local episodes", async () => {
+    const displayed = notification(payload, payload.tag);
+    registration.shown.push(displayed);
+    fetchMock.mockResolvedValue(response([], 204));
+
+    await dispatch("message", {
+      data: { type: "machbar:reconcile-context-notifications" },
+    });
+
+    expect(displayed.close).toHaveBeenCalledOnce();
+  });
+
+  it("rejects malformed null context without throwing", async () => {
+    await expect(dispatch("push", {
+      data: { json: () => ({ ...payload, context: null }) },
+    })).resolves.toBeDefined();
+    expect(registration.showNotification).not.toHaveBeenCalled();
+  });
+
+  it("upgrades the old task-only tag without touching another member or a reminder", async () => {
+    const old = notification({ ...payload, tag: "task:42:context" }, "task:42:context");
+    const other = notification({
+      ...payload, recipientMemberId: 3, tag: "member:3:task:42:context",
+      context: { episodeId: 54, expiresAt },
+    }, "member:3:task:42:context");
+    registration.shown.push(old, other);
+    fetchMock.mockImplementation(async () => response([EPISODE_ID]));
+
+    await dispatch("push", { data: { json: () => ({ ...payload, tag: "task:42:context" }) } });
+
+    expect(old.close).toHaveBeenCalledOnce();
+    expect(other.close).not.toHaveBeenCalled();
+    expect(registration.showNotification).toHaveBeenCalledWith(
+      payload.title,
+      expect.objectContaining({ tag: payload.tag, data: payload }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([401, 204])("withdraws a local candidate on definite auth response %i", async (status) => {
+    const displayed = notification(payload, payload.tag);
+    registration.shown.push(displayed);
+    fetchMock.mockResolvedValue(response([], status));
+    await dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    expect(displayed.close).toHaveBeenCalledOnce();
+  });
+
+  it("withdraws without a local subscription but retains on a server error", async () => {
+    const displayed = notification(payload, payload.tag);
+    registration.shown.push(displayed);
+    fetchMock.mockResolvedValue(response([], 503));
+    await dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    expect(displayed.close).not.toHaveBeenCalled();
+    registration.pushManager.getSubscription.mockResolvedValue(null);
+    await dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    expect(displayed.close).toHaveBeenCalledOnce();
+  });
+
+  it("closes an identifiable legacy context notification on wake", async () => {
+    const legacy = notification({ ...payload, tag: "task:42:context", context: undefined }, "task:42:context");
+    registration.shown.push(legacy);
+    await dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    expect(legacy.close).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

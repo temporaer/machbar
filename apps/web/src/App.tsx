@@ -71,7 +71,6 @@ function IdentityAwareRefreshProvider({ children }: { children: ReactNode }) {
       key={`${authEnabled}:${authenticated}:${currentMemberId}`}
       remoteSyncEnabled={!authLoading && (!authEnabled || authenticated)}
       trackForeground={!authLoading && authEnabled && authenticated}
-      contextRecipientMemberId={currentMemberId}
     >
       <HouseholdTimezoneProvider
         enabled={!authLoading && (!authEnabled || authenticated)}

@@ -63,7 +63,7 @@ function tagFor(
     return event.sourceKey;
   }
   if (event.kind === "context_entered") {
-    return `task:${event.entityId}:context`;
+    return `member:${event.recipientMemberId}:task:${event.entityId}:context`;
   }
   if (event.kind === "responsibility_handoff_batch") {
     return `responsibility-handoff:${event.recipientMemberId}`;

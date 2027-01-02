@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+test.use({ channel: "chromium" });
+
 test("service worker closes expired context alerts without closing reminders", async ({
   context,
   page,
@@ -11,7 +13,7 @@ test("service worker closes expired context alerts without closing reminders", a
   const notificationsGranted = await page.evaluate(
     () => Notification.permission === "granted",
   );
-  test.skip(!notificationsGranted, "This browser does not grant notification permission.");
+  expect(notificationsGranted).toBe(true);
   await page.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready;
     await registration.showNotification("Stale context", {
@@ -44,12 +46,8 @@ test("service worker closes expired context alerts without closing reminders", a
         actions: [],
       },
     });
-    const worker = navigator.serviceWorker.controller ?? registration.active;
-    worker?.postMessage({
-      type: "machbar:reconcile-context-notifications",
-      recipientMemberId: 2,
-    });
   });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
 
   await expect.poll(() => page.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready;
