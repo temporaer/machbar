@@ -832,6 +832,7 @@ export const notificationEvents = sqliteTable(
       .notNull()
       .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
     processedAt: text("processed_at"),
+    contextRetiredAt: text("context_retired_at"),
   },
   (t) => [
     index("notification_events_pending_idx").on(t.processedAt, t.id),

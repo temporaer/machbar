@@ -580,6 +580,30 @@ export function applyHomeAssistantSnapshot(
       .where(eq(schema.homeAssistantIntegrations.id, integrationId))
       .run();
 
+    const activeEvents = tx.select().from(schema.notificationEvents).where(and(
+      eq(schema.notificationEvents.kind, "context_entered"),
+      isNull(schema.notificationEvents.contextRetiredAt),
+    )).all();
+    const eventGraphs = new Map<number, Graph>();
+    for (const event of activeEvents) {
+      let graph = eventGraphs.get(event.recipientMemberId);
+      if (!graph) {
+        graph = Graph.load(txDb, householdToday(txDb, now), event.recipientMemberId, now.toISOString());
+        eventGraphs.set(event.recipientMemberId, graph);
+      }
+      const task = event.entityType === "task" ? graph.tasksById.get(event.entityId) : undefined;
+      if (
+        !task ||
+        task.effectiveContexts.length === 0 ||
+        (task.effectiveOwnerId !== null && task.effectiveOwnerId !== event.recipientMemberId) ||
+        (task.scope === "work" && task.effectiveOwnerId !== event.recipientMemberId) ||
+        contextAvailabilityForMember(txDb, task.effectiveContexts, event.recipientMemberId, now).status !== "available"
+      ) {
+        tx.update(schema.notificationEvents).set({ contextRetiredAt: now.toISOString() })
+          .where(and(eq(schema.notificationEvents.id, event.id), isNull(schema.notificationEvents.contextRetiredAt))).run();
+      }
+    }
+
     if (entryPairs.size > 0) {
       const timezone = householdTimezone(txDb);
       const executionDate = householdToday(txDb, now);
@@ -672,6 +696,14 @@ export function applyHomeAssistantSnapshot(
         );
         const trigger = triggeredContexts[0];
         if (!trigger) continue;
+        tx.update(schema.notificationEvents).set({ contextRetiredAt: now.toISOString() })
+          .where(and(
+            eq(schema.notificationEvents.kind, "context_entered"),
+            eq(schema.notificationEvents.recipientMemberId, memberId),
+            eq(schema.notificationEvents.entityType, "task"),
+            eq(schema.notificationEvents.entityId, task.id),
+            isNull(schema.notificationEvents.contextRetiredAt),
+          )).run();
         enqueueNotification(txDb, {
           kind: "context_entered",
           recipientMemberId: memberId,

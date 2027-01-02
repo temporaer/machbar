@@ -1170,7 +1170,12 @@ describe("reminders and Push delivery", () => {
     }).run();
     const send = vi.fn<PushTransport["send"]>();
     const deadline = new Date(createdAt.getTime() + 300_000);
-    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() }, deadline);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() }, deadline);
+    } finally {
+      clock.mockRestore();
+    }
     expect(send).not.toHaveBeenCalled();
     expect(ctx.handle.db.select().from(schema.notificationEvents).get()).toMatchObject({
       id: event.id, processedAt: deadline.toISOString(),

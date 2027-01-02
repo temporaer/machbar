@@ -1,0 +1,1 @@
+ALTER TABLE `notification_events` ADD `context_retired_at` text;

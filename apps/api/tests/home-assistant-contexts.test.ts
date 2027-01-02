@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
@@ -9,6 +9,7 @@ import {
   contextAvailabilityForMember,
 } from "../src/integrations/homeAssistant.js";
 import { householdToday, householdTimezone } from "../src/domain/householdCalendar.js";
+import { dispatchNotificationEvents } from "../src/notifications/delivery.js";
 import {
   closeTestContext,
   createTestContext,
@@ -1007,7 +1008,11 @@ describe("Home Assistant physical contexts", () => {
     expect(notificationEntityIds).not.toContain(clarificationTask.id);
     expect(notificationEntityIds).not.toContain(containerTask.id);
     await snapshot("on", ["zone.home"], true);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()
+      .every((event) => event.contextRetiredAt === null)).toBe(true);
     await snapshot("on", ["zone.shop"], true);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()
+      .every((event) => event.contextRetiredAt !== null)).toBe(true);
     await snapshot("off", ["zone.shop"], true);
     await snapshot("on", ["zone.shop"], true);
     await snapshot("on", ["zone.home"], true);
@@ -1021,6 +1026,151 @@ describe("Home Assistant physical contexts", () => {
         .where(eq(schema.workItems.id, task.id))
         .get()!.revision,
     ).toBe(revision);
+  });
+
+  it("retires snapshot opportunities without reviving failed deliveries on re-entry", async () => {
+    const member = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const other = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const pairing = (await post("/api/integrations/home-assistant/pairing-code")).json();
+    const token = (await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code, protocolVersion: 4,
+    })).json().token as string;
+    const registrationId = "c525e3a9-6aed-4ba1-8382-8ebffad4cf2e";
+    let sequence = 0;
+    const snapshot = (state: "on" | "off" | "unknown", active = true) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post("/api/integrations/home-assistant/context", {
+        protocolVersion: 4, observedAt, allowTransitionNotifications: true,
+        contexts: [], people: [],
+        booleanContexts: [{
+          registrationId, name: "PV", applicability: "household",
+          personExternalId: null, notifyOnAvailable: true, active, state: active ? state : "unknown", observedAt,
+        }],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token);
+    };
+    expect((await snapshot("off")).statusCode).toBe(204);
+    const context = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationId}`)).get()!;
+    const task = (await post("/api/tasks", {
+      title: "Laden", status: "actionable", ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit", contextInheritanceMode: "explicit", contextIds: [context.id],
+    })).json();
+    ctx.handle.db.insert(schema.pushSubscriptions).values([
+      { endpoint: "https://push.example/first", memberId: member.id, p256dh: "key", auth: "auth", locale: "de" },
+      { endpoint: "https://push.example/second", memberId: member.id, p256dh: "key", auth: "auth", locale: "de" },
+      { endpoint: "https://push.example/other", memberId: other.id, p256dh: "key", auth: "auth", locale: "de" },
+    ]).run();
+    expect((await snapshot("on")).statusCode).toBe(204);
+    const first = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).get()!;
+    const send = vi.fn(async (subscription: { endpoint: string }) => {
+      if (subscription.endpoint.endsWith("/second")) throw new Error("offline");
+    });
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(1);
+    expect((await snapshot("off")).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, first.id)).get()).toMatchObject({
+        contextRetiredAt: expect.any(String),
+      });
+    expect((await snapshot("on")).statusCode).toBe(204);
+    send.mockClear();
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send).toHaveBeenCalledTimes(2);
+    const episodes = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all();
+    expect(episodes).toHaveLength(2);
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all())
+      .toEqual(expect.arrayContaining([expect.objectContaining({ notificationEventId: first.id })]));
+    expect((await snapshot("unknown")).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, episodes[1]!.id)).get()).toMatchObject({
+        contextRetiredAt: expect.any(String),
+      });
+    expect((await snapshot("on")).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()).toHaveLength(2);
+    expect((await snapshot("off")).statusCode).toBe(204);
+    expect((await snapshot("on")).statusCode).toBe(204);
+    const third = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()[2]!;
+    const racingSend = vi.fn(async () => {
+      expect((await snapshot("on", false)).statusCode).toBe(204);
+    });
+    await dispatchNotificationEvents(ctx.handle.db, { send: racingSend }, { error: vi.fn() });
+    expect(racingSend).toHaveBeenCalledTimes(1);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, third.id)).get()).toMatchObject({
+        contextRetiredAt: expect.any(String),
+      });
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all())
+      .toEqual(expect.arrayContaining([expect.objectContaining({ notificationEventId: third.id })]));
+  });
+
+  it("retires a shared task opportunity only for the member who leaves its zone", async () => {
+    const mira = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const alex = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const { token } = await connect();
+    let sequence = 0;
+    const baseTime = Date.now();
+    const snapshot = (miraIn: boolean, alexIn: boolean, time = baseTime + sequence++) => post(
+      "/api/integrations/home-assistant/context", {
+        protocolVersion: 3, observedAt: new Date(time).toISOString(),
+        contexts: [{ externalId: "zone.shop", name: "Shop" }],
+        people: [
+          { externalId: "person.mira", name: "Mira", state: "known", contexts: miraIn ? ["zone.shop"] : [] },
+          { externalId: "person.alex", name: "Alex", state: "known", contexts: alexIn ? ["zone.shop"] : [] },
+        ],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token,
+    );
+    expect((await snapshot(false, false)).statusCode).toBe(204);
+    for (const [person, member] of [["mira", mira], ["alex", alex]] as const) {
+      expect((await ctx.app.inject({
+        method: "PUT", url: `/api/integrations/home-assistant/people/person.${person}/mapping`,
+        payload: { memberId: member.id },
+      })).statusCode).toBe(204);
+    }
+    const zone = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const parent = (await post("/api/tasks", {
+      title: "Shopping", status: "actionable",
+      contextInheritanceMode: "explicit", contextIds: [zone.id],
+    })).json();
+    const task = (await post("/api/tasks", {
+      title: "Shared shopping", status: "actionable", parentTaskId: parent.id,
+    })).json();
+    expect((await snapshot(true, true)).statusCode).toBe(204);
+    const events = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all();
+    expect(events.map((event) => event.recipientMemberId).sort()).toEqual([mira.id, alex.id].sort());
+    ctx.handle.db.insert(schema.pushSubscriptions).values([mira, alex].map((member) => ({
+      endpoint: `https://push.example/${member.id}`, memberId: member.id,
+      p256dh: "key", auth: "auth", locale: "de" as const,
+    }))).run();
+    await dispatchNotificationEvents(ctx.handle.db, { send: vi.fn().mockResolvedValue(undefined) }, { error: vi.fn() });
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()
+      .every((event) => event.processedAt !== null)).toBe(true);
+    expect((await snapshot(false, false, baseTime)).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()
+      .every((event) => event.contextRetiredAt === null)).toBe(true);
+    expect((await snapshot(false, true)).statusCode).toBe(204);
+    const after = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all();
+    expect(after.find((event) => event.recipientMemberId === mira.id)?.contextRetiredAt).toEqual(expect.any(String));
+    expect(after.find((event) => event.recipientMemberId === alex.id)?.contextRetiredAt).toBeNull();
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()
+      .filter((delivery) => events.some((event) => event.id === delivery.notificationEventId))).toHaveLength(2);
   });
 
   it("limits the machine token to household task synchronization", async () => {

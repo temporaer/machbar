@@ -117,6 +117,11 @@ known off-to-on transition makes the whole required context set available.
 Heartbeats, startup snapshots, duplicates, unknown-to-known recovery, and quiet
 signals do not create transition notifications.
 
+On an accepted snapshot, Machbar retires an existing recipient/task context
+notification opportunity when its effective requirements are no longer known
+available. Delivery attempts are limited to five minutes after the event was
+created; already displayed notifications are not withdrawn by this mechanism.
+
 The component retains normalized person `in_zones` observations even while a
 zone is absent from the current catalog, but publishes only memberships whose
 zones are currently registered. Catalog changes are quiet; adding or restoring

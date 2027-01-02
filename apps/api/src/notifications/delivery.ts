@@ -391,12 +391,22 @@ export async function dispatchNotificationEvents(
     );
     let hadTransientFailure = false;
     let contextExpired = false;
+    let contextRetired = false;
     for (const subscription of subscriptions) {
       // Idempotent retry: a subscription that already has a delivery
       // record succeeded on a prior pass and must not be sent to again,
       // even though the event as a whole is still pending because a
       // different subscription is still failing.
       if (alreadyDelivered.has(subscription.id)) continue;
+      if (contextDeadline !== null) {
+        const current = db.select({ retiredAt: schema.notificationEvents.contextRetiredAt })
+          .from(schema.notificationEvents)
+          .where(eq(schema.notificationEvents.id, event.id)).get();
+        if (!current || current.retiredAt !== null) {
+          contextRetired = true;
+          break;
+        }
+      }
       const remainingMs = contextDeadline === null ? null : contextDeadline - currentTime();
       if (remainingMs !== null && !(remainingMs > 0)) {
         contextExpired = true;
@@ -453,7 +463,7 @@ export async function dispatchNotificationEvents(
       }
     }
     contextExpired ||= contextDeadline !== null && !(contextDeadline > currentTime());
-    if (contextExpired || !hadTransientFailure) {
+    if (contextExpired || contextRetired || !hadTransientFailure) {
       db.update(schema.notificationEvents)
         .set({ processedAt: contextExpired ? new Date(currentTime()).toISOString() : now.toISOString() })
         .where(eq(schema.notificationEvents.id, event.id))
