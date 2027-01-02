@@ -117,6 +117,7 @@ describe("service worker context notification lifecycle", () => {
       await Promise.all([first, ...wakes]);
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]![1].signal.aborted).toBe(true);
       expect(stale.close).toHaveBeenCalledTimes(1);
       expect(reminder.close).not.toHaveBeenCalled();
     } finally {
@@ -129,15 +130,15 @@ describe("service worker context notification lifecycle", () => {
     registration.shown.push(stale);
     let release!: (value: Response) => void;
     fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }));
-    fetchMock.mockResolvedValueOnce(response([EPISODE_ID]));
-    fetchMock.mockResolvedValueOnce(response([EPISODE_ID]));
-    fetchMock.mockResolvedValueOnce(response([EPISODE_ID]));
-    fetchMock.mockResolvedValueOnce(response([]));
+    fetchMock.mockImplementation(async (_url, init) => {
+      const { episodes } = JSON.parse(init.body);
+      return response(episodes.map((episode: { id: number }) => episode.id).filter((id: number) => id !== EPISODE_ID || !registration.showNotification.mock.calls.length));
+    });
 
     const first = dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const before = dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
-    const newer = { ...payload, entity: { type: "task", id: 43 }, tag: "member:2:task:43:context" };
+    const newer = { ...payload, entity: { type: "task", id: 43 }, tag: "member:2:task:43:context", context: { ...payload.context, episodeId: 53 } };
     const push = dispatch("push", { data: { json: () => newer } });
     const after = dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
     release(response([EPISODE_ID]));
@@ -146,6 +147,7 @@ describe("service worker context notification lifecycle", () => {
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(registration.showNotification).toHaveBeenCalledTimes(1);
     expect(stale.close).toHaveBeenCalledTimes(1);
+    expect(registration.shown.find((item) => item.tag === newer.tag)?.close).not.toHaveBeenCalled();
   });
 
   it("does not display a push when its validity request times out", async () => {
