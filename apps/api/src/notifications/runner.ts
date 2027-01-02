@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Db } from "../db/client.js";
 import type { VapidConfig } from "../env.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   createWebPushTransport,
   dispatchNotificationEvents,
@@ -32,6 +33,7 @@ export function registerNotificationRunner(
         enqueueDueReminders(db);
         enqueueCriticalAttention(db);
         enqueueOverdueResponsibilityHandoffs(db);
+        reconcileContextNotificationOpportunities(db, new Date());
         await dispatchNotificationEvents(db, transport, {
           error: (message, context) => app.log.error(context ?? {}, message),
         });

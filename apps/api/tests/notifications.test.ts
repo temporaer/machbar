@@ -38,6 +38,72 @@ function addMember(ctx: TestContext, name: string) {
     .get();
 }
 
+describe("notification runner", () => {
+  it("retires an expired delivered context event on startup without altering history", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-31T12:10:00.000Z"));
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+    const ctx = createTestContext({ pushTransport: { send } });
+    try {
+      const member = addMember(ctx, "Mira");
+      const task = createTask(ctx.handle.db, { title: "Laden" });
+      const subscription = ctx.handle.db.insert(schema.pushSubscriptions).values({
+        endpoint: "https://push.example/history",
+        memberId: member.id,
+        p256dh: "key",
+        auth: "auth",
+        locale: "de",
+      }).returning().get();
+      const createdAt = "2026-12-31T12:00:00.000Z";
+      const processedAt = "2026-12-31T12:01:00.000Z";
+      const events = ctx.handle.db.insert(schema.notificationEvents).values([
+        {
+          kind: "context_entered",
+          recipientMemberId: member.id,
+          entityType: "task",
+          entityId: task.id,
+          entityTitle: task.title,
+          sourceKey: "runner-context",
+          createdAt,
+          processedAt,
+        },
+        {
+          kind: "task_reminder",
+          recipientMemberId: member.id,
+          entityType: "task",
+          entityId: task.id,
+          entityTitle: task.title,
+          sourceKey: "runner-reminder",
+          createdAt,
+          processedAt,
+        },
+      ]).returning().all();
+      const contextEvent = events[0]!;
+      const durableEvent = events[1]!;
+      const receipt = ctx.handle.db.insert(schema.notificationDeliveries).values({
+        notificationEventId: contextEvent.id,
+        pushSubscriptionId: subscription.id,
+        deliveredAt: processedAt,
+      }).returning().get();
+
+      await ctx.app.ready();
+
+      expect(ctx.handle.db.select().from(schema.notificationEvents)
+        .where(eq(schema.notificationEvents.id, contextEvent.id)).get()).toEqual({
+          ...contextEvent,
+          contextRetiredAt: "2026-12-31T12:10:00.000Z",
+        });
+      expect(ctx.handle.db.select().from(schema.notificationEvents)
+        .where(eq(schema.notificationEvents.id, durableEvent.id)).get()).toEqual(durableEvent);
+      expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([receipt]);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      await closeTestContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+});
+
 async function createLiveContextOpportunity(ctx: TestContext, memberId: number) {
   const post = (url: string, payload?: Record<string, unknown>, token?: string) =>
     ctx.app.inject({
