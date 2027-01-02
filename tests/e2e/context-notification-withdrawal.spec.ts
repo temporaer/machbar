@@ -71,7 +71,8 @@ test("authenticated worker withdraws retired episodes and retains a live episode
       await snapshot("on", true);
       const episodes = db.select().from(schema.notificationEvents)
         .where(eq(schema.notificationEvents.entityId, task.id)).all()
-        .filter((event: { kind: string }) => event.kind === "context_entered");
+        .filter((event: { kind: string }) => event.kind === "context_entered")
+        .sort((a: { id: number }, b: { id: number }) => a.id - b.id);
       expect(episodes).toHaveLength(2);
       expect(episodes[0].contextRetiredAt).not.toBeNull();
       expect(episodes[1].contextRetiredAt).toBeNull();
@@ -85,14 +86,17 @@ test("authenticated worker withdraws retired episodes and retains a live episode
         const registration = (globalThis as unknown as { registration: ServiceWorkerRegistration }).registration;
         const subscription = await registration.pushManager.getSubscription();
         const json = subscription!.toJSON();
-        const response = await fetch("/api/push/context-validity", {
-          method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ recipientMemberId: memberId, endpoint: json.endpoint, ...json.keys,
-            episodes: ids.map((id: number) => ({ id, taskId })) }),
+        const body = JSON.stringify({ recipientMemberId: memberId, endpoint: json.endpoint, ...json.keys,
+          episodes: ids.map((id: number) => ({ id, taskId })) });
+        const send = (credentials: RequestCredentials) => fetch("/api/push/context-validity", {
+          method: "POST", credentials, headers: { "content-type": "application/json" }, body,
         });
-        return { bindingMatches: json.endpoint === value.endpoint, status: response.status, body: await response.json() };
+        const anonymous = await send("omit");
+        const response = await send("same-origin");
+        return { bindingMatches: json.endpoint === value.endpoint, anonymousStatus: anonymous.status,
+          status: response.status, body: await response.json() };
       }, { binding, memberId: member.id, taskId: task.id, ids: episodes.map((event: { id: number }) => event.id) });
-      expect(validity).toEqual({ bindingMatches: true, status: 200, body: { validEpisodeIds: [episodes[1].id] } });
+      expect(validity).toEqual({ bindingMatches: true, anonymousStatus: 401, status: 200, body: { validEpisodeIds: [episodes[1].id] } });
 
       await page.evaluate(async ({ oldPayload, currentPayload, legacyTag, durableTag }) => {
         const registration = await navigator.serviceWorker.ready;
