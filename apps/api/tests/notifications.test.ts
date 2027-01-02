@@ -1337,6 +1337,60 @@ describe("reminders and Push delivery", () => {
   });
 
   it.each([
+    ["defer", { status: "someday" }, { status: "actionable" }],
+    ["wait", { externalWait: { waitingFor: "Supplier" } }, { externalWait: null }],
+    ["context", { contextInheritanceMode: "none", contextIds: [] }, null],
+    ["reschedule", { scheduledDate: "2099-01-02" }, { scheduledDate: null }],
+  ] as const)("retires an episode across task %s and restoration", async (_name, invalid, restore) => {
+    const member = addMember(ctx, "Mira");
+    const { task, event, context } = await createLiveContextOpportunity(ctx, member.id);
+    const db = ctx.handle.db;
+    const patch = (payload: object) => ctx.app.inject({
+      method: "PATCH", url: `/api/tasks/${task.id}`, payload,
+    });
+    const unchanged = await patch({ title: "Laden starten updated" });
+    expect(unchanged.statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).toBeNull();
+    expect((await patch(invalid)).statusCode).toBe(200);
+    expect((await patch(restore ?? { contextInheritanceMode: "explicit", contextIds: [context.id] })).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+    db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/task-update", memberId: member.id,
+      p256dh: "key", auth: "auth", locale: "de",
+    }).run();
+    await dispatchNotificationEvents(db, { send }, { error: vi.fn() });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["complete", "cancel"] as const)("retires a recurring task's old occurrence on %s", async (action) => {
+    const member = addMember(ctx, "Mira");
+    const today = new Date().toISOString().slice(0, 10);
+    let recurringId = 0;
+    await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      recurringId = createTask(ctx.handle.db, {
+        title: "Routine", status: "actionable", ownerMemberId: member.id,
+        ownerInheritanceMode: "explicit", contextIds: [contextId], contextInheritanceMode: "explicit",
+        repeatAfterDays: 1, allowedDeviationDays: 0, scheduledDate: today,
+      }).id;
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, recurringId))).get()!;
+    expect(event).toBeDefined();
+    const task = (await ctx.app.inject({ method: "GET", url: `/api/tasks/${recurringId}` })).json();
+    const response = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${recurringId}/${action}`,
+      payload: { expectedRevision: task.revision, ...(action === "complete" ? { completedOn: today } : {}) },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
+  it.each([
     ["complete", false],
     ["complete", true],
     ["cancel", false],

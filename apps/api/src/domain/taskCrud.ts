@@ -20,6 +20,7 @@ import {
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities, retireTaskContextOpportunities } from "../integrations/homeAssistant.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getEffectiveOwners,
@@ -1918,6 +1919,14 @@ export function updateTask(
         projectId: updated.projectId,
         metadata: {},
       });
+    }
+    if (recurringCompletion || changedFields.includes("scheduledDate")) {
+      retireTaskContextOpportunities(txDb, id, new Date());
+    }
+    if (statusChanged || recurringCompletion || contextsChanged || changedFields.some((field) =>
+      ["ownerMemberId", "ownerInheritanceMode", "contextInheritanceMode", "scope",
+        "dueDate", "scheduledDate", "revisitAt", "availabilityRule", "externalWait"].includes(field))) {
+      reconcileContextNotificationOpportunities(txDb, new Date());
     }
     return updated;
   });

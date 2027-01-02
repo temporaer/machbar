@@ -1043,6 +1043,19 @@ function retireContextOpportunity(db: Db, eventId: number, now: Date): void {
     .run();
 }
 
+export function retireTaskContextOpportunities(db: Db, taskId: number, now: Date): void {
+  const events = db.select({ id: schema.notificationEvents.id })
+    .from(schema.notificationEvents)
+    .where(and(
+      eq(schema.notificationEvents.kind, "context_entered"),
+      eq(schema.notificationEvents.entityType, "task"),
+      eq(schema.notificationEvents.entityId, taskId),
+      isNull(schema.notificationEvents.contextRetiredAt),
+      gt(schema.notificationEvents.createdAt, new Date(now.getTime() - CONTEXT_OPPORTUNITY_TTL_MS).toISOString()),
+    )).all();
+  for (const event of events) retireContextOpportunity(db, event.id, now);
+}
+
 export function contextOpportunityIsCurrent(
   db: Db,
   eventId: number,

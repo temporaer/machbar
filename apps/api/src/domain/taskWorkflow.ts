@@ -416,9 +416,7 @@ export function cancelTask(
         });
       }
     }
-    if (task.repeatAfterDays === null) {
-      reconcileContextNotificationOpportunities(txDb, new Date(now));
-    }
+    reconcileContextNotificationOpportunities(txDb, new Date(now));
     return updated;
   });
 }
