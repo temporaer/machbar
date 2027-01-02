@@ -98,6 +98,69 @@ describe("service worker context notification lifecycle", () => {
     return Promise.all(waits);
   }
 
+  it("bounds held validity checks and coalesces wakes without starving expiry or reminders", async () => {
+    vi.useFakeTimers();
+    try {
+      const stale = notification(payload, payload.tag);
+      const reminder = notification({ ...payload, kind: "task_reminder", context: undefined }, "reminder");
+      registration.shown.push(stale, reminder);
+      fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+      fetchMock.mockResolvedValue(response([]));
+
+      const first = dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const wakes = Array.from({ length: 30 }, () =>
+        dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.all([first, ...wakes]);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(stale.close).toHaveBeenCalledTimes(1);
+      expect(reminder.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a wake after an intervening push even when an earlier wake is queued", async () => {
+    const stale = notification(payload, payload.tag);
+    registration.shown.push(stale);
+    let release!: (value: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }));
+    fetchMock.mockResolvedValueOnce(response([EPISODE_ID]));
+    fetchMock.mockResolvedValueOnce(response([EPISODE_ID]));
+    fetchMock.mockResolvedValueOnce(response([EPISODE_ID]));
+    fetchMock.mockResolvedValueOnce(response([]));
+
+    const first = dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const before = dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    const newer = { ...payload, entity: { type: "task", id: 43 }, tag: "member:2:task:43:context" };
+    const push = dispatch("push", { data: { json: () => newer } });
+    const after = dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    release(response([EPISODE_ID]));
+    await Promise.all([first, before, push, after]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(registration.showNotification).toHaveBeenCalledTimes(1);
+    expect(stale.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not display a push when its validity request times out", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(() => new Promise(() => {}));
+      const push = dispatch("push", { data: { json: () => payload } });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await push;
+      expect(registration.showNotification).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("validates a context push against its bound device before showing it", async () => {
     fetchMock.mockResolvedValue(response([EPISODE_ID]));
 

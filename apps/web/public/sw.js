@@ -5,15 +5,28 @@ const SHARE_DATABASE_VERSION = 1;
 const SHARE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const CONTEXT_OPPORTUNITY_TTL_MS = 5 * 60 * 1000;
 const CONTEXT_VALIDITY_BATCH_SIZE = 100;
+const CONTEXT_VALIDITY_TIMEOUT_MS = 5000;
 const CONTEXT_RECONCILE_MESSAGE = "machbar:reconcile-context-notifications";
 
 let contextNotificationQueue = Promise.resolve();
+let pendingContextReconciliation = null;
 
 function serializeContextNotificationWork(work) {
   const result = contextNotificationQueue.then(work, work);
   contextNotificationQueue = result.catch(() => undefined);
   return result;
 }
+
+function scheduleContextReconciliation(registration) {
+  if (pendingContextReconciliation) return pendingContextReconciliation;
+  const result = serializeContextNotificationWork(() => {
+    if (pendingContextReconciliation === result) pendingContextReconciliation = null;
+    return reconcileContextNotifications(registration);
+  });
+  pendingContextReconciliation = result;
+  return result;
+}
+
 function openShareDatabase() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(SHARE_DATABASE, SHARE_DATABASE_VERSION);
@@ -184,11 +197,30 @@ function subscriptionBinding(subscription) {
 }
 
 async function requestValidContextEpisodes(recipientMemberId, episodes, registration) {
+  const controller = new AbortController();
+  let timer;
+  try {
+    return await Promise.race([
+      fetchValidContextEpisodes(recipientMemberId, episodes, registration, controller.signal),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error("Context notification check timed out."));
+        }, CONTEXT_VALIDITY_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchValidContextEpisodes(recipientMemberId, episodes, registration, signal) {
   const subscription = await registration.pushManager.getSubscription();
   const binding = subscriptionBinding(subscription);
   if (!binding) return new Set();
   const response = await fetch("/api/push/context-validity", {
     method: "POST",
+    signal,
     credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
@@ -498,6 +530,7 @@ if (typeof self !== "undefined" && "addEventListener" in self) {
     if (!validPayload(payload)) return;
     if (payload.kind === "context_entered" && payload.context === undefined) return;
     if (payload.kind === "context_entered") {
+      pendingContextReconciliation = null;
       event.waitUntil(
         serializeContextNotificationWork(() =>
           showContextNotification(payload, self.registration),
@@ -522,9 +555,7 @@ if (typeof self !== "undefined" && "addEventListener" in self) {
       return;
     }
     event.waitUntil(
-      serializeContextNotificationWork(() =>
-        reconcileContextNotifications(self.registration),
-      ).catch(() => undefined),
+      scheduleContextReconciliation(self.registration).catch(() => undefined),
     );
   });
 
@@ -532,6 +563,7 @@ if (typeof self !== "undefined" && "addEventListener" in self) {
     const payload = event.notification.data;
     if (!validPayload(payload)) return;
     if (payload.kind === "context_entered") {
+      pendingContextReconciliation = null;
       event.waitUntil(
         serializeContextNotificationWork(async () => {
           if (payload.context === undefined || !currentContextEpisode(payload)) {

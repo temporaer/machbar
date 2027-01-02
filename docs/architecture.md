@@ -997,11 +997,13 @@ retired when their recipient-specific eligibility ends. The authenticated
 human-policy `POST /api/push/context-validity` checks only explicit
 episode/task pairs for the current member and matching device binding, using the same eligibility
 predicate and subscription cutoff as delivery. It returns only valid episode
-IDs and does not broadcast a change notification. A captured recipient that
+IDs and may retire matched invalid events without mutating tasks or broadcasting
+a change notification. A captured recipient that
 does not match the current actor receives an empty 204, distinct from a
 successful validity response, without evaluating that recipient's events.
-The existing service worker checks context pushes against this route before
-display, serializes display and authenticated withdrawal reconciliation, and
+The existing service worker checks context pushes against this route before and
+after display, bounds validity requests, coalesces redundant wakes, serializes
+display and authenticated withdrawal reconciliation, and
 closes only the matching recipient/task/episode. Context tags are stable per
 recipient and task. `RefreshProvider` wakes best-effort local reconciliation
 on mount, refresh, reconnection and visible periodic checks without supplying
