@@ -1499,6 +1499,44 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it("retires an inherited task episode when its project is archived", async () => {
+    const member = addMember(ctx, "Mira");
+    let projectId = 0;
+    let childId = 0;
+    await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      childId = createTask(ctx.handle.db, {
+        title: "Laden", projectId, status: "actionable",
+        ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, childId))).get()!;
+    expect(event).toBeDefined();
+    expect((await ctx.app.inject({ method: "POST", url: `/api/projects/${projectId}/archive`, payload: {} })).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
+  it("retires an episode across task-to-project conversion and reversal", async () => {
+    const member = addMember(ctx, "Mira");
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    const convert = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${task.id}/convert-to-story`,
+      payload: { status: "backlog", expectedRevision: task.revision },
+    });
+    expect(convert.statusCode).toBe(201);
+    const project = (await ctx.app.inject({ method: "GET", url: `/api/projects/${task.id}` })).json();
+    expect((await ctx.app.inject({
+      method: "POST", url: `/api/projects/${task.id}/convert-to-task`,
+      payload: { expectedRevision: project.revision },
+    })).statusCode).toBe(201);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
   it.each([
     ["complete", false],
     ["complete", true],

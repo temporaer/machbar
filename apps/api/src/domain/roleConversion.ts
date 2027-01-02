@@ -9,6 +9,7 @@ import type { TaskStatus, WorkItemScope } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   closePendingResponsibilityHandoffs,
@@ -477,6 +478,7 @@ export function convertTaskToStoryInTransaction(
       personalEligible: true,
     });
     assertTreePrivacy(txDb, project.id);
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return project;
 }
 
@@ -619,6 +621,7 @@ export function convertStoryToTask(
       metadata: { changedFields: ["role"] },
     });
     assertTreePrivacy(txDb, task.id);
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return task;
   });
 }

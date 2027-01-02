@@ -8,6 +8,7 @@ import type { ProjectStatus } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   neutralizeContribution,
   recordActivity,
@@ -120,6 +121,7 @@ export function activateProject(
     closePendingResponsibilityHandoffsForOwnerChanges(
       txDb, descendantTaskIds, ownersBefore, getEffectiveOwners(txDb), actor(context),
     );
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
@@ -181,6 +183,7 @@ export function returnProjectToBacklog(
         entityId: id,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
@@ -284,6 +287,7 @@ export function completeProject(
         project.ownerMemberId === null ||
         project.ownerMemberId === actor(context),
     });
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
@@ -319,6 +323,7 @@ export function reopenProject(
       entityType: "project",
       entityId: id,
     });
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
@@ -368,6 +373,7 @@ export function archiveProject(
         entityId: id,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
