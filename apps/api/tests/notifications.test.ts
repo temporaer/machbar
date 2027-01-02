@@ -6,6 +6,7 @@ import { createProject, updateProject } from "../src/domain/storyCrud.js";
 import { activateProject } from "../src/domain/storyWorkflow.js";
 import { createTask, updateTask } from "../src/domain/taskCrud.js";
 import { createTaskStepBatchForTask } from "../src/domain/taskStepBatch.js";
+import { addDependency, followUpExternalWait, removeDependency, resolveExternalWait, upsertExternalWait } from "../src/domain/taskCapabilities.js";
 import { syncExternalTask } from "../src/domain/externalTaskSync.js";
 import {
   buildNotificationPayload,
@@ -1597,6 +1598,93 @@ describe("reminders and Push delivery", () => {
     expect(db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
     expect((await ctx.app.inject({ method: "DELETE", url: `/api/tasks/${child.id}` })).statusCode).toBe(204);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
+  it("retires an additional Boolean next action when its selection flag is removed and restored", async () => {
+    const member = addMember(ctx, "Mira");
+    let selectedId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      createTask(ctx.handle.db, {
+        title: "First", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      });
+      selectedId = createTask(ctx.handle.db, {
+        title: "Additional", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      updateTask(ctx.handle.db, selectedId, { additionalNextAction: true });
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, selectedId))).get()!;
+    expect(event).toBeDefined();
+    updateTask(db, selectedId, { additionalNextAction: false });
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    updateTask(db, selectedId, { additionalNextAction: true });
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
+  it("retires a selected Boolean episode when an earlier sibling is unblocked and blocked again", async () => {
+    const member = addMember(ctx, "Mira");
+    let firstId = 0;
+    let blockerId = 0;
+    let selectedId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      blockerId = createTask(ctx.handle.db, { title: "Blocker", status: "actionable" }).id;
+      firstId = createTask(ctx.handle.db, {
+        title: "First", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      selectedId = createTask(ctx.handle.db, {
+        title: "Second", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      addDependency(ctx.handle.db, firstId, blockerId);
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, selectedId))).get()!;
+    expect(event).toBeDefined();
+    removeDependency(db, firstId, blockerId);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    addDependency(db, firstId, blockerId);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
+  it.each(["resolve", "follow-up"] as const)("retires a selected Boolean episode when an earlier sibling's wait resolves via %s", async (mode) => {
+    const member = addMember(ctx, "Mira");
+    let firstId = 0;
+    let selectedId = 0;
+    await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      firstId = createTask(ctx.handle.db, {
+        title: "First", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      selectedId = createTask(ctx.handle.db, {
+        title: "Second", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      upsertExternalWait(ctx.handle.db, firstId, { waitingFor: "Response" });
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, selectedId))).get()!;
+    expect(event).toBeDefined();
+    if (mode === "resolve") resolveExternalWait(db, firstId);
+    else followUpExternalWait(db, firstId, { action: "resolve", content: "Resolved" });
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    upsertExternalWait(db, firstId, { waitingFor: "Response" });
     expect(db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });

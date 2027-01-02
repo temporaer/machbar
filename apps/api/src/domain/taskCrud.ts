@@ -1926,7 +1926,8 @@ export function updateTask(
     }
     if (statusChanged || recurringCompletion || contextsChanged || changedFields.some((field) =>
       ["ownerMemberId", "ownerInheritanceMode", "contextInheritanceMode", "scope",
-        "dueDate", "scheduledDate", "revisitAt", "availabilityRule", "externalWait"].includes(field))) {
+        "dueDate", "scheduledDate", "revisitAt", "availabilityRule", "externalWait",
+        "additionalNextAction", "needsClarification"].includes(field))) {
       reconcileContextNotificationOpportunities(txDb, new Date());
     }
     return updated;

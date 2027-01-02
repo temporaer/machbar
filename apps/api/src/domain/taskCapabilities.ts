@@ -245,6 +245,7 @@ export function followUpExternalWait(
         entityId: taskId,
       });
     }
+    if (input.action === "resolve") reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
@@ -478,6 +479,7 @@ export function resolveExternalWait(
         personalEligible: true,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
   });
 }
 
@@ -619,6 +621,7 @@ export function removeDependency(
           personalEligible: true,
         });
       }
+      reconcileContextNotificationOpportunities(txDb, new Date());
     }
   });
 }
