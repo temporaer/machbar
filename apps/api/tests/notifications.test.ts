@@ -1537,6 +1537,14 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it("retires an opportunity when the task is deleted", async () => {
+    const member = addMember(ctx, "Mira");
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    expect((await ctx.app.inject({ method: "DELETE", url: `/api/tasks/${task.id}` })).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
   it.each([
     ["complete", false],
     ["complete", true],

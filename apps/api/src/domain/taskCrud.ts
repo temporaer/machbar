@@ -2082,5 +2082,6 @@ export function deleteTask(db: Db, id: number, context?: MutationContext) {
         });
       }
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
   });
 }
