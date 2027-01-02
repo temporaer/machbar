@@ -1778,6 +1778,33 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it("retires an inherited owner opportunity across owner A→B→A", async () => {
+    const member = addMember(ctx, "Mira");
+    const otherMember = addMember(ctx, "Alex");
+    let parentId = 0;
+    let childId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      parentId = createTask(ctx.handle.db, {
+        title: "Parent", status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+        contextIds: [contextId], contextInheritanceMode: "explicit",
+      }).id;
+      childId = createTask(ctx.handle.db, { title: "Child", status: "actionable", parentTaskId: parentId }).id;
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, childId))).get()!;
+    expect(event).toBeDefined();
+    expect(event.recipientMemberId).toBe(member.id);
+    updateTask(db, parentId, { ownerMemberId: otherMember.id });
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    updateTask(db, parentId, { ownerMemberId: member.id });
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
   it("retires a selected Boolean episode when a successor is inserted earlier", async () => {
     const member = addMember(ctx, "Mira");
     let predecessorId = 0;
