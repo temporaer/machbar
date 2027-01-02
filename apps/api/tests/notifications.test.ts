@@ -1452,6 +1452,53 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it.each(["dependency", "external-wait"] as const)("retires an episode across adding and removing a %s", async (kind) => {
+    const member = addMember(ctx, "Mira");
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    const blocker = createTask(ctx.handle.db, { title: "Blocker", status: "actionable" });
+    const url = `/api/tasks/${task.id}/${kind === "dependency" ? "dependencies" : "external-wait"}`;
+    const added = await ctx.app.inject({
+      method: kind === "dependency" ? "POST" : "PUT", url,
+      payload: kind === "dependency" ? { dependsOnTaskId: blocker.id } : { waitingFor: "Supplier" },
+    });
+    expect(added.statusCode).toBe(kind === "dependency" ? 201 : 200);
+    expect((await ctx.app.inject({
+      method: "DELETE", url: kind === "dependency" ? `${url}/${blocker.id}` : url,
+    })).statusCode).toBe(200);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
+  it("retires an inherited context episode across a move and move back", async () => {
+    const member = addMember(ctx, "Mira");
+    let parentId = 0;
+    let childId = 0;
+    await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      parentId = createTask(ctx.handle.db, {
+        title: "Context parent", status: "actionable", contextIds: [contextId], contextInheritanceMode: "explicit",
+      }).id;
+      childId = createTask(ctx.handle.db, {
+        title: "Child", status: "actionable", parentTaskId: parentId,
+        ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, childId))).get()!;
+    expect(event).toBeDefined();
+    const move = async (parentTaskId: number | null) => {
+      const task = (await ctx.app.inject({ method: "GET", url: `/api/tasks/${childId}` })).json();
+      return ctx.app.inject({
+        method: "POST", url: `/api/tasks/${childId}/move`,
+        payload: { parentTaskId, projectId: null, expectedRevision: task.revision },
+      });
+    };
+    expect((await move(null)).statusCode).toBe(200);
+    expect((await move(parentId)).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
   it.each([
     ["complete", false],
     ["complete", true],
