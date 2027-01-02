@@ -13,6 +13,7 @@ it("upgrades released 0039 tasks and materials without changing existing data", 
     cpSync(resolve("drizzle"), output, { recursive: true });
     const journalPath = join(output, "meta/_journal.json");
     const journal = JSON.parse(readFileSync(journalPath, "utf8")) as { entries: Array<{ tag: string }> };
+    expect(journal.entries.pop()?.tag).toBe("0041_context_notification_retirement");
     expect(journal.entries.pop()?.tag).toBe("0040_add_task_sepa_transfer");
     expect(journal.entries.at(-1)?.tag).toBe("0039_add_boolean_contexts");
     writeFileSync(journalPath, JSON.stringify(journal, null, 2));
@@ -24,8 +25,18 @@ it("upgrades released 0039 tasks and materials without changing existing data", 
       INSERT INTO work_items (id, role, title, notes, task_kind, status)
       VALUES (1, 'task', 'Existing task', 'Existing notes', 'action', 'captured'),
              (2, 'task', 'Existing material', 'Material notes', 'reference', 'captured');
+      INSERT INTO members (id, name, color) VALUES (1, 'Member', '#123456');
+      INSERT INTO notification_events
+        (id, kind, recipient_member_id, entity_type, entity_id, entity_title, source_key, processed_at)
+      VALUES (1, 'context_entered', 1, 'task', 1, 'Existing task', 'existing-event', '2026-01-01T00:00:00.000Z');
+      INSERT INTO push_subscriptions (id, endpoint, member_id, p256dh, auth, locale)
+      VALUES (1, 'https://push.example/device', 1, 'key', 'auth', 'de');
+      INSERT INTO notification_deliveries (notification_event_id, push_subscription_id, delivered_at)
+      VALUES (1, 1, '2026-01-01T00:00:00.000Z');
     `);
     const before = db.sqlite.prepare("SELECT * FROM work_items ORDER BY id").all();
+    const beforeEvent = db.sqlite.prepare("SELECT * FROM notification_events").get();
+    const beforeDeliveries = db.sqlite.prepare("SELECT * FROM notification_deliveries").all();
     runMigrations(db.db);
     runMigrations(db.db);
     const after = db.sqlite.prepare("SELECT * FROM work_items ORDER BY id").all() as Array<Record<string, unknown>>;
@@ -33,6 +44,10 @@ it("upgrades released 0039 tasks and materials without changing existing data", 
       expect(sepa_transfer).toBeNull();
       return row;
     })).toEqual(before);
+    const { context_retired_at, ...afterEvent } = db.sqlite.prepare("SELECT * FROM notification_events").get() as Record<string, unknown>;
+    expect(context_retired_at).toBeNull();
+    expect(afterEvent).toEqual(beforeEvent);
+    expect(db.sqlite.prepare("SELECT * FROM notification_deliveries").all()).toEqual(beforeDeliveries);
     expect(db.sqlite.pragma("foreign_key_check")).toEqual([]);
   } finally {
     db.close();

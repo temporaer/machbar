@@ -35,12 +35,14 @@ it("upgrades the released schema without backfilling foreground presence or losi
     cpSync(resolve("drizzle"), output, { recursive: true });
     const journalPath = join(output, "meta/_journal.json");
     const journal = JSON.parse(readFileSync(journalPath, "utf8"));
-    journal.entries.splice(-3);
+    journal.entries.splice(-4);
     writeFileSync(journalPath, JSON.stringify(journal, null, 2));
     unlinkSync(join(output, "0040_add_task_sepa_transfer.sql"));
+    unlinkSync(join(output, "0041_context_notification_retirement.sql"));
     unlinkSync(join(output, "0039_add_boolean_contexts.sql"));
     unlinkSync(join(output, "0038_critical_attention.sql"));
     unlinkSync(join(output, "meta/0040_snapshot.json"));
+    unlinkSync(join(output, "meta/0041_snapshot.json"));
     unlinkSync(join(output, "meta/0039_snapshot.json"));
     unlinkSync(join(output, "meta/0038_snapshot.json"));
 
