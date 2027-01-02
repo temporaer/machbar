@@ -1068,7 +1068,7 @@ describe("reminders and Push delivery", () => {
     ).toEqual([]);
   });
 
-  it("sends real notifications with the explicit 7-day TTL", async () => {
+  it("sends durable reminders with the explicit 7-day TTL", async () => {
     const hannes = addMember(ctx, "Hannes");
     const task = createTask(ctx.handle.db, { title: "Paket abholen" });
     ctx.handle.db.insert(schema.pushSubscriptions).values({
@@ -1079,7 +1079,7 @@ describe("reminders and Push delivery", () => {
       locale: "de",
     }).run();
     enqueueNotification(ctx.handle.db, {
-      kind: "context_entered",
+      kind: "task_reminder",
       recipientMemberId: hannes.id,
       actorMemberId: null,
       entityType: "task",
@@ -1094,6 +1094,110 @@ describe("reminders and Push delivery", () => {
       expect.any(String),
       { ttl: 7 * 24 * 60 * 60 },
     );
+  });
+
+  it("bounds context retries and each device by the original five-minute deadline", async () => {
+    const member = addMember(ctx, "Mira");
+    const task = createTask(ctx.handle.db, { title: "Laden" });
+    const subscriptions = ["first", "retry", "late"].map((name) =>
+      ctx.handle.db.insert(schema.pushSubscriptions).values({
+        endpoint: `https://push.example/${name}`, memberId: member.id,
+        p256dh: "key", auth: "auth", locale: "de",
+      }).returning().get(),
+    );
+    const createdAt = new Date("2026-12-31T12:00:00.000Z");
+    const event = ctx.handle.db.insert(schema.notificationEvents).values({
+      kind: "context_entered", recipientMemberId: member.id, actorMemberId: null,
+      entityType: "task", entityId: task.id, entityTitle: task.title,
+      sourceKey: "bounded-context", createdAt: createdAt.toISOString(),
+    }).returning().get();
+    let wallTime = createdAt.getTime();
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => wallTime);
+    const send = vi.fn<PushTransport["send"]>(async (subscription) => {
+      if (subscription.endpoint.endsWith("/first")) {
+        wallTime += 120_000;
+      } else if (wallTime < createdAt.getTime() + 240_000) {
+        throw new Error("offline");
+      } else {
+        wallTime += 60_000;
+      }
+    });
+    try {
+      await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() }, createdAt);
+      expect(send.mock.calls.map((call) => call[2]?.ttl)).toEqual([300, 180, 180]);
+      expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+        expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscriptions[0]!.id }),
+      ]);
+      expect(ctx.handle.db.select().from(schema.notificationEvents).get()?.processedAt).toBeNull();
+
+      wallTime = createdAt.getTime() + 240_000;
+      send.mockClear();
+      await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() }, new Date(wallTime));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0]![0].endpoint).toBe(subscriptions[1]!.endpoint);
+      expect(send.mock.calls[0]![2]).toEqual({ ttl: 60 });
+      expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+        expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscriptions[0]!.id }),
+        expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscriptions[1]!.id }),
+      ]);
+      expect(ctx.handle.db.select().from(schema.notificationEvents).get()?.processedAt).not.toBeNull();
+
+      send.mockClear();
+      await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() }, new Date(wallTime));
+      expect(send).not.toHaveBeenCalled();
+      expect(ctx.handle.db.select().from(schema.notificationEvents).all()).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("expires pending context events at the deadline and retains their delivery evidence", async () => {
+    const member = addMember(ctx, "Mira");
+    const task = createTask(ctx.handle.db, { title: "Laden" });
+    const subscription = ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/device", memberId: member.id,
+      p256dh: "key", auth: "auth", locale: "de",
+    }).returning().get();
+    const createdAt = new Date("2026-12-31T12:00:00.000Z");
+    const event = ctx.handle.db.insert(schema.notificationEvents).values({
+      kind: "context_entered", recipientMemberId: member.id, actorMemberId: null,
+      entityType: "task", entityId: task.id, entityTitle: task.title,
+      sourceKey: "expired-context", createdAt: createdAt.toISOString(),
+    }).returning().get();
+    ctx.handle.db.insert(schema.notificationDeliveries).values({
+      notificationEventId: event.id, pushSubscriptionId: subscription.id,
+      deliveredAt: createdAt.toISOString(),
+    }).run();
+    const send = vi.fn<PushTransport["send"]>();
+    const deadline = new Date(createdAt.getTime() + 300_000);
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() }, deadline);
+    expect(send).not.toHaveBeenCalled();
+    expect(ctx.handle.db.select().from(schema.notificationEvents).get()).toMatchObject({
+      id: event.id, processedAt: deadline.toISOString(),
+    });
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+      expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscription.id }),
+    ]);
+  });
+
+  it("passes zero TTL during the last fractional second rather than extending it", async () => {
+    const member = addMember(ctx, "Mira");
+    const task = createTask(ctx.handle.db, { title: "Laden" });
+    ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/device", memberId: member.id,
+      p256dh: "key", auth: "auth", locale: "de",
+    }).run();
+    const createdAt = new Date("2026-12-31T12:00:00.000Z");
+    ctx.handle.db.insert(schema.notificationEvents).values({
+      kind: "context_entered", recipientMemberId: member.id, actorMemberId: null,
+      entityType: "task", entityId: task.id, entityTitle: task.title,
+      sourceKey: "fractional-context", createdAt: createdAt.toISOString(),
+    }).run();
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+    await dispatchNotificationEvents(
+      ctx.handle.db, { send }, { error: vi.fn() }, new Date(createdAt.getTime() + 299_500),
+    );
+    expect(send).toHaveBeenCalledWith(expect.anything(), expect.any(String), { ttl: 0 });
   });
 
   it("revalidates the critical-attention projection after an awaited device send", async () => {

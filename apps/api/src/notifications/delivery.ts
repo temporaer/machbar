@@ -36,10 +36,10 @@ export interface PushLogger {
   error(message: string, context?: Record<string, unknown>): void;
 }
 
-/** Real (non-test) notifications are retained by the push service for up
- * to a week so a temporarily offline device still receives them on
- * reconnect, while very stale reminders are eventually discarded. */
+/** Durable notifications may be retained by the push service for a week. */
 const NOTIFICATION_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** Context opportunities expire five minutes after the event was created. */
+const CONTEXT_TTL_SECONDS = 5 * 60;
 
 export function createWebPushTransport(config: VapidConfig): PushTransport {
   webpush.setVapidDetails(config.subject, config.publicKey, config.privateKey);
@@ -282,6 +282,8 @@ export async function dispatchNotificationEvents(
   now = new Date(),
   limit = 50,
 ): Promise<number> {
+  const startedAt = performance.now();
+  const currentTime = () => now.getTime() + Math.max(0, performance.now() - startedAt);
   const events = db
     .select()
     .from(schema.notificationEvents)
@@ -292,6 +294,16 @@ export async function dispatchNotificationEvents(
 
   const dispatchedAttentionRecipients = new Set<number>();
   for (const event of events) {
+    const contextDeadline = event.kind === "context_entered"
+      ? Date.parse(event.createdAt) + CONTEXT_TTL_SECONDS * 1000
+      : null;
+    if (contextDeadline !== null && !(contextDeadline > currentTime())) {
+      db.update(schema.notificationEvents)
+        .set({ processedAt: new Date(currentTime()).toISOString() })
+        .where(and(eq(schema.notificationEvents.id, event.id), isNull(schema.notificationEvents.processedAt)))
+        .run();
+      continue;
+    }
     if (event.kind === "responsibility_handoff_batch" || event.kind === "critical_attention_batch") {
       if (!dispatchedAttentionRecipients.has(event.recipientMemberId)) {
         dispatchedAttentionRecipients.add(event.recipientMemberId);
@@ -378,12 +390,21 @@ export async function dispatchNotificationEvents(
         .map((row) => row.subscriptionId),
     );
     let hadTransientFailure = false;
+    let contextExpired = false;
     for (const subscription of subscriptions) {
       // Idempotent retry: a subscription that already has a delivery
       // record succeeded on a prior pass and must not be sent to again,
       // even though the event as a whole is still pending because a
       // different subscription is still failing.
       if (alreadyDelivered.has(subscription.id)) continue;
+      const remainingMs = contextDeadline === null ? null : contextDeadline - currentTime();
+      if (remainingMs !== null && !(remainingMs > 0)) {
+        contextExpired = true;
+        break;
+      }
+      const ttl = remainingMs === null
+        ? NOTIFICATION_TTL_SECONDS
+        : Math.min(CONTEXT_TTL_SECONDS, Math.floor(remainingMs / 1000));
       const payload = buildNotificationPayload(db, deliveryEvent, subscription.locale);
       try {
         await transport.send(
@@ -395,7 +416,7 @@ export async function dispatchNotificationEvents(
             },
           },
           JSON.stringify(payload),
-          { ttl: NOTIFICATION_TTL_SECONDS },
+          { ttl },
         );
         db.insert(schema.notificationDeliveries)
           .values({
@@ -431,9 +452,10 @@ export async function dispatchNotificationEvents(
         }
       }
     }
-    if (!hadTransientFailure) {
+    contextExpired ||= contextDeadline !== null && !(contextDeadline > currentTime());
+    if (contextExpired || !hadTransientFailure) {
       db.update(schema.notificationEvents)
-        .set({ processedAt: now.toISOString() })
+        .set({ processedAt: contextExpired ? new Date(currentTime()).toISOString() : now.toISOString() })
         .where(eq(schema.notificationEvents.id, event.id))
         .run();
     }
