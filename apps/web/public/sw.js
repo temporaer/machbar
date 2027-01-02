@@ -269,35 +269,36 @@ async function reconcileContextNotifications(registration) {
   }
 
   for (const [recipientMemberId, episodes] of groups) {
-  for (let index = 0; index < episodes.length; index += CONTEXT_VALIDITY_BATCH_SIZE) {
-    const batch = episodes.slice(index, index + CONTEXT_VALIDITY_BATCH_SIZE);
-    let validEpisodeIds;
-    try {
-      validEpisodeIds = await requestValidContextEpisodes(
-        recipientMemberId,
-        batch.map(({ payload }) => ({
-          id: payload.context.episodeId,
-          taskId: payload.entity.id,
-        })),
-        registration,
-      );
-    } catch {
-      continue;
-    }
-    for (const { notification, payload } of batch) {
-      if (
-        !validEpisodeIds.has(payload.context.episodeId) ||
-        !currentContextEpisode(payload)
-      ) {
-        await closeContextEpisodeIfCurrent(
-          registration,
-          notification,
-          recipientMemberId,
+    for (let index = 0; index < episodes.length; index += CONTEXT_VALIDITY_BATCH_SIZE) {
+      const batch = episodes.slice(index, index + CONTEXT_VALIDITY_BATCH_SIZE);
+      let validEpisodeIds;
+      try {
+        const candidates = new Map(batch.map(({ payload }) => [
           payload.context.episodeId,
+          { id: payload.context.episodeId, taskId: payload.entity.id },
+        ]));
+        validEpisodeIds = await requestValidContextEpisodes(
+          recipientMemberId,
+          [...candidates.values()],
+          registration,
         );
+      } catch {
+        validEpisodeIds = null;
+      }
+      for (const { notification, payload } of batch) {
+        if (
+          (validEpisodeIds && !validEpisodeIds.has(payload.context.episodeId)) ||
+          !currentContextEpisode(payload)
+        ) {
+          await closeContextEpisodeIfCurrent(
+            registration,
+            notification,
+            recipientMemberId,
+            payload.context.episodeId,
+          );
+        }
       }
     }
-  }
   }
 }
 
@@ -344,22 +345,6 @@ async function showContextNotification(payload, registration) {
     timestamp: Date.parse(payload.context.expiresAt) - CONTEXT_OPPORTUNITY_TTL_MS,
     data: normalizedPayload,
   });
-  for (const notification of legacy) {
-    const current = notification.data;
-    if (
-      validPayload(current) &&
-      current.kind === "context_entered" &&
-      current.recipientMemberId === payload.recipientMemberId &&
-      current.entity.id === payload.entity.id
-    ) {
-      await closeContextEpisodeIfCurrent(
-        registration,
-        notification,
-        payload.recipientMemberId,
-        current.context?.episodeId,
-      );
-    }
-  }
   let validAfterShow;
   try {
     validAfterShow = await requestValidContextEpisodes(
@@ -377,6 +362,22 @@ async function showContextNotification(payload, registration) {
       payload.recipientMemberId,
       payload.context.episodeId,
     );
+  }
+  for (const notification of legacy) {
+    const current = notification.data;
+    if (
+      validPayload(current) &&
+      current.kind === "context_entered" &&
+      current.recipientMemberId === payload.recipientMemberId &&
+      current.entity.id === payload.entity.id
+    ) {
+      await closeContextEpisodeIfCurrent(
+        registration,
+        notification,
+        payload.recipientMemberId,
+        current.context?.episodeId,
+      );
+    }
   }
 }
 

@@ -376,4 +376,49 @@ describe("service worker context notification lifecycle", () => {
     expect(legacy.close).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("rechecks binding after show and withdraws if it disappeared", async () => {
+    let finishShow!: () => void;
+    registration.showNotification.mockImplementationOnce(async (_title, options) => {
+      registration.shown.push(notification(options.data, options.tag));
+      await new Promise<void>((resolve) => { finishShow = resolve; });
+    });
+    fetchMock.mockResolvedValue(response([EPISODE_ID]));
+    const push = dispatch("push", { data: { json: () => payload } });
+    await vi.waitFor(() => expect(registration.showNotification).toHaveBeenCalledOnce());
+    registration.pushManager.getSubscription.mockResolvedValue(null);
+    finishShow();
+    await push;
+    expect(registration.shown[0]?.close).toHaveBeenCalledOnce();
+  });
+
+  it("reconciles all local recipients despite an older wake carrying another member", async () => {
+    const first = notification(payload, payload.tag);
+    const second = notification({
+      ...payload, recipientMemberId: 3, tag: "member:3:task:42:context",
+      context: { episodeId: 53, expiresAt },
+    }, "member:3:task:42:context");
+    registration.shown.push(first, second);
+    fetchMock.mockImplementation(async (_url, init) => {
+      const { recipientMemberId } = JSON.parse(init.body);
+      return recipientMemberId === 2 ? response([EPISODE_ID]) : response([], 204);
+    });
+    await dispatch("message", {
+      data: { type: "machbar:reconcile-context-notifications", recipientMemberId: 3 },
+    });
+    expect(first.close).not.toHaveBeenCalled();
+    expect(second.close).toHaveBeenCalledOnce();
+  });
+
+  it("deduplicates old and new tags for the same episode before checking the server", async () => {
+    const legacy = notification({ ...payload, tag: "task:42:context" }, "task:42:context");
+    const current = notification(payload, payload.tag);
+    registration.shown.push(legacy, current);
+    fetchMock.mockResolvedValue(response([EPISODE_ID]));
+    await dispatch("message", { data: { type: "machbar:reconcile-context-notifications" } });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).episodes).toEqual([
+      { id: EPISODE_ID, taskId: 42 },
+    ]);
+    expect(current.close).not.toHaveBeenCalled();
+  });
 });
