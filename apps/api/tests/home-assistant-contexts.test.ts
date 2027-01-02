@@ -1070,6 +1070,7 @@ describe("Home Assistant physical contexts", () => {
     const send = vi.fn(async (subscription: { endpoint: string }) => {
       if (subscription.endpoint.endsWith("/second")) throw new Error("offline");
     });
+
     await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
     expect(send).toHaveBeenCalledTimes(2);
     expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(1);
@@ -1110,6 +1111,76 @@ describe("Home Assistant physical contexts", () => {
       });
     expect(ctx.handle.db.select().from(schema.notificationDeliveries).all())
       .toEqual(expect.arrayContaining([expect.objectContaining({ notificationEventId: third.id })]));
+  });
+
+  it("keeps ordinary zone-entry delivery independent of the Boolean Today-selection gate", async () => {
+    const member = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const pairing = (await post("/api/integrations/home-assistant/pairing-code")).json();
+    const token = (await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code,
+      protocolVersion: 4,
+    })).json().token as string;
+    let sequence = 0;
+    const snapshot = (personContexts: string[], allowTransitionNotifications: boolean) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post("/api/integrations/home-assistant/context", {
+        protocolVersion: 4,
+        observedAt,
+        allowTransitionNotifications,
+        contexts: [
+          { externalId: "zone.home", name: "Zuhause", notifyOnAvailable: false },
+          { externalId: "zone.shop", name: "Laden", notifyOnAvailable: true },
+        ],
+        people: [{
+          externalId: "person.mira",
+          name: "Mira",
+          state: "known",
+          contexts: personContexts,
+        }],
+        booleanContexts: [],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token);
+    };
+    expect((await snapshot(["zone.home"], false)).statusCode).toBe(204);
+    expect((await ctx.app.inject({
+      method: "PUT",
+      url: "/api/integrations/home-assistant/people/person.mira/mapping",
+      payload: { memberId: member.id },
+    })).statusCode).toBe(204);
+    const shop = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const tomorrow = new Date(`${householdToday(ctx.handle.db)}T00:00:00.000Z`);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const task = (await post("/api/tasks", {
+      title: "Laden außerhalb Today",
+      status: "actionable",
+      scheduledDate: tomorrow.toISOString().slice(0, 10),
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit",
+      contextIds: [shop.id],
+    })).json();
+    ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/zone",
+      memberId: member.id,
+      p256dh: "key",
+      auth: "auth",
+      locale: "de",
+    }).run();
+
+    expect((await snapshot(["zone.shop"], true)).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).get()).toMatchObject({
+        kind: "context_entered",
+        recipientMemberId: member.id,
+      });
+    const send = vi.fn();
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("retires a shared task opportunity only for the member who leaves its zone", async () => {

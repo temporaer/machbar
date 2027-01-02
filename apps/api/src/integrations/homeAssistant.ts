@@ -4,7 +4,7 @@ import {
   randomInt,
   timingSafeEqual,
 } from "node:crypto";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import type {
   ContextAvailability,
   HomeAssistantContextSnapshot,
@@ -25,6 +25,7 @@ import { enqueueNotification } from "../notifications/outbox.js";
 export const HOME_ASSISTANT_PROTOCOL_VERSION = 4 as const;
 const PREVIOUS_HOME_ASSISTANT_PROTOCOL_VERSION = 3 as const;
 export const HOME_ASSISTANT_STALE_MS = 30 * 60 * 1_000;
+export const CONTEXT_OPPORTUNITY_TTL_MS = 5 * 60 * 1_000;
 const HOME_ASSISTANT_MAX_FUTURE_SKEW_MS = 5 * 60 * 1_000;
 const PAIRING_TTL_MS = 10 * 60 * 1_000;
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -580,29 +581,7 @@ export function applyHomeAssistantSnapshot(
       .where(eq(schema.homeAssistantIntegrations.id, integrationId))
       .run();
 
-    const activeEvents = tx.select().from(schema.notificationEvents).where(and(
-      eq(schema.notificationEvents.kind, "context_entered"),
-      isNull(schema.notificationEvents.contextRetiredAt),
-    )).all();
-    const eventGraphs = new Map<number, Graph>();
-    for (const event of activeEvents) {
-      let graph = eventGraphs.get(event.recipientMemberId);
-      if (!graph) {
-        graph = Graph.load(txDb, householdToday(txDb, now), event.recipientMemberId, now.toISOString());
-        eventGraphs.set(event.recipientMemberId, graph);
-      }
-      const task = event.entityType === "task" ? graph.tasksById.get(event.entityId) : undefined;
-      if (
-        !task ||
-        task.effectiveContexts.length === 0 ||
-        (task.effectiveOwnerId !== null && task.effectiveOwnerId !== event.recipientMemberId) ||
-        (task.scope === "work" && task.effectiveOwnerId !== event.recipientMemberId) ||
-        contextAvailabilityForMember(txDb, task.effectiveContexts, event.recipientMemberId, now).status !== "available"
-      ) {
-        tx.update(schema.notificationEvents).set({ contextRetiredAt: now.toISOString() })
-          .where(and(eq(schema.notificationEvents.id, event.id), isNull(schema.notificationEvents.contextRetiredAt))).run();
-      }
-    }
+    reconcileContextNotificationOpportunities(txDb, now);
 
     if (entryPairs.size > 0) {
       const timezone = householdTimezone(txDb);
@@ -696,7 +675,10 @@ export function applyHomeAssistantSnapshot(
         );
         const trigger = triggeredContexts[0];
         if (!trigger) continue;
-        tx.update(schema.notificationEvents).set({ contextRetiredAt: now.toISOString() })
+        tx.update(schema.notificationEvents).set({
+          contextRetiredAt: now.toISOString(),
+          processedAt: sql`coalesce(${schema.notificationEvents.processedAt}, ${now.toISOString()})`,
+        })
           .where(and(
             eq(schema.notificationEvents.kind, "context_entered"),
             eq(schema.notificationEvents.recipientMemberId, memberId),
@@ -1044,4 +1026,170 @@ export function contextAvailabilityForHousehold(
     availableNow: false,
     missingContexts: requiredContexts,
   };
+}
+
+function retireContextOpportunity(db: Db, eventId: number, now: Date): void {
+  const retiredAt = now.toISOString();
+  db.update(schema.notificationEvents)
+    .set({
+      contextRetiredAt: retiredAt,
+      processedAt: sql`coalesce(${schema.notificationEvents.processedAt}, ${retiredAt})`,
+    })
+    .where(and(
+      eq(schema.notificationEvents.id, eventId),
+      eq(schema.notificationEvents.kind, "context_entered"),
+      isNull(schema.notificationEvents.contextRetiredAt),
+    ))
+    .run();
+}
+
+export function contextOpportunityIsCurrent(
+  db: Db,
+  eventId: number,
+  now: Date,
+  graph?: Graph,
+): boolean {
+  const event = db.select().from(schema.notificationEvents)
+    .where(eq(schema.notificationEvents.id, eventId)).get();
+  if (!event || event.kind !== "context_entered") {
+    return false;
+  }
+  if (event.contextRetiredAt !== null) {
+    db.update(schema.notificationEvents)
+      .set({
+        processedAt: sql`coalesce(${schema.notificationEvents.processedAt}, ${now.toISOString()})`,
+      })
+      .where(and(
+        eq(schema.notificationEvents.id, event.id),
+        isNull(schema.notificationEvents.processedAt),
+      ))
+      .run();
+    return false;
+  }
+  const deadline = new Date(event.createdAt).getTime() + CONTEXT_OPPORTUNITY_TTL_MS;
+  if (!Number.isFinite(deadline) || deadline <= now.getTime()) {
+    retireContextOpportunity(db, event.id, now);
+    return false;
+  }
+
+  const recipientGraph = graph ??
+    Graph.load(db, householdToday(db, now), event.recipientMemberId, now.toISOString());
+  const task = event.entityType === "task"
+    ? recipientGraph.tasksById.get(event.entityId)
+    : undefined;
+  if (
+    !task ||
+    task.kind !== "action" ||
+    task.status !== "actionable" ||
+    !task.executable ||
+    recipientGraph.isEffectivelyDeferred(task.id) ||
+    task.effectiveContexts.length === 0 ||
+    (task.effectiveOwnerId !== null &&
+      task.effectiveOwnerId !== event.recipientMemberId) ||
+    (task.scope === "work" &&
+      task.effectiveOwnerId !== event.recipientMemberId)
+  ) {
+    retireContextOpportunity(db, event.id, now);
+    return false;
+  }
+
+  const episode = /^context:([\d,]+):member:(\d+):task:(\d+):entered:/.exec(
+    event.sourceKey,
+  );
+  let triggeredContexts = task.effectiveContexts;
+  if (event.sourceKey.startsWith("context:")) {
+    const identityMatches = episode !== null &&
+      Number(episode[2]) === event.recipientMemberId &&
+      Number(episode[3]) === task.id;
+    const triggerIds = episode?.[1]?.split(",").map(Number) ?? [];
+    triggeredContexts = task.effectiveContexts.filter(({ id }) => triggerIds.includes(id));
+    if (
+      !identityMatches ||
+      triggerIds.length === 0 ||
+      triggeredContexts.length !== triggerIds.length ||
+      triggeredContexts.some((context) => !context.notifyOnAvailable)
+    ) {
+      retireContextOpportunity(db, event.id, now);
+      return false;
+    }
+  }
+
+  if (
+    contextAvailabilityForMember(
+      db,
+      task.effectiveContexts,
+      event.recipientMemberId,
+      now,
+    ).status !== "available"
+  ) {
+    retireContextOpportunity(db, event.id, now);
+    return false;
+  }
+
+  if (triggeredContexts.some((context) => context.kind === "boolean")) {
+    const selection = createAgendaSelection(recipientGraph, {
+      now: now.toISOString(),
+      executionDate: householdToday(db, now),
+      householdTimezone: householdTimezone(db),
+      memberId: event.recipientMemberId,
+      scope: task.scope === "work" ? "work" : "mine",
+      contextAvailability: (candidate: Task) =>
+        contextAvailabilityForMember(
+          db,
+          candidate.effectiveContexts,
+          event.recipientMemberId,
+          now,
+        ),
+    });
+    if (!selection.isExecutableWork(task)) {
+      retireContextOpportunity(db, event.id, now);
+      return false;
+    }
+  }
+  return true;
+}
+
+export function reconcileContextNotificationOpportunities(
+  db: Db,
+  now: Date,
+): void {
+  const nowIso = now.toISOString();
+  const liveAfter = new Date(now.getTime() - CONTEXT_OPPORTUNITY_TTL_MS).toISOString();
+  db.update(schema.notificationEvents)
+    .set({
+      contextRetiredAt: nowIso,
+      processedAt: sql`coalesce(${schema.notificationEvents.processedAt}, ${nowIso})`,
+    })
+    .where(and(
+      eq(schema.notificationEvents.kind, "context_entered"),
+      isNull(schema.notificationEvents.contextRetiredAt),
+      lte(schema.notificationEvents.createdAt, liveAfter),
+    ))
+    .run();
+
+  const graphs = new Map<number, Graph>();
+  const liveEvents = db.select({
+    id: schema.notificationEvents.id,
+    recipientMemberId: schema.notificationEvents.recipientMemberId,
+  })
+    .from(schema.notificationEvents)
+    .where(and(
+      eq(schema.notificationEvents.kind, "context_entered"),
+      isNull(schema.notificationEvents.contextRetiredAt),
+      gt(schema.notificationEvents.createdAt, liveAfter),
+    ))
+    .all();
+  for (const event of liveEvents) {
+    let graph = graphs.get(event.recipientMemberId);
+    if (!graph) {
+      graph = Graph.load(
+        db,
+        householdToday(db, now),
+        event.recipientMemberId,
+        nowIso,
+      );
+      graphs.set(event.recipientMemberId, graph);
+    }
+    contextOpportunityIsCurrent(db, event.id, now, graph);
+  }
 }

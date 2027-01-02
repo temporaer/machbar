@@ -21,6 +21,7 @@ import {
   INACTIVE_FOREGROUND_THRESHOLD_MS,
 } from "../src/notifications/criticalAttention.js";
 import { Graph } from "../src/domain/graph.js";
+import { reconcileContextNotificationOpportunities } from "../src/integrations/homeAssistant.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
 import {
@@ -35,6 +36,74 @@ function addMember(ctx: TestContext, name: string) {
     .values({ name, color: "#123456" })
     .returning()
     .get();
+}
+
+async function createLiveContextOpportunity(ctx: TestContext, memberId: number) {
+  const post = (url: string, payload?: Record<string, unknown>, token?: string) =>
+    ctx.app.inject({
+      method: "POST",
+      url,
+      ...(payload === undefined ? {} : { payload }),
+      ...(token ? { headers: { authorization: "Bearer " + token } } : {}),
+    });
+  const pairing = (await post("/api/integrations/home-assistant/pairing-code")).json();
+  const paired = await post("/api/integrations/home-assistant/pair", {
+    pairingCode: pairing.code,
+    protocolVersion: 4,
+  });
+  const token = paired.json().token as string;
+  const registrationId = "ca7a9cf4-b363-4f20-9db6-a1197cb10393";
+  let sequence = 0;
+  const snapshot = (state: "on" | "off", allowTransitionNotifications: boolean) => {
+    const observedAt = new Date(Date.now() + sequence++).toISOString();
+    return post(
+      "/api/integrations/home-assistant/context",
+      {
+        protocolVersion: 4,
+        observedAt,
+        allowTransitionNotifications,
+        contexts: [],
+        people: [],
+        booleanContexts: [{
+          registrationId,
+          name: "PV surplus",
+          applicability: "household",
+          personExternalId: null,
+          notifyOnAvailable: true,
+          active: true,
+          state,
+          observedAt,
+        }],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      },
+      token,
+    );
+  };
+  expect((await snapshot("off", false)).statusCode).toBe(204);
+  const context = ctx.handle.db.select().from(schema.physicalContexts)
+    .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationId}`))
+    .get();
+  if (!context) throw new Error("Expected the accepted Boolean context.");
+  const task = createTask(ctx.handle.db, {
+    title: "Laden starten",
+    status: "actionable",
+    ownerMemberId: memberId,
+    ownerInheritanceMode: "explicit",
+    contextIds: [context.id],
+    contextInheritanceMode: "explicit",
+  });
+  expect((await snapshot("on", true)).statusCode).toBe(204);
+  const event = ctx.handle.db.select().from(schema.notificationEvents)
+    .where(and(
+      eq(schema.notificationEvents.kind, "context_entered"),
+      eq(schema.notificationEvents.entityId, task.id),
+    ))
+    .get();
+  if (!event) throw new Error("Expected the accepted availability transition to enqueue.");
+  return { task, event, context };
 }
 
 describe("Push subscription API", () => {
@@ -1098,19 +1167,17 @@ describe("reminders and Push delivery", () => {
 
   it("bounds context retries and each device by the original five-minute deadline", async () => {
     const member = addMember(ctx, "Mira");
-    const task = createTask(ctx.handle.db, { title: "Laden" });
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
     const subscriptions = ["first", "retry", "late"].map((name) =>
       ctx.handle.db.insert(schema.pushSubscriptions).values({
         endpoint: `https://push.example/${name}`, memberId: member.id,
         p256dh: "key", auth: "auth", locale: "de",
       }).returning().get(),
     );
-    const createdAt = new Date("2026-12-31T12:00:00.000Z");
-    const event = ctx.handle.db.insert(schema.notificationEvents).values({
-      kind: "context_entered", recipientMemberId: member.id, actorMemberId: null,
-      entityType: "task", entityId: task.id, entityTitle: task.title,
-      sourceKey: "bounded-context", createdAt: createdAt.toISOString(),
-    }).returning().get();
+    const createdAt = new Date();
+    ctx.handle.db.update(schema.notificationEvents)
+      .set({ createdAt: createdAt.toISOString() })
+      .where(eq(schema.notificationEvents.id, event.id)).run();
     let wallTime = createdAt.getTime();
     const clock = vi.spyOn(performance, "now").mockImplementation(() => wallTime);
     const send = vi.fn<PushTransport["send"]>(async (subscription) => {
@@ -1153,17 +1220,12 @@ describe("reminders and Push delivery", () => {
 
   it("expires pending context events at the deadline and retains their delivery evidence", async () => {
     const member = addMember(ctx, "Mira");
-    const task = createTask(ctx.handle.db, { title: "Laden" });
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
     const subscription = ctx.handle.db.insert(schema.pushSubscriptions).values({
       endpoint: "https://push.example/device", memberId: member.id,
       p256dh: "key", auth: "auth", locale: "de",
     }).returning().get();
-    const createdAt = new Date("2026-12-31T12:00:00.000Z");
-    const event = ctx.handle.db.insert(schema.notificationEvents).values({
-      kind: "context_entered", recipientMemberId: member.id, actorMemberId: null,
-      entityType: "task", entityId: task.id, entityTitle: task.title,
-      sourceKey: "expired-context", createdAt: createdAt.toISOString(),
-    }).returning().get();
+    const createdAt = new Date(event.createdAt);
     ctx.handle.db.insert(schema.notificationDeliveries).values({
       notificationEventId: event.id, pushSubscriptionId: subscription.id,
       deliveredAt: createdAt.toISOString(),
@@ -1187,22 +1249,263 @@ describe("reminders and Push delivery", () => {
 
   it("passes zero TTL during the last fractional second rather than extending it", async () => {
     const member = addMember(ctx, "Mira");
-    const task = createTask(ctx.handle.db, { title: "Laden" });
     ctx.handle.db.insert(schema.pushSubscriptions).values({
       endpoint: "https://push.example/device", memberId: member.id,
       p256dh: "key", auth: "auth", locale: "de",
     }).run();
-    const createdAt = new Date("2026-12-31T12:00:00.000Z");
-    ctx.handle.db.insert(schema.notificationEvents).values({
-      kind: "context_entered", recipientMemberId: member.id, actorMemberId: null,
-      entityType: "task", entityId: task.id, entityTitle: task.title,
-      sourceKey: "fractional-context", createdAt: createdAt.toISOString(),
-    }).run();
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
+    const now = new Date();
+    ctx.handle.db.update(schema.notificationEvents)
+      .set({ createdAt: new Date(now.getTime() - 299_500).toISOString() })
+      .where(eq(schema.notificationEvents.id, event.id)).run();
     const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
     await dispatchNotificationEvents(
-      ctx.handle.db, { send }, { error: vi.fn() }, new Date(createdAt.getTime() + 299_500),
+      ctx.handle.db, { send }, { error: vi.fn() }, now,
     );
     expect(send).toHaveBeenCalledWith(expect.anything(), expect.any(String), { ttl: 0 });
+  });
+
+  it.each([
+    {
+      change: "completion",
+      update: (taskId: number, otherMemberId: number) =>
+        updateTask(ctx.handle.db, taskId, {
+          status: "done",
+          completedOn: new Date().toISOString().slice(0, 10),
+        }),
+    },
+    {
+      change: "deferral",
+      update: (taskId: number, otherMemberId: number) =>
+        updateTask(ctx.handle.db, taskId, { status: "someday" }),
+    },
+    {
+      change: "owner handoff",
+      update: (taskId: number, otherMemberId: number) =>
+        updateTask(ctx.handle.db, taskId, { ownerMemberId: otherMemberId }),
+    },
+  ])("retires a failed context retry after $change", async ({ update }) => {
+    const member = addMember(ctx, "Mira");
+    const otherMember = addMember(ctx, "Alex");
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/retry",
+      memberId: member.id,
+      p256dh: "key",
+      auth: "auth",
+      locale: "de",
+    }).run();
+    const send = vi.fn<PushTransport["send"]>().mockRejectedValue(new Error("offline"));
+
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.processedAt).toBeNull();
+
+    update(task.id, otherMember.id);
+    send.mockClear();
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toMatchObject({
+        processedAt: expect.any(String),
+        contextRetiredAt: expect.any(String),
+      });
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries)
+      .where(eq(schema.notificationDeliveries.notificationEventId, event.id)).all()).toEqual([]);
+  });
+
+  it("retires an opportunity when context freshness becomes unknown without another transition", async () => {
+    const member = addMember(ctx, "Mira");
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
+    ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/stale",
+      memberId: member.id,
+      p256dh: "key",
+      auth: "auth",
+      locale: "de",
+    }).run();
+    ctx.handle.db.update(schema.homeAssistantIntegrations)
+      .set({ lastUpdateAt: new Date(Date.now() - 31 * 60_000).toISOString() })
+      .run();
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toMatchObject({
+        processedAt: expect.any(String),
+        contextRetiredAt: expect.any(String),
+      });
+  });
+
+  it("rechecks the executable-work selection for a Boolean-triggered episode", async () => {
+      const member = addMember(ctx, "Mira");
+      const { task } = await createLiveContextOpportunity(ctx, member.id);
+      const tomorrow = new Date();
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+      updateTask(ctx.handle.db, task.id, {
+        scheduledDate: tomorrow.toISOString().slice(0, 10),
+      });
+      ctx.handle.db.insert(schema.pushSubscriptions).values({
+        endpoint: "https://push.example/future",
+        memberId: member.id,
+        p256dh: "key",
+        auth: "auth",
+        locale: "de",
+      }).run();
+      const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+
+      await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+
+      expect(send).not.toHaveBeenCalled();
+      expect(ctx.handle.db.select().from(schema.notificationEvents).get()).toMatchObject({
+        contextRetiredAt: expect.any(String),
+        processedAt: expect.any(String),
+      });
+  });
+
+  it("retires expired delivered episodes without projecting unbounded history", async () => {
+    const member = addMember(ctx, "Mira");
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    const oldCreatedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+    const priorProcessedAt = new Date(Date.now() - 6 * 60_000).toISOString();
+    const subscription = ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/history",
+      memberId: member.id,
+      p256dh: "key",
+      auth: "auth",
+      locale: "de",
+    }).returning().get();
+    ctx.handle.db.update(schema.notificationEvents)
+      .set({ createdAt: oldCreatedAt, processedAt: priorProcessedAt })
+      .where(eq(schema.notificationEvents.id, event.id)).run();
+    ctx.handle.db.insert(schema.notificationDeliveries).values({
+      notificationEventId: event.id,
+      pushSubscriptionId: subscription.id,
+      deliveredAt: priorProcessedAt,
+    }).run();
+    ctx.handle.db.insert(schema.notificationEvents).values(
+      Array.from({ length: 25 }, (_, index) => ({
+        kind: "context_entered" as const,
+        recipientMemberId: member.id,
+        actorMemberId: null,
+        entityType: "task" as const,
+        entityId: task.id,
+        entityTitle: task.title,
+        sourceKey: `historical-context-${index}`,
+        createdAt: oldCreatedAt,
+        processedAt: priorProcessedAt,
+      })),
+    ).run();
+    const graphLoad = vi.spyOn(Graph, "load");
+
+    reconcileContextNotificationOpportunities(ctx.handle.db, new Date());
+
+    expect(graphLoad).not.toHaveBeenCalled();
+    graphLoad.mockRestore();
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()
+      .every((row) => row.contextRetiredAt !== null)).toBe(true);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toMatchObject({
+        processedAt: priorProcessedAt,
+        contextRetiredAt: expect.any(String),
+      });
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+      expect.objectContaining({
+        notificationEventId: event.id,
+        pushSubscriptionId: subscription.id,
+        deliveredAt: priorProcessedAt,
+      }),
+    ]);
+  });
+
+  it("honors an opt-out changed during an earlier device send", async () => {
+    const member = addMember(ctx, "Mira");
+    await createLiveContextOpportunity(ctx, member.id);
+    ctx.handle.db.insert(schema.pushSubscriptions).values([
+      {
+        endpoint: "https://push.example/first",
+        memberId: member.id,
+        p256dh: "first-key",
+        auth: "first-auth",
+        locale: "de",
+      },
+      {
+        endpoint: "https://push.example/second",
+        memberId: member.id,
+        p256dh: "second-key",
+        auth: "second-auth",
+        locale: "de",
+      },
+    ]).run();
+    const send = vi.fn<PushTransport["send"]>(async (subscription) => {
+      if (subscription.endpoint.endsWith("/first")) {
+        const response = await ctx.app.inject({
+          method: "PUT",
+          url: "/api/push/preferences",
+          headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+          payload: { task_reminder: true, context_entered: false },
+        });
+        expect(response.statusCode).toBe(200);
+      }
+    });
+
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0].endpoint).toBe("https://push.example/first");
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(1);
+  });
+
+  it("does not send to a subscription rebound to another member during a device send", async () => {
+    const member = addMember(ctx, "Mira");
+    const otherMember = addMember(ctx, "Alex");
+    await createLiveContextOpportunity(ctx, member.id);
+    ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/first",
+      memberId: member.id,
+      p256dh: "first-key",
+      auth: "first-auth",
+      locale: "de",
+    }).run();
+    const second = ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/rebound",
+      memberId: member.id,
+      p256dh: "old-key",
+      auth: "old-auth",
+      locale: "de",
+    }).returning().get();
+    const send = vi.fn<PushTransport["send"]>(async (subscription) => {
+      if (subscription.endpoint.endsWith("/first")) {
+        const response = await ctx.app.inject({
+          method: "PUT",
+          url: "/api/push/subscription",
+          headers: { [ACTIVITY_ACTOR_HEADER]: String(otherMember.id) },
+          payload: {
+            endpoint: second.endpoint,
+            p256dh: "new-key",
+            auth: "new-auth",
+            locale: "en",
+            timezone: null,
+          },
+        });
+        expect(response.statusCode).toBe(204);
+      }
+    });
+
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0].endpoint).toBe("https://push.example/first");
+    expect(ctx.handle.db.select().from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.id, second.id)).get()).toMatchObject({
+        memberId: otherMember.id,
+        p256dh: "new-key",
+      });
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(1);
   });
 
   it("revalidates the critical-attention projection after an awaited device send", async () => {
@@ -1335,7 +1638,7 @@ describe("reminders and Push delivery", () => {
   it("retries a transiently-failed subscription on a later pass without resending to one that already succeeded, while a 404/410 subscription is removed permanently", async () => {
     const hannes = addMember(ctx, "Hannes");
     const sarah = addMember(ctx, "Sarah");
-    const task = createTask(ctx.handle.db, { title: "Paket abholen" });
+    const { event } = await createLiveContextOpportunity(ctx, hannes.id);
     ctx.handle.db.insert(schema.pushSubscriptions).values([
       {
         endpoint: "https://push.example/ok",
@@ -1366,15 +1669,6 @@ describe("reminders and Push delivery", () => {
         locale: "de",
       },
     ]).run();
-    enqueueNotification(ctx.handle.db, {
-      kind: "context_entered",
-      recipientMemberId: hannes.id,
-      actorMemberId: null,
-      entityType: "task",
-      entityId: task.id,
-      entityTitle: task.title,
-      sourceKey: "delivery",
-    });
     let failShouldSucceed = false;
     const send = vi.fn(async (subscription: { endpoint: string }) => {
       if (subscription.endpoint.endsWith("/dead")) {
@@ -1433,7 +1727,7 @@ describe("reminders and Push delivery", () => {
 
   it("marks a single-subscription event processed once a 404/410 permanently removes it", async () => {
     const hannes = addMember(ctx, "Hannes");
-    const task = createTask(ctx.handle.db, { title: "Paket abholen" });
+    await createLiveContextOpportunity(ctx, hannes.id);
     ctx.handle.db.insert(schema.pushSubscriptions).values({
       endpoint: "https://push.example/dead",
       memberId: hannes.id,
@@ -1441,15 +1735,6 @@ describe("reminders and Push delivery", () => {
       auth: "auth",
       locale: "de",
     }).run();
-    enqueueNotification(ctx.handle.db, {
-      kind: "context_entered",
-      recipientMemberId: hannes.id,
-      actorMemberId: null,
-      entityType: "task",
-      entityId: task.id,
-      entityTitle: task.title,
-      sourceKey: "dead-only",
-    });
     const send = vi.fn().mockRejectedValue({ statusCode: 404 });
     await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
     expect(
@@ -1466,7 +1751,7 @@ describe("reminders and Push delivery", () => {
 
   it("suppresses disabled notification types without affecting other types", async () => {
     const hannes = addMember(ctx, "Hannes");
-    const task = createTask(ctx.handle.db, { title: "Paket abholen" });
+    const { task } = await createLiveContextOpportunity(ctx, hannes.id);
     ctx.handle.db.insert(schema.pushSubscriptions).values({
       endpoint: "https://push.example/device",
       memberId: hannes.id,
@@ -1478,15 +1763,6 @@ describe("reminders and Push delivery", () => {
       memberId: hannes.id,
       contextEntered: false,
     }).run();
-    enqueueNotification(ctx.handle.db, {
-      kind: "context_entered",
-      recipientMemberId: hannes.id,
-      actorMemberId: null,
-      entityType: "task",
-      entityId: task.id,
-      entityTitle: task.title,
-      sourceKey: "disabled-context",
-    });
     enqueueNotification(ctx.handle.db, {
       kind: "task_reminder",
       recipientMemberId: hannes.id,

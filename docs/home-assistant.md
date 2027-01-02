@@ -117,10 +117,15 @@ known off-to-on transition makes the whole required context set available.
 Heartbeats, startup snapshots, duplicates, unknown-to-known recovery, and quiet
 signals do not create transition notifications.
 
-On an accepted snapshot, Machbar retires an existing recipient/task context
-notification opportunity when its effective requirements are no longer known
-available. Delivery attempts are limited to five minutes after the event was
-created; already displayed notifications are not withdrawn by this mechanism.
+On an accepted snapshot, and again before each delivery attempt, Machbar retires
+an existing recipient/task context opportunity when its effective requirements
+are no longer known available, the task is no longer visible and executable for
+that recipient, or the causal trigger is no longer opted in. Boolean-triggered
+opportunities retain the existing executable-work selection check; ordinary
+zone-entry opportunities do not gain that Today-selection gate. Delivery and
+push-service retention are limited to the five-minute absolute lifetime from
+event creation. Existing display withdrawal is not part of this server-side
+checkpoint.
 
 The component retains normalized person `in_zones` observations even while a
 zone is absent from the current catalog, but publishes only memberships whose
