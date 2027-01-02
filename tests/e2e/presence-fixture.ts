@@ -8,7 +8,7 @@ type PresenceRow = { memberId: number; lastForegroundAt: string };
 
 export async function createPresenceFixture() {
   const apiDist = path.resolve("apps/api/dist");
-  const [{ buildApp }, { openDb }, { runMigrations }, schema, authRepository, { loadEnv }] =
+  const [{ buildApp }, { openDb }, { runMigrations }, schema, authRepository, { loadEnv }, { buildNotificationPayload }] =
     await Promise.all([
       import(pathToFileURL(path.join(apiDist, "app.js")).href),
       import(pathToFileURL(path.join(apiDist, "db/client.js")).href),
@@ -16,6 +16,7 @@ export async function createPresenceFixture() {
       import(pathToFileURL(path.join(apiDist, "db/schema.js")).href),
       import(pathToFileURL(path.join(apiDist, "auth/repository.js")).href),
       import(pathToFileURL(path.join(apiDist, "env.js")).href),
+      import(pathToFileURL(path.join(apiDist, "notifications/delivery.js")).href),
     ]);
 
   const dataDir = mkdtempSync(path.join(process.cwd(), ".presence-e2e-"));
@@ -86,6 +87,10 @@ export async function createPresenceFixture() {
     members,
     sessions,
     expiredSession,
+    app,
+    db,
+    schema,
+    buildNotificationPayload,
     presenceRows(): PresenceRow[] {
       return db.select().from(schema.memberForegroundPresence).all();
     },
