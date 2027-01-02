@@ -1778,6 +1778,42 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it("retires a displaced Boolean episode when an earlier task's owner is deleted", async () => {
+    const member = addMember(ctx, "Mira");
+    const removed = addMember(ctx, "Alex");
+    let firstId = 0;
+    let selectedId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      firstId = createTask(ctx.handle.db, {
+        title: "First", projectId, status: "actionable", ownerMemberId: removed.id, ownerInheritanceMode: "explicit",
+      }).id;
+      selectedId = createTask(ctx.handle.db, {
+        title: "Second", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, selectedId))).get()!;
+    expect(event).toBeDefined();
+    const durable = db.insert(schema.notificationEvents).values({
+      kind: "task_reminder", recipientMemberId: member.id, entityType: "task",
+      entityId: selectedId, entityTitle: "Second", sourceKey: "member-deletion-reminder",
+    }).returning().get();
+    expect((await ctx.app.inject({ method: "DELETE", url: `/api/members/${removed.id}` })).statusCode).toBe(204);
+    const retired = db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()!;
+    expect(retired.contextRetiredAt).not.toBeNull();
+    expect((await ctx.app.inject({ method: "POST", url: `/api/tasks/${firstId}/complete`, payload: {} })).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(retired);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, durable.id)).get()).toEqual(durable);
+  });
+
   it("retires an inherited owner opportunity across owner A→B→A", async () => {
     const member = addMember(ctx, "Mira");
     const otherMember = addMember(ctx, "Alex");
