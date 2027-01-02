@@ -1000,6 +1000,12 @@ predicate and subscription cutoff as delivery. It returns only valid episode
 IDs and does not broadcast a change notification. A captured recipient that
 does not match the current actor receives an empty 204, distinct from a
 successful validity response, without evaluating that recipient's events.
+The existing service worker checks context pushes against this route before
+display, serializes display and authenticated withdrawal reconciliation, and
+closes only the matching recipient/episode. `RefreshProvider` wakes that
+best-effort reconciliation on identity-scoped refreshes and reconnection;
+offline or closed PWA instances are bounded by the absolute episode deadline
+and reconcile when reachable again.
 
 ### Copilot / MCP
 

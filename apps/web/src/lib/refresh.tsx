@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { changeStreamUrl } from "./api";
 import { api } from "./api";
 import { getClientId } from "./clientId";
+import { requestContextNotificationReconciliation } from "./serviceWorker";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { Query } from "@tanstack/react-query";
 import { createReadQueryClient, invalidateReads } from "./queryClient";
@@ -49,10 +50,12 @@ export function RefreshProvider({
   children,
   remoteSyncEnabled = false,
   trackForeground = false,
+  contextRecipientMemberId = null,
 }: {
   children: ReactNode;
   remoteSyncEnabled?: boolean;
   trackForeground?: boolean;
+  contextRecipientMemberId?: number | null;
 }) {
   const [version, setVersion] = useState(0);
   const [queryClient] = useState(createReadQueryClient);
@@ -63,11 +66,27 @@ export function RefreshProvider({
   const latestInvalidation = useRef<Promise<void> | null>(null);
   const deferredQueryTimers = useRef(new Map<Query, ReturnType<typeof setTimeout>>());
   const lastPresenceWriteAt = useRef<number | null>(null);
+  const contextNotificationLifetime = useRef(new AbortController());
+  useEffect(() => {
+    const lifetime = new AbortController();
+    const previousLifetime = contextNotificationLifetime.current;
+    contextNotificationLifetime.current = lifetime;
+    previousLifetime.abort();
+    return () => lifetime.abort();
+  }, [contextRecipientMemberId]);
+  const reconcileContextNotifications = useCallback(() => {
+    if (!remoteSyncEnabled || contextRecipientMemberId === null) return;
+    void requestContextNotificationReconciliation(
+      contextRecipientMemberId,
+      contextNotificationLifetime.current.signal,
+    ).catch(() => undefined);
+  }, [contextRecipientMemberId, remoteSyncEnabled]);
   const clearDeferredQueryTimers = useCallback(() => {
     for (const timer of deferredQueryTimers.current.values()) clearTimeout(timer);
     deferredQueryTimers.current.clear();
   }, []);
   const invalidate = useCallback((reason: string, except?: Query, preserveDeferred = false) => {
+    reconcileContextNotifications();
     if (!preserveDeferred) clearDeferredQueryTimers();
     diagnosticVersion.current += 1;
     refreshDiagnostic(reason, diagnosticVersion.current);
@@ -86,7 +105,7 @@ export function RefreshProvider({
         pending = latestInvalidation.current!;
       }
     })();
-  }, [clearDeferredQueryTimers, queryClient]);
+  }, [clearDeferredQueryTimers, queryClient, reconcileContextNotifications]);
 
   useEffect(() => {
     if (!trackForeground) {

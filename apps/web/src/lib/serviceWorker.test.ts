@@ -77,4 +77,44 @@ describe("ensureLatestServiceWorkerRegistration", () => {
 
     await expect(result).resolves.toBe(registration);
   });
+
+  it("requests notification reconciliation without waiting for worker acknowledgment", async () => {
+    const active = { postMessage: vi.fn() };
+    const registration = { active };
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        ready: Promise.resolve(registration),
+        controller: null,
+      },
+    });
+
+    const { requestContextNotificationReconciliation } =
+      await import("./serviceWorker");
+    await requestContextNotificationReconciliation(3);
+
+    expect(active.postMessage).toHaveBeenCalledWith({
+      type: "machbar:reconcile-context-notifications",
+      recipientMemberId: 3,
+    });
+  });
+
+  it("does not wake the worker for a retired identity", async () => {
+    const active = { postMessage: vi.fn() };
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        ready: Promise.resolve({ active }),
+        controller: null,
+      },
+    });
+
+    const { requestContextNotificationReconciliation } =
+      await import("./serviceWorker");
+    const identityLifetime = new AbortController();
+    identityLifetime.abort();
+    await requestContextNotificationReconciliation(2, identityLifetime.signal);
+
+    expect(active.postMessage).not.toHaveBeenCalled();
+  });
 });
