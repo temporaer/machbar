@@ -21,6 +21,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
 import { reconcileContextNotificationOpportunities, retireTaskContextOpportunities } from "../integrations/homeAssistant.js";
+import { householdToday } from "./householdCalendar.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getEffectiveOwners,
@@ -1921,8 +1922,13 @@ export function updateTask(
         metadata: {},
       });
     }
-    if (recurringCompletion || changedFields.includes("scheduledDate")) {
-      retireTaskContextOpportunities(txDb, id, new Date());
+    const retirementTime = new Date();
+    if (recurringCompletion || (
+      changedFields.includes("scheduledDate") &&
+      updated.scheduledDate !== null &&
+      updated.scheduledDate > householdToday(txDb, retirementTime)
+    )) {
+      retireTaskContextOpportunities(txDb, id, retirementTime);
     }
     if (statusChanged || recurringCompletion || contextsChanged || changedFields.some((field) =>
       ["ownerMemberId", "ownerInheritanceMode", "contextInheritanceMode", "scope",

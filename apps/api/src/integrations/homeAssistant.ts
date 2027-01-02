@@ -865,6 +865,8 @@ export function setHomeAssistantMemberMapping(
     );
   }
   db.transaction((tx) => {
+    const txDb = tx as unknown as Db;
+    const before = tx.select().from(schema.homeAssistantMemberMappings).all();
     tx.delete(schema.homeAssistantMemberMappings)
       .where(
         eq(
@@ -893,7 +895,34 @@ export function setHomeAssistantMemberMapping(
         .values({ memberId, externalPersonId })
         .run();
     }
-    reconcileContextNotificationOpportunities(tx as unknown as Db, new Date());
+    const now = new Date();
+    const after = tx.select().from(schema.homeAssistantMemberMappings).all();
+    const beforeByMember = new Map(before.map((mapping) => [mapping.memberId, mapping.externalPersonId]));
+    const afterByMember = new Map(after.map((mapping) => [mapping.memberId, mapping.externalPersonId]));
+    const changedMembers = [...new Set([...beforeByMember.keys(), ...afterByMember.keys()])]
+      .filter((id) => beforeByMember.get(id) !== afterByMember.get(id));
+    if (changedMembers.length > 0) {
+      const events = tx.select().from(schema.notificationEvents).where(and(
+        eq(schema.notificationEvents.kind, "context_entered"),
+        inArray(schema.notificationEvents.recipientMemberId, changedMembers),
+        isNull(schema.notificationEvents.contextRetiredAt),
+        gt(schema.notificationEvents.createdAt, new Date(now.getTime() - CONTEXT_OPPORTUNITY_TTL_MS).toISOString()),
+      )).all();
+      const graphs = new Map<number, Graph>();
+      for (const event of events) {
+        let graph = graphs.get(event.recipientMemberId);
+        if (!graph) {
+          graph = Graph.load(txDb, householdToday(txDb, now), event.recipientMemberId, now.toISOString());
+          graphs.set(event.recipientMemberId, graph);
+        }
+        const task = event.entityType === "task" ? graph.tasksById.get(event.entityId) : undefined;
+        if (task?.effectiveContexts.some((context) =>
+          (context.kind ?? "zone") === "zone" || context.applicability === "person")) {
+          retireContextOpportunity(txDb, event.id, now);
+        }
+      }
+    }
+    reconcileContextNotificationOpportunities(txDb, now);
   });
 }
 

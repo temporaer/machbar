@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
 import { ChangeNotifier } from "../src/changeNotifier.js";
@@ -1242,6 +1242,81 @@ describe("Home Assistant physical contexts", () => {
     expect(after.find((event) => event.recipientMemberId === alex.id)?.contextRetiredAt).toBeNull();
     expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()
       .filter((delivery) => events.some((event) => event.id === delivery.notificationEventId))).toHaveLength(2);
+  });
+
+  it("retires only mapping-dependent opportunities on same-zone person replacement", async () => {
+    const mira = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const alex = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const pairing = (await post("/api/integrations/home-assistant/pairing-code")).json();
+    const token = (await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code, protocolVersion: 4,
+    })).json().token as string;
+    let sequence = 0;
+    const registrationId = "d47a9cf4-b363-4f20-9db6-a1197cb10393";
+    const snapshot = (entered: boolean) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post("/api/integrations/home-assistant/context", {
+        protocolVersion: 4, observedAt, allowTransitionNotifications: entered,
+        contexts: [{ externalId: "zone.shop", name: "Shop", notifyOnAvailable: true }],
+        people: [
+          { externalId: "person.mira", name: "Mira", state: "known", contexts: entered ? ["zone.shop"] : [] },
+          { externalId: "person.alternate", name: "Alternate", state: "known", contexts: ["zone.shop"] },
+          { externalId: "person.alex", name: "Alex", state: "known", contexts: entered ? ["zone.shop"] : [] },
+        ],
+        booleanContexts: [{
+          registrationId, name: "Solar", applicability: "household", personExternalId: null,
+          notifyOnAvailable: true, active: true, state: entered ? "on" : "off", observedAt,
+        }],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token);
+    };
+    const map = (person: string, memberId: number | null) => ctx.app.inject({
+      method: "PUT", url: `/api/integrations/home-assistant/people/${person}/mapping`, payload: { memberId },
+    });
+    expect((await snapshot(false)).statusCode).toBe(204);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect((await map("person.alex", alex.id)).statusCode).toBe(204);
+    const zone = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const solar = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationId}`)).get()!;
+    const create = async (title: string, memberId: number, contextId: number) => (await post("/api/tasks", {
+      title, status: "actionable", ownerMemberId: memberId, ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit", contextIds: [contextId],
+    })).json();
+    const miraZone = await create("Mira shop", mira.id, zone.id);
+    const alexZone = await create("Alex shop", alex.id, zone.id);
+    const miraSolar = await create("Mira solar", mira.id, solar.id);
+    expect((await snapshot(true)).statusCode).toBe(204);
+    const db = ctx.handle.db;
+    const eventFor = (id: number) => db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.entityId, id), eq(schema.notificationEvents.kind, "context_entered"))).get()!;
+    const old = eventFor(miraZone.id);
+    const other = eventFor(alexZone.id);
+    const unrelated = eventFor(miraSolar.id);
+    expect([old, other, unrelated].every(Boolean)).toBe(true);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect(eventFor(miraZone.id)).toEqual(old);
+    expect((await map("person.alternate", mira.id)).statusCode).toBe(204);
+    expect(eventFor(miraZone.id).contextRetiredAt).not.toBeNull();
+    expect(eventFor(alexZone.id)).toEqual(other);
+    expect(eventFor(miraSolar.id)).toEqual(unrelated);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect(eventFor(miraZone.id).contextRetiredAt).not.toBeNull();
+    expect((await snapshot(false)).statusCode).toBe(204);
+    expect((await snapshot(true)).statusCode).toBe(204);
+    const episodes = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.entityId, miraZone.id), eq(schema.notificationEvents.kind, "context_entered"))).all();
+    expect(episodes).toHaveLength(2);
+    const next = episodes[1]!;
+    expect(next.contextRetiredAt).toBeNull();
+    expect((await map("person.mira", null)).statusCode).toBe(204);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, next.id))
+      .get()?.contextRetiredAt).not.toBeNull();
   });
 
   it("limits the machine token to household task synchronization", async () => {

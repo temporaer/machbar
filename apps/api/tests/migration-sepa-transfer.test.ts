@@ -47,7 +47,8 @@ it("upgrades released 0039 tasks and materials without changing existing data", 
     const { context_retired_at, ...afterEvent } = db.sqlite.prepare("SELECT * FROM notification_events").get() as Record<string, unknown>;
     expect(context_retired_at).toBeNull();
     expect(afterEvent).toEqual(beforeEvent);
-    expect(db.sqlite.prepare("SELECT * FROM notification_deliveries").all()).toEqual(beforeDeliveries);
+    expect(db.sqlite.prepare("SELECT * FROM context_notification_deliveries").all()).toEqual(beforeDeliveries);
+    expect(db.sqlite.prepare("SELECT * FROM notification_deliveries").all()).toEqual([]);
     expect(db.sqlite.pragma("foreign_key_check")).toEqual([]);
   } finally {
     db.close();

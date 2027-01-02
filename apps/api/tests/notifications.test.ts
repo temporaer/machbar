@@ -6,6 +6,7 @@ import { createProject, updateProject } from "../src/domain/storyCrud.js";
 import { activateProject } from "../src/domain/storyWorkflow.js";
 import { createTask, updateTask } from "../src/domain/taskCrud.js";
 import { createTaskStepBatchForTask } from "../src/domain/taskStepBatch.js";
+import { householdToday } from "../src/domain/householdCalendar.js";
 import { addDependency, followUpExternalWait, removeDependency, resolveExternalWait, upsertExternalWait } from "../src/domain/taskCapabilities.js";
 import { syncExternalTask } from "../src/domain/externalTaskSync.js";
 import {
@@ -1552,6 +1553,17 @@ describe("reminders and Push delivery", () => {
     expect(send).toHaveBeenCalledWith(expect.anything(), expect.any(String), { ttl: 0 });
   });
 
+  it("preserves a current opportunity when a task is scheduled for today and unscheduled", async () => {
+    const member = addMember(ctx, "Mira");
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    updateTask(ctx.handle.db, task.id, { scheduledDate: householdToday(ctx.handle.db) });
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).toBeNull();
+    updateTask(ctx.handle.db, task.id, { scheduledDate: null });
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
   it.each([
     ["defer", { status: "someday" }, { status: "actionable" }],
     ["wait", { externalWait: { waitingFor: "Supplier" } }, { externalWait: null }],
@@ -1564,6 +1576,7 @@ describe("reminders and Push delivery", () => {
     const patch = (payload: object) => ctx.app.inject({
       method: "PATCH", url: `/api/tasks/${task.id}`, payload,
     });
+
     const unchanged = await patch({ title: "Laden starten updated" });
     expect(unchanged.statusCode).toBe(200);
     expect(db.select().from(schema.notificationEvents)
