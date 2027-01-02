@@ -470,6 +470,7 @@ export const pushSubscriptions = sqliteTable(
     auth: text("auth").notNull(),
     locale: text("locale", { enum: pushLocales }).notNull(),
     timezone: text("timezone"),
+    contextEventCutoff: integer("context_event_cutoff").notNull().default(0),
     createdAt: text("created_at")
       .notNull()
       .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
@@ -1144,6 +1145,26 @@ export const notificationDeliveries = sqliteTable(
   },
   (t) => [
     uniqueIndex("notification_deliveries_event_subscription_idx").on(
+      t.notificationEventId,
+      t.pushSubscriptionId,
+    ),
+  ],
+);
+
+export const contextNotificationDeliveries = sqliteTable(
+  "context_notification_deliveries",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    notificationEventId: integer("notification_event_id")
+      .notNull()
+      .references(() => notificationEvents.id, { onDelete: "cascade" }),
+    pushSubscriptionId: integer("push_subscription_id").notNull(),
+    deliveredAt: text("delivered_at")
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
+  },
+  (t) => [
+    uniqueIndex("context_notification_deliveries_event_subscription_idx").on(
       t.notificationEventId,
       t.pushSubscriptionId,
     ),

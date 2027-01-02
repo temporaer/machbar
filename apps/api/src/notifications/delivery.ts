@@ -386,16 +386,14 @@ export async function dispatchNotificationEvents(
       .from(schema.pushSubscriptions)
       .where(eq(schema.pushSubscriptions.memberId, deliveryEvent.recipientMemberId))
       .all();
-    const alreadyDelivered = new Set(
-      db
-        .select({
-          subscriptionId: schema.notificationDeliveries.pushSubscriptionId,
-        })
+    const receipts = contextDeadline === null
+      ? db.select({ subscriptionId: schema.notificationDeliveries.pushSubscriptionId })
         .from(schema.notificationDeliveries)
-        .where(eq(schema.notificationDeliveries.notificationEventId, event.id))
-        .all()
-        .map((row) => row.subscriptionId),
-    );
+        .where(eq(schema.notificationDeliveries.notificationEventId, event.id)).all()
+      : db.select({ subscriptionId: schema.contextNotificationDeliveries.pushSubscriptionId })
+        .from(schema.contextNotificationDeliveries)
+        .where(eq(schema.contextNotificationDeliveries.notificationEventId, event.id)).all();
+    const alreadyDelivered = new Set(receipts.map((row) => row.subscriptionId));
     let hadTransientFailure = false;
     let contextExpired = false;
     let contextRetired = false;
@@ -421,7 +419,8 @@ export async function dispatchNotificationEvents(
           .get();
         if (
           !currentSubscription ||
-          currentSubscription.memberId !== deliveryEvent.recipientMemberId
+          currentSubscription.memberId !== deliveryEvent.recipientMemberId ||
+          event.id <= currentSubscription.contextEventCutoff
         ) {
           continue;
         }
@@ -460,7 +459,23 @@ export async function dispatchNotificationEvents(
           JSON.stringify(payload),
           { ttl },
         );
-        db.insert(schema.notificationDeliveries)
+        if (contextDeadline !== null) {
+          if (db.select({ id: schema.notificationEvents.id }).from(schema.notificationEvents)
+            .where(eq(schema.notificationEvents.id, event.id)).get()) {
+            db.insert(schema.contextNotificationDeliveries)
+              .values({
+                notificationEventId: event.id,
+                pushSubscriptionId: subscription.id,
+                deliveredAt: now.toISOString(),
+              })
+              .onConflictDoNothing({
+                target: [
+                  schema.contextNotificationDeliveries.notificationEventId,
+                  schema.contextNotificationDeliveries.pushSubscriptionId,
+                ],
+              }).run();
+          }
+        } else db.insert(schema.notificationDeliveries)
           .values({
             notificationEventId: event.id,
             pushSubscriptionId: subscription.id,
@@ -474,6 +489,18 @@ export async function dispatchNotificationEvents(
           })
           .run();
       } catch (error) {
+        if (contextDeadline !== null) {
+          const currentBinding = db.select({ id: schema.pushSubscriptions.id })
+            .from(schema.pushSubscriptions)
+            .where(and(
+              eq(schema.pushSubscriptions.id, subscription.id),
+              eq(schema.pushSubscriptions.memberId, deliveryEvent.recipientMemberId),
+              eq(schema.pushSubscriptions.contextEventCutoff, activeSubscription.contextEventCutoff),
+            )).get();
+          if (!currentBinding || !contextOpportunityIsCurrent(db, event.id, new Date(currentTime()))) {
+            continue;
+          }
+        }
         const code = webPushStatusCode(error);
         if (code === 404 || code === 410) {
           // Permanently resolved: the subscription is gone, so there is
@@ -490,6 +517,7 @@ export async function dispatchNotificationEvents(
                   eq(schema.pushSubscriptions.endpoint, activeSubscription.endpoint),
                   eq(schema.pushSubscriptions.p256dh, activeSubscription.p256dh),
                   eq(schema.pushSubscriptions.auth, activeSubscription.auth),
+                  eq(schema.pushSubscriptions.contextEventCutoff, activeSubscription.contextEventCutoff),
                 ))
             .run();
         } else {
@@ -513,7 +541,9 @@ export async function dispatchNotificationEvents(
     if (!hadTransientFailure) {
       db.update(schema.notificationEvents)
         .set({ processedAt: now.toISOString() })
-        .where(eq(schema.notificationEvents.id, event.id))
+        .where(contextDeadline === null
+          ? eq(schema.notificationEvents.id, event.id)
+          : and(eq(schema.notificationEvents.id, event.id), isNull(schema.notificationEvents.processedAt)))
         .run();
     }
   }

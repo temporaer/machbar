@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "fcdfacf1-5d50-4864-8007-70c5f7e5e0b0",
+  "id": "a4561156-1f36-48c3-b352-89d026db0259",
   "prevId": "634f9455-485d-429b-a413-f6d84dce7abb",
   "tables": {
     "activity_events": {
@@ -443,6 +443,68 @@
             "id"
           ],
           "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "context_notification_deliveries": {
+      "name": "context_notification_deliveries",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "notification_event_id": {
+          "name": "notification_event_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "push_subscription_id": {
+          "name": "push_subscription_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "delivered_at": {
+          "name": "delivered_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+        }
+      },
+      "indexes": {
+        "context_notification_deliveries_event_subscription_idx": {
+          "name": "context_notification_deliveries_event_subscription_idx",
+          "columns": [
+            "notification_event_id",
+            "push_subscription_id"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "context_notification_deliveries_notification_event_id_notification_events_id_fk": {
+          "name": "context_notification_deliveries_notification_event_id_notification_events_id_fk",
+          "tableFrom": "context_notification_deliveries",
+          "tableTo": "notification_events",
+          "columnsFrom": [
+            "notification_event_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
@@ -3823,6 +3885,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "context_event_cutoff": {
+          "name": "context_event_cutoff",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         },
         "created_at": {
           "name": "created_at",

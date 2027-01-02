@@ -1073,7 +1073,7 @@ describe("Home Assistant physical contexts", () => {
 
     await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
     expect(send).toHaveBeenCalledTimes(2);
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toHaveLength(1);
     expect((await snapshot("off")).statusCode).toBe(204);
     expect(ctx.handle.db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, first.id)).get()).toMatchObject({
@@ -1086,7 +1086,7 @@ describe("Home Assistant physical contexts", () => {
     const episodes = ctx.handle.db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.entityId, task.id)).all();
     expect(episodes).toHaveLength(2);
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all())
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all())
       .toEqual(expect.arrayContaining([expect.objectContaining({ notificationEventId: first.id })]));
     expect((await snapshot("unknown")).statusCode).toBe(204);
     expect(ctx.handle.db.select().from(schema.notificationEvents)
@@ -1109,7 +1109,7 @@ describe("Home Assistant physical contexts", () => {
       .where(eq(schema.notificationEvents.id, third.id)).get()).toMatchObject({
         contextRetiredAt: expect.any(String),
       });
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all())
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all())
       .toEqual(expect.arrayContaining([expect.objectContaining({ notificationEventId: third.id })]));
   });
 
@@ -1240,7 +1240,7 @@ describe("Home Assistant physical contexts", () => {
       .where(eq(schema.notificationEvents.entityId, task.id)).all();
     expect(after.find((event) => event.recipientMemberId === mira.id)?.contextRetiredAt).toEqual(expect.any(String));
     expect(after.find((event) => event.recipientMemberId === alex.id)?.contextRetiredAt).toBeNull();
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()
       .filter((delivery) => events.some((event) => event.id === delivery.notificationEventId))).toHaveLength(2);
   });
 

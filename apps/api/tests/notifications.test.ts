@@ -82,7 +82,7 @@ describe("notification runner", () => {
       ]).returning().all();
       const contextEvent = events[0]!;
       const durableEvent = events[1]!;
-      const receipt = ctx.handle.db.insert(schema.notificationDeliveries).values({
+      const receipt = ctx.handle.db.insert(schema.contextNotificationDeliveries).values({
         notificationEventId: contextEvent.id,
         pushSubscriptionId: subscription.id,
         deliveredAt: processedAt,
@@ -97,7 +97,7 @@ describe("notification runner", () => {
         });
       expect(ctx.handle.db.select().from(schema.notificationEvents)
         .where(eq(schema.notificationEvents.id, durableEvent.id)).get()).toEqual(durableEvent);
-      expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([receipt]);
+      expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([receipt]);
       expect(send).not.toHaveBeenCalled();
     } finally {
       await closeTestContext(ctx);
@@ -1238,6 +1238,220 @@ describe("reminders and Push delivery", () => {
     );
   });
 
+  it("does not delete an A→B→A replacement when an earlier send returns 410", async () => {
+    const member = addMember(ctx, "Mira");
+    const otherMember = addMember(ctx, "Alex");
+    const payload = {
+      endpoint: "https://push.example/aba",
+      p256dh: "key",
+      auth: "auth",
+      locale: "de",
+    };
+    const register = (memberId: number) => ctx.app.inject({
+      method: "PUT", url: "/api/push/subscription",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) }, payload,
+    });
+    expect((await register(member.id)).statusCode).toBe(204);
+    await createLiveContextOpportunity(ctx, member.id);
+    const send = vi.fn<PushTransport["send"]>(async () => {
+      expect((await register(otherMember.id)).statusCode).toBe(204);
+      expect((await register(member.id)).statusCode).toBe(204);
+      throw { statusCode: 410 };
+    });
+
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(ctx.handle.db.select().from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.endpoint, payload.endpoint)).get()).toMatchObject({
+        memberId: member.id,
+        p256dh: payload.p256dh,
+        auth: payload.auth,
+      });
+  });
+
+    it.each([
+      ["rebind", "success"],
+      ["rebind", "gone"],
+      ["rebind", "not-found"],
+      ["rebind", "transient"],
+      ["delete", "success"],
+      ["delete", "gone"],
+      ["delete", "transient"],
+    ] as const)("preserves context send ownership after %s with %s", async (change, outcome) => {
+      const member = addMember(ctx, "Mira");
+      const otherMember = addMember(ctx, "Alex");
+      const payload = { endpoint: "https://push.example/changed", p256dh: "key", auth: "auth", locale: "de" };
+      const register = (memberId: number, values = payload) => ctx.app.inject({
+        method: "PUT", url: "/api/push/subscription",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) }, payload: values,
+      });
+      expect((await register(member.id)).statusCode).toBe(204);
+      expect((await register(member.id, { ...payload, endpoint: "https://push.example/other" })).statusCode).toBe(204);
+      const original = ctx.handle.db.select().from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, payload.endpoint)).get()!;
+      const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+      const send = vi.fn<PushTransport["send"]>(async (subscription) => {
+        if (subscription.endpoint !== payload.endpoint) return;
+        if (change === "rebind") {
+          expect((await register(otherMember.id)).statusCode).toBe(204);
+        } else {
+          expect((await ctx.app.inject({
+            method: "DELETE", url: "/api/push/subscription",
+            headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+            payload: { endpoint: payload.endpoint },
+          })).statusCode).toBe(204);
+        }
+        expect((await register(member.id)).statusCode).toBe(204);
+        if (outcome === "gone") throw { statusCode: 410 };
+        if (outcome === "not-found") throw { statusCode: 404 };
+        if (outcome === "transient") throw new Error("offline");
+      });
+      const logger = { error: vi.fn() };
+      await dispatchNotificationEvents(ctx.handle.db, { send }, logger);
+      expect(send.mock.calls.map(([subscription]) => subscription.endpoint))
+        .toEqual([payload.endpoint, "https://push.example/other"]);
+      expect(logger.error).not.toHaveBeenCalled();
+      const replacement = ctx.handle.db.select().from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, payload.endpoint)).get()!;
+      expect(replacement.memberId).toBe(member.id);
+      expect(replacement.contextEventCutoff).toBeGreaterThanOrEqual(event.id);
+      const receipts = ctx.handle.db.select().from(schema.contextNotificationDeliveries)
+        .where(eq(schema.contextNotificationDeliveries.notificationEventId, event.id)).all();
+      expect(receipts.some((receipt) => receipt.pushSubscriptionId === original.id)).toBe(outcome === "success");
+      expect(receipts).toHaveLength(outcome === "success" ? 2 : 1);
+      expect(ctx.handle.db.select().from(schema.notificationEvents)
+        .where(eq(schema.notificationEvents.id, event.id)).get()?.processedAt).not.toBeNull();
+
+      enqueueNotification(ctx.handle.db, {
+        kind: "context_entered", recipientMemberId: member.id, actorMemberId: null,
+        entityType: "task", entityId: task.id, entityTitle: task.title, sourceKey: "fresh-binding-episode",
+      });
+      send.mockReset();
+      send.mockResolvedValue(undefined);
+      await dispatchNotificationEvents(ctx.handle.db, { send }, logger);
+      expect(send.mock.calls.map(([subscription]) => subscription.endpoint).sort())
+        .toEqual([payload.endpoint, "https://push.example/other"].sort());
+      expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries)
+        .where(eq(schema.contextNotificationDeliveries.notificationEventId, event.id)).all()).toEqual(receipts);
+    });
+
+    it("preserves retirement time and accepted receipt when the final send completes late", async () => {
+      const member = addMember(ctx, "Mira");
+      const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+      const subscription = ctx.handle.db.insert(schema.pushSubscriptions).values({
+        endpoint: "https://push.example/late", memberId: member.id, p256dh: "key", auth: "auth", locale: "de",
+      }).returning().get();
+      let retiredAt: string | null = null;
+      const send = vi.fn<PushTransport["send"]>(async () => {
+        updateTask(ctx.handle.db, task.id, { status: "someday" });
+        retiredAt = ctx.handle.db.select().from(schema.notificationEvents)
+          .where(eq(schema.notificationEvents.id, event.id)).get()!.processedAt;
+      });
+      await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+      expect(retiredAt).not.toBeNull();
+      expect(ctx.handle.db.select().from(schema.notificationEvents)
+        .where(eq(schema.notificationEvents.id, event.id)).get()?.processedAt).toBe(retiredAt);
+      expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([
+        expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscription.id }),
+      ]);
+    });
+
+  it("retains a processed context receipt after deleting and re-registering its subscription", async () => {
+    const member = addMember(ctx, "Mira");
+    const payload = { endpoint: "https://push.example/processed", p256dh: "key", auth: "auth", locale: "de" };
+    const register = () => ctx.app.inject({
+      method: "PUT", url: "/api/push/subscription",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) }, payload,
+    });
+    expect((await register()).statusCode).toBe(204);
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
+    await dispatchNotificationEvents(ctx.handle.db, { send: vi.fn().mockResolvedValue(undefined) }, { error: vi.fn() });
+    const receipts = ctx.handle.db.select().from(schema.contextNotificationDeliveries).all();
+    const processed = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get();
+    expect(receipts).toHaveLength(1);
+    expect(processed?.processedAt).not.toBeNull();
+    expect((await ctx.app.inject({
+      method: "DELETE", url: "/api/push/subscription",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+      payload: { endpoint: payload.endpoint },
+    })).statusCode).toBe(204);
+    expect((await register()).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual(receipts);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(processed);
+  });
+
+  it.each(["success", "gone"] as const)("handles %s after the in-flight event is deleted", async (outcome) => {
+    const member = addMember(ctx, "Mira");
+    const otherMember = addMember(ctx, "Alex");
+    const payload = { endpoint: "https://push.example/removed-event", p256dh: "key", auth: "auth", locale: "de" };
+    const register = (memberId: number) => ctx.app.inject({
+      method: "PUT", url: "/api/push/subscription",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) }, payload,
+    });
+    expect((await register(member.id)).statusCode).toBe(204);
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
+    const send = vi.fn<PushTransport["send"]>(async () => {
+      ctx.handle.db.delete(schema.notificationEvents).where(eq(schema.notificationEvents.id, event.id)).run();
+      expect((await register(otherMember.id)).statusCode).toBe(204);
+      expect((await register(member.id)).statusCode).toBe(204);
+      if (outcome === "gone") throw { statusCode: 410 };
+    });
+    await expect(dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() })).resolves.toBe(1);
+    expect(ctx.handle.db.select().from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.endpoint, payload.endpoint)).get()?.memberId).toBe(member.id);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([]);
+  });
+
+  it("keeps a metadata refresh eligible but excludes a newly registered binding from an old episode", async () => {
+    const member = addMember(ctx, "Mira");
+    const payload = { endpoint: "https://push.example/existing", p256dh: "key", auth: "auth", locale: "de" };
+    const register = (values: object) => ctx.app.inject({
+      method: "PUT", url: "/api/push/subscription",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) }, payload: values,
+    });
+    expect((await register(payload)).statusCode).toBe(204);
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    expect((await register({ ...payload, locale: "en", timezone: "Europe/Berlin" })).statusCode).toBe(204);
+    expect((await register({ ...payload, endpoint: "https://push.example/new" })).statusCode).toBe(204);
+    enqueueNotification(ctx.handle.db, {
+      kind: "task_reminder", recipientMemberId: member.id, actorMemberId: null,
+      entityType: "task", entityId: task.id, entityTitle: task.title, sourceKey: "durable-before-dispatch",
+    });
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    const contextCalls = send.mock.calls.filter((call) => JSON.parse(call[1]).kind === "context_entered");
+    const reminderCalls = send.mock.calls.filter((call) => JSON.parse(call[1]).kind === "task_reminder");
+    expect(contextCalls.map(([subscription]) => subscription.endpoint)).toEqual([payload.endpoint]);
+    expect(reminderCalls.map(([subscription]) => subscription.endpoint).sort())
+      .toEqual([payload.endpoint, "https://push.example/new"].sort());
+    expect(reminderCalls.every((call) => call[2]?.ttl === 7 * 24 * 60 * 60)).toBe(true);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries)
+      .where(eq(schema.contextNotificationDeliveries.notificationEventId, event.id)).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(2);
+  });
+
+  it("does not deliver an old pending episode after key replacement, while another device remains eligible", async () => {
+    const member = addMember(ctx, "Mira");
+    const payload = { endpoint: "https://push.example/replaced", p256dh: "key", auth: "auth", locale: "de" };
+    const register = (values: object) => ctx.app.inject({
+      method: "PUT", url: "/api/push/subscription",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) }, payload: values,
+    });
+    expect((await register(payload)).statusCode).toBe(204);
+    expect((await register({ ...payload, endpoint: "https://push.example/unaffected" })).statusCode).toBe(204);
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
+    expect((await register({ ...payload, p256dh: "replacement" })).statusCode).toBe(204);
+    expect((await register(payload)).statusCode).toBe(204);
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send.mock.calls.map(([subscription]) => subscription.endpoint))
+      .toEqual(["https://push.example/unaffected"]);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
   it("bounds context retries and each device by the original five-minute deadline", async () => {
     const member = addMember(ctx, "Mira");
     const { event } = await createLiveContextOpportunity(ctx, member.id);
@@ -1265,7 +1479,7 @@ describe("reminders and Push delivery", () => {
     try {
       await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() }, createdAt);
       expect(send.mock.calls.map((call) => call[2]?.ttl)).toEqual([300, 180, 180]);
-      expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+      expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([
         expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscriptions[0]!.id }),
       ]);
       expect(ctx.handle.db.select().from(schema.notificationEvents).get()?.processedAt).toBeNull();
@@ -1276,7 +1490,7 @@ describe("reminders and Push delivery", () => {
       expect(send).toHaveBeenCalledTimes(1);
       expect(send.mock.calls[0]![0].endpoint).toBe(subscriptions[1]!.endpoint);
       expect(send.mock.calls[0]![2]).toEqual({ ttl: 60 });
-      expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+      expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([
         expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscriptions[0]!.id }),
         expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscriptions[1]!.id }),
       ]);
@@ -1299,7 +1513,7 @@ describe("reminders and Push delivery", () => {
       p256dh: "key", auth: "auth", locale: "de",
     }).returning().get();
     const createdAt = new Date(event.createdAt);
-    ctx.handle.db.insert(schema.notificationDeliveries).values({
+    ctx.handle.db.insert(schema.contextNotificationDeliveries).values({
       notificationEventId: event.id, pushSubscriptionId: subscription.id,
       deliveredAt: createdAt.toISOString(),
     }).run();
@@ -1315,7 +1529,7 @@ describe("reminders and Push delivery", () => {
     expect(ctx.handle.db.select().from(schema.notificationEvents).get()).toMatchObject({
       id: event.id, processedAt: deadline.toISOString(),
     });
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([
       expect.objectContaining({ notificationEventId: event.id, pushSubscriptionId: subscription.id }),
     ]);
   });
@@ -1766,7 +1980,7 @@ describe("reminders and Push delivery", () => {
     const otherEvent = ctx.handle.db.select().from(schema.notificationEvents)
       .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, otherTaskId))).get()!;
     expect(otherEvent).toBeDefined();
-    const receipts = ctx.handle.db.select().from(schema.notificationDeliveries).all();
+    const receipts = ctx.handle.db.select().from(schema.contextNotificationDeliveries).all();
     expect(receipts).toHaveLength(delivered ? 1 : 0);
     enqueueNotification(ctx.handle.db, {
       kind: "task_reminder", recipientMemberId: member.id, actorMemberId: null,
@@ -1793,7 +2007,7 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, otherEvent.id)).get()).toEqual(otherEvent);
     expect(ctx.handle.db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, durable.id)).get()).toEqual(durable);
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual(receipts);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual(receipts);
 
     send.mockClear();
     await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
@@ -1889,8 +2103,8 @@ describe("reminders and Push delivery", () => {
         processedAt: expect.any(String),
         contextRetiredAt: expect.any(String),
       });
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries)
-      .where(eq(schema.notificationDeliveries.notificationEventId, event.id)).all()).toEqual([]);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries)
+      .where(eq(schema.contextNotificationDeliveries.notificationEventId, event.id)).all()).toEqual([]);
   });
 
   it("retires an opportunity when context freshness becomes unknown without another transition", async () => {
@@ -1959,7 +2173,7 @@ describe("reminders and Push delivery", () => {
     ctx.handle.db.update(schema.notificationEvents)
       .set({ createdAt: oldCreatedAt, processedAt: priorProcessedAt })
       .where(eq(schema.notificationEvents.id, event.id)).run();
-    ctx.handle.db.insert(schema.notificationDeliveries).values({
+    ctx.handle.db.insert(schema.contextNotificationDeliveries).values({
       notificationEventId: event.id,
       pushSubscriptionId: subscription.id,
       deliveredAt: priorProcessedAt,
@@ -1990,7 +2204,7 @@ describe("reminders and Push delivery", () => {
         processedAt: priorProcessedAt,
         contextRetiredAt: expect.any(String),
       });
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual([
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([
       expect.objectContaining({
         notificationEventId: event.id,
         pushSubscriptionId: subscription.id,
@@ -2034,7 +2248,7 @@ describe("reminders and Push delivery", () => {
 
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]![0].endpoint).toBe("https://push.example/first");
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toHaveLength(1);
   });
 
   it("does not send to a subscription rebound to another member during a device send", async () => {
@@ -2082,7 +2296,7 @@ describe("reminders and Push delivery", () => {
         memberId: otherMember.id,
         p256dh: "new-key",
       });
-    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toHaveLength(1);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toHaveLength(1);
   });
 
   it("revalidates the critical-attention projection after an awaited device send", async () => {

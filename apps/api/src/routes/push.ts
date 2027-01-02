@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type {
   PushConfig,
@@ -102,25 +102,37 @@ export function registerPushRoutes(
     const memberId = currentMemberId(request);
     const body = parseOrThrow(pushSubscriptionSchema, request.body);
     const now = new Date().toISOString();
-    db.insert(schema.pushSubscriptions)
-      .values({
-        ...body,
-        memberId,
-        timezone: body.timezone ?? null,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: schema.pushSubscriptions.endpoint,
-        set: {
+    db.transaction((tx) => {
+      const current = tx.select().from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, body.endpoint)).get();
+      const unchanged = current?.memberId === memberId &&
+        current.p256dh === body.p256dh && current.auth === body.auth;
+      const contextEventCutoff = unchanged
+        ? current.contextEventCutoff
+        : tx.select({ id: sql<number>`coalesce(max(${schema.notificationEvents.id}), 0)` })
+          .from(schema.notificationEvents).get()!.id;
+      tx.insert(schema.pushSubscriptions)
+        .values({
+          ...body,
           memberId,
-          p256dh: body.p256dh,
-          auth: body.auth,
-          locale: body.locale,
           timezone: body.timezone ?? null,
+          contextEventCutoff,
           updatedAt: now,
-        },
-      })
-      .run();
+        })
+        .onConflictDoUpdate({
+          target: schema.pushSubscriptions.endpoint,
+          set: {
+            memberId,
+            p256dh: body.p256dh,
+            auth: body.auth,
+            locale: body.locale,
+            timezone: body.timezone ?? null,
+            contextEventCutoff,
+            updatedAt: now,
+          },
+        })
+        .run();
+    });
     reply.status(204);
     return null;
   });
