@@ -992,6 +992,12 @@ off signal is unavailable. Context state never changes lifecycle, ownership,
 commitments, blockers, or project-health derivations. Context-entry
 notifications require the existing zone policy or an opted-in, known boolean
 transition that makes the full required context set available.
+Context opportunities have a five-minute absolute delivery lifetime and are
+retired when their recipient-specific eligibility ends. The authenticated
+human-policy `POST /api/push/context-validity` checks only explicit
+episode/task pairs for the current member and matching device binding, using the same eligibility
+predicate and subscription cutoff as delivery. It returns only valid episode
+IDs and does not broadcast a change notification.
 
 ### Copilot / MCP
 

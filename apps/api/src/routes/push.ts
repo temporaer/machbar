@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type {
   PushConfig,
@@ -8,7 +8,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { Env } from "../env.js";
 import { AppError } from "../errors.js";
-import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
+import { contextOpportunityIsCurrent, reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   buildTestNotificationPayload,
   type PushTransport,
@@ -16,6 +16,7 @@ import {
 } from "../notifications/delivery.js";
 import {
   pushNotificationPreferencesSchema,
+  pushContextValiditySchema,
   pushSubscriptionRemovalSchema,
   pushSubscriptionSchema,
 } from "../schemas.js";
@@ -150,6 +151,37 @@ export function registerPushRoutes(
       .run();
     reply.status(204);
     return null;
+  });
+
+  app.post("/api/push/context-validity", async (request) => {
+    const memberId = currentMemberId(request);
+    const body = parseOrThrow(pushContextValiditySchema, request.body);
+    const subscription = db.select().from(schema.pushSubscriptions).where(and(
+      eq(schema.pushSubscriptions.endpoint, body.endpoint),
+      eq(schema.pushSubscriptions.memberId, memberId),
+      eq(schema.pushSubscriptions.p256dh, body.p256dh),
+      eq(schema.pushSubscriptions.auth, body.auth),
+    )).get();
+    if (!subscription || body.episodes.length === 0) return { validEpisodeIds: [] };
+    const candidates = new Map(body.episodes.map(({ id, taskId }) => [id, taskId]));
+    const events = db.select({
+      id: schema.notificationEvents.id,
+      entityId: schema.notificationEvents.entityId,
+    })
+      .from(schema.notificationEvents).where(and(
+        eq(schema.notificationEvents.recipientMemberId, memberId),
+        eq(schema.notificationEvents.kind, "context_entered"),
+        eq(schema.notificationEvents.entityType, "task"),
+        gt(schema.notificationEvents.id, subscription.contextEventCutoff),
+        inArray(schema.notificationEvents.id, [...candidates.keys()]),
+      )).all();
+    const now = new Date();
+    return {
+      validEpisodeIds: events
+        .filter((event) => candidates.get(event.id) === event.entityId &&
+          contextOpportunityIsCurrent(db, event.id, now))
+        .map((event) => event.id),
+    };
   });
 
   app.post("/api/push/test", async (request, reply) => {

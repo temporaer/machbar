@@ -27,6 +27,7 @@ import { Graph } from "../src/domain/graph.js";
 import { reconcileContextNotificationOpportunities } from "../src/integrations/homeAssistant.js";
 import { createSession } from "../src/auth/repository.js";
 import { SESSION_COOKIE } from "../src/auth/routes.js";
+import { ChangeNotifier } from "../src/changeNotifier.js";
 import {
   closeTestContext,
   createTestContext,
@@ -421,6 +422,93 @@ describe("Push subscription API", () => {
     });
     expect(response.statusCode).toBe(400);
     expect(response.json().error.code).toBe("push_member_required");
+  });
+
+  it("validates only the requesting binding's explicit context episodes without broadcasting", async () => {
+    await closeTestContext(ctx);
+    const notifier = new ChangeNotifier();
+    const changed = vi.fn();
+    notifier.subscribe(changed);
+    ctx = createTestContext({ changeNotifier: notifier });
+    const member = addMember(ctx, "Mira");
+    const other = addMember(ctx, "Alex");
+    const register = (memberId: number) => ctx.app.inject({
+      method: "PUT", url: "/api/push/subscription",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) }, payload,
+    });
+    expect((await register(member.id)).statusCode).toBe(204);
+    const live = await createLiveContextOpportunity(ctx, member.id);
+    const otherEvent = ctx.handle.db.insert(schema.notificationEvents).values({
+      kind: "context_entered", recipientMemberId: other.id, entityType: "task",
+      entityId: live.task.id, entityTitle: "Other", sourceKey: "other-member-event",
+    }).returning().get();
+    const validate = (memberId: number, body: object) => ctx.app.inject({
+      method: "POST", url: "/api/push/context-validity",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) }, payload: body,
+    });
+    const body = {
+      endpoint: payload.endpoint, p256dh: payload.p256dh, auth: payload.auth,
+      episodes: [live.event.id, otherEvent.id, 999999].map((id) => ({ id, taskId: live.task.id })),
+    };
+    changed.mockClear();
+    const response = await validate(member.id, body);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ validEpisodeIds: [live.event.id] });
+    expect(changed).not.toHaveBeenCalled();
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, otherEvent.id)).get()).toEqual(otherEvent);
+    expect((await validate(member.id, { ...body, auth: "wrong" })).json()).toEqual({ validEpisodeIds: [] });
+    expect((await validate(other.id, body)).json()).toEqual({ validEpisodeIds: [] });
+    expect((await validate(member.id, { ...body, episodes: [{ id: live.event.id, taskId: 999999 }] })).json()).toEqual({ validEpisodeIds: [] });
+    expect((await validate(member.id, { ...body, episodes: [
+      { id: live.event.id, taskId: live.task.id }, { id: live.event.id, taskId: 999999 },
+    ] })).statusCode).toBe(400);
+    expect((await validate(member.id, { ...body, episodes: Array(101).fill({ id: live.event.id, taskId: live.task.id }) })).statusCode).toBe(400);
+    expect((await register(other.id)).statusCode).toBe(204);
+    expect((await register(member.id)).statusCode).toBe(204);
+    expect((await validate(member.id, body)).json()).toEqual({ validEpisodeIds: [] });
+    const newEvent = ctx.handle.db.insert(schema.notificationEvents).values({
+      kind: "context_entered", recipientMemberId: member.id, entityType: "task",
+      entityId: live.task.id, entityTitle: live.task.title, sourceKey: "new-episode",
+    }).returning().get();
+    const newBody = { ...body, episodes: [{ id: newEvent.id, taskId: live.task.id }] };
+    expect((await validate(member.id, newBody)).json()).toEqual({ validEpisodeIds: [newEvent.id] });
+    updateTask(ctx.handle.db, live.task.id, { status: "done" });
+    expect((await validate(member.id, newBody)).json()).toEqual({ validEpisodeIds: [] });
+  });
+
+  it("uses the authenticated session for validity checks, never the selected-member header", async () => {
+    await closeTestContext(ctx);
+    ctx = createTestContext({
+      oidc: {
+        issuerUrl: "https://pocket.example", clientId: "client", clientSecret: "secret",
+        publicUrl: "https://machbar.example", sessionTtlDays: 30,
+      },
+    });
+    await ctx.app.ready();
+    const member = addMember(ctx, "Authenticated");
+    const other = addMember(ctx, "Selected");
+    const session = createSession(ctx.handle.db, member.id, 30);
+    ctx.handle.db.insert(schema.pushSubscriptions).values({ ...payload, memberId: other.id }).run();
+    const event = ctx.handle.db.insert(schema.notificationEvents).values({
+      kind: "context_entered", recipientMemberId: other.id, entityType: "task",
+      entityId: 999999, entityTitle: "Private", sourceKey: "foreign-event",
+    }).returning().get();
+    const request = (cookie?: string) => ctx.app.inject({
+      method: "POST", url: "/api/push/context-validity",
+      headers: {
+        origin: "https://machbar.example",
+        [ACTIVITY_ACTOR_HEADER]: String(other.id),
+        ...(cookie ? { cookie } : {}),
+      },
+      payload: { endpoint: payload.endpoint, p256dh: payload.p256dh, auth: payload.auth, episodes: [{ id: event.id, taskId: event.entityId }] },
+    });
+    expect((await request()).statusCode).toBe(401);
+    const response = await request(`${SESSION_COOKIE}=${session.token}`);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ validEpisodeIds: [] });
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(event);
   });
 
   it("prefers an authenticated member over the selected-member header", async () => {
