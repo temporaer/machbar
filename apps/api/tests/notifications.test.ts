@@ -5,6 +5,7 @@ import * as schema from "../src/db/schema.js";
 import { createProject, updateProject } from "../src/domain/storyCrud.js";
 import { activateProject } from "../src/domain/storyWorkflow.js";
 import { createTask, updateTask } from "../src/domain/taskCrud.js";
+import { createTaskStepBatchForTask } from "../src/domain/taskStepBatch.js";
 import { syncExternalTask } from "../src/domain/externalTaskSync.js";
 import {
   buildNotificationPayload,
@@ -1582,6 +1583,22 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
     expect(db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
+  it.each(["single", "batch"] as const)("retires a parent Boolean episode after %s child creation and deletion", async (mode) => {
+    const member = addMember(ctx, "Mira");
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
+    const child = mode === "single"
+      ? createTask(ctx.handle.db, { title: "Child", parentTaskId: task.id, status: "actionable" })
+      : createTaskStepBatchForTask(ctx.handle.db, task.id, {
+          expectedRevision: task.revision, steps: [{ title: "Child" }],
+        }).tasks[0]!;
+    const db = ctx.handle.db;
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect((await ctx.app.inject({ method: "DELETE", url: `/api/tasks/${child.id}` })).statusCode).toBe(204);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
   it("retires an episode across task-to-project conversion and reversal", async () => {

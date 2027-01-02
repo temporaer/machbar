@@ -821,6 +821,7 @@ export function createChildTaskInTransaction(
         personalEligible: true,
       });
     }
+    if (!batchState) reconcileContextNotificationOpportunities(txDb, new Date());
     return task;
 }
 
