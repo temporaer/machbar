@@ -1390,6 +1390,68 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it("retires an inherited context episode when a project context is removed and restored", async () => {
+    const member = addMember(ctx, "Mira");
+    let projectId = 0;
+    let childId = 0;
+    const { context } = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const project = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] });
+      projectId = project.id;
+      childId = createTask(ctx.handle.db, {
+        title: "Laden", projectId, status: "actionable",
+        ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, childId))).get()!;
+    expect(event).toBeDefined();
+    const patch = (contextIds: number[]) => ctx.app.inject({
+      method: "PATCH", url: `/api/projects/${projectId}`, payload: { contextIds },
+    });
+    expect((await patch([])).statusCode).toBe(200);
+    expect((await patch([context.id])).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
+  it("retires only the opted-out member's episode before opt-in resumes", async () => {
+    const member = addMember(ctx, "Mira");
+    const other = addMember(ctx, "Alex");
+    let otherId = 0;
+    const { event } = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      otherId = createTask(ctx.handle.db, {
+        title: "Other", status: "actionable", ownerMemberId: other.id,
+        ownerInheritanceMode: "explicit", contextIds: [contextId], contextInheritanceMode: "explicit",
+      }).id;
+    });
+    const db = ctx.handle.db;
+    const otherEvent = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, otherId))).get()!;
+    expect(otherEvent).toBeDefined();
+    const set = (enabled: boolean) => ctx.app.inject({
+      method: "PUT", url: "/api/push/preferences",
+      headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+      payload: { task_reminder: true, context_entered: enabled },
+    });
+    expect((await set(false)).statusCode).toBe(200);
+    expect((await set(true)).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, otherEvent.id)).get()).toEqual(otherEvent);
+  });
+
+  it("retires a live opportunity when the Home Assistant connection is revoked", async () => {
+    const member = addMember(ctx, "Mira");
+    const { event } = await createLiveContextOpportunity(ctx, member.id);
+    const response = await ctx.app.inject({ method: "DELETE", url: "/api/integrations/home-assistant/connection" });
+    expect(response.statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
   it.each([
     ["complete", false],
     ["complete", true],

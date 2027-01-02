@@ -143,6 +143,7 @@ export function pairHomeAssistant(
         connectedAt: now,
       })
       .run();
+    reconcileContextNotificationOpportunities(tx as unknown as Db, new Date(now));
     return {
       token,
       instanceId,
@@ -179,10 +180,14 @@ export function authenticateHomeAssistant(
 }
 
 export function revokeHomeAssistant(db: Db): void {
-  db.update(schema.homeAssistantIntegrations)
-    .set({ revokedAt: nowIso() })
-    .where(isNull(schema.homeAssistantIntegrations.revokedAt))
-    .run();
+  db.transaction((tx) => {
+    const now = new Date();
+    tx.update(schema.homeAssistantIntegrations)
+      .set({ revokedAt: now.toISOString() })
+      .where(isNull(schema.homeAssistantIntegrations.revokedAt))
+      .run();
+    reconcileContextNotificationOpportunities(tx as unknown as Db, now);
+  });
 }
 
 type HomeAssistantSnapshotInput = Omit<
@@ -888,6 +893,7 @@ export function setHomeAssistantMemberMapping(
         .values({ memberId, externalPersonId })
         .run();
     }
+    reconcileContextNotificationOpportunities(tx as unknown as Db, new Date());
   });
 }
 
@@ -1090,7 +1096,11 @@ export function contextOpportunityIsCurrent(
   const task = event.entityType === "task"
     ? recipientGraph.tasksById.get(event.entityId)
     : undefined;
+  const preferences = db.select({ contextEntered: schema.pushNotificationPreferences.contextEntered })
+    .from(schema.pushNotificationPreferences)
+    .where(eq(schema.pushNotificationPreferences.memberId, event.recipientMemberId)).get();
   if (
+    preferences?.contextEntered === false ||
     !task ||
     task.kind !== "action" ||
     task.status !== "actionable" ||

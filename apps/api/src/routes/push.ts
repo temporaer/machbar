@@ -8,6 +8,7 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { Env } from "../env.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   buildTestNotificationPayload,
   type PushTransport,
@@ -82,13 +83,18 @@ export function registerPushRoutes(
       contextEntered: preferences.context_entered,
       updatedAt: new Date().toISOString(),
     };
-    db.insert(schema.pushNotificationPreferences)
-      .values(values)
-      .onConflictDoUpdate({
-        target: schema.pushNotificationPreferences.memberId,
-        set: values,
-      })
-      .run();
+    db.transaction((tx) => {
+      tx.insert(schema.pushNotificationPreferences)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.pushNotificationPreferences.memberId,
+          set: values,
+        })
+        .run();
+      if (!preferences.context_entered) {
+        reconcileContextNotificationOpportunities(tx as unknown as Db, new Date(values.updatedAt));
+      }
+    });
     return preferences;
   });
 
