@@ -9,6 +9,7 @@ import { createTaskStepBatchForTask } from "../src/domain/taskStepBatch.js";
 import { householdToday } from "../src/domain/householdCalendar.js";
 import { addDependency, followUpExternalWait, removeDependency, resolveExternalWait, upsertExternalWait } from "../src/domain/taskCapabilities.js";
 import { syncExternalTask } from "../src/domain/externalTaskSync.js";
+import { offerResponsibility, resolveResponsibilityHandoff } from "../src/domain/responsibilityHandoffs.js";
 import {
   buildNotificationPayload,
   dispatchNotificationEvents,
@@ -1942,6 +1943,39 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
     expect(db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
+  it("retires an inherited opportunity across accepted handoffs and reversal", async () => {
+    const member = addMember(ctx, "Mira");
+    const other = addMember(ctx, "Alex");
+    let parentId = 0;
+    let childId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      parentId = createTask(ctx.handle.db, {
+        title: "Parent", status: "actionable", ownerMemberId: member.id,
+        ownerInheritanceMode: "explicit", contextIds: [contextId], contextInheritanceMode: "explicit",
+      }).id;
+      childId = createTask(ctx.handle.db, { title: "Child", status: "actionable", parentTaskId: parentId }).id;
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, childId))).get()!;
+    expect(event.recipientMemberId).toBe(member.id);
+    const durable = db.insert(schema.notificationEvents).values({
+      kind: "task_reminder", recipientMemberId: member.id, entityType: "task",
+      entityId: childId, entityTitle: "Child", sourceKey: "handoff-durable",
+    }).returning().get();
+    const parent = db.select().from(schema.workItems).where(eq(schema.workItems.id, parentId)).get()!;
+    const offer = offerResponsibility(db, "task", parentId, other.id, parent.revision, { actorMemberId: member.id });
+    resolveResponsibilityHandoff(db, offer.id, "accept", { actorMemberId: other.id });
+    const retired = db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, event.id)).get()!;
+    expect(retired.contextRetiredAt).not.toBeNull();
+    const transferred = db.select().from(schema.workItems).where(eq(schema.workItems.id, parentId)).get()!;
+    const reverse = offerResponsibility(db, "task", parentId, member.id, transferred.revision, { actorMemberId: other.id });
+    resolveResponsibilityHandoff(db, reverse.id, "accept", { actorMemberId: member.id });
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(retired);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, durable.id)).get()).toEqual(durable);
   });
 
   it("retires a selected Boolean episode when a successor is inserted earlier", async () => {
