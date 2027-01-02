@@ -997,7 +997,9 @@ retired when their recipient-specific eligibility ends. The authenticated
 human-policy `POST /api/push/context-validity` checks only explicit
 episode/task pairs for the current member and matching device binding, using the same eligibility
 predicate and subscription cutoff as delivery. It returns only valid episode
-IDs and does not broadcast a change notification.
+IDs and does not broadcast a change notification. A captured recipient that
+does not match the current actor receives an empty 204, distinct from a
+successful validity response, without evaluating that recipient's events.
 
 ### Copilot / MCP
 

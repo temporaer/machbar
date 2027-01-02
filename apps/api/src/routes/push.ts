@@ -155,9 +155,13 @@ export function registerPushRoutes(
     return null;
   });
 
-  app.post("/api/push/context-validity", async (request) => {
+  app.post("/api/push/context-validity", async (request, reply) => {
     const memberId = currentMemberId(request);
     const body = parseOrThrow(pushContextValiditySchema, request.body);
+    if (memberId !== body.recipientMemberId) {
+      reply.status(204);
+      return null;
+    }
     const subscription = db.select().from(schema.pushSubscriptions).where(and(
       eq(schema.pushSubscriptions.endpoint, body.endpoint),
       eq(schema.pushSubscriptions.memberId, memberId),

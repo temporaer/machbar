@@ -442,6 +442,7 @@ export const pushSubscriptionRemovalSchema = z.object({
 });
 
 export const pushContextValiditySchema = z.object({
+  recipientMemberId: z.number().int().positive().safe(),
   endpoint: z.string().url().max(4096),
   p256dh: z.string().min(1).max(1024),
   auth: z.string().min(1).max(1024),

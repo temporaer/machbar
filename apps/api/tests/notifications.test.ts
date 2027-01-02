@@ -447,6 +447,7 @@ describe("Push subscription API", () => {
       headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) }, payload: body,
     });
     const body = {
+      recipientMemberId: member.id,
       endpoint: payload.endpoint, p256dh: payload.p256dh, auth: payload.auth,
       episodes: [live.event.id, otherEvent.id, 999999].map((id) => ({ id, taskId: live.task.id })),
     };
@@ -458,7 +459,7 @@ describe("Push subscription API", () => {
     expect(ctx.handle.db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, otherEvent.id)).get()).toEqual(otherEvent);
     expect((await validate(member.id, { ...body, auth: "wrong" })).json()).toEqual({ validEpisodeIds: [] });
-    expect((await validate(other.id, body)).json()).toEqual({ validEpisodeIds: [] });
+    expect((await validate(other.id, body)).statusCode).toBe(204);
     expect((await validate(member.id, { ...body, episodes: [{ id: live.event.id, taskId: 999999 }] })).json()).toEqual({ validEpisodeIds: [] });
     expect((await validate(member.id, { ...body, episodes: [
       { id: live.event.id, taskId: live.task.id }, { id: live.event.id, taskId: 999999 },
@@ -501,12 +502,11 @@ describe("Push subscription API", () => {
         [ACTIVITY_ACTOR_HEADER]: String(other.id),
         ...(cookie ? { cookie } : {}),
       },
-      payload: { endpoint: payload.endpoint, p256dh: payload.p256dh, auth: payload.auth, episodes: [{ id: event.id, taskId: event.entityId }] },
+      payload: { recipientMemberId: other.id, endpoint: payload.endpoint, p256dh: payload.p256dh, auth: payload.auth, episodes: [{ id: event.id, taskId: event.entityId }] },
     });
     expect((await request()).statusCode).toBe(401);
     const response = await request(`${SESSION_COOKIE}=${session.token}`);
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ validEpisodeIds: [] });
+    expect(response.statusCode).toBe(204);
     expect(ctx.handle.db.select().from(schema.notificationEvents)
       .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(event);
   });
