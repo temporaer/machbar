@@ -12,6 +12,9 @@ import {
 } from "./refresh";
 
 const recordPresenceMock = vi.hoisted(() => vi.fn<(signal: AbortSignal) => Promise<void>>().mockResolvedValue(undefined));
+const reconcileContextNotificationsMock = vi.hoisted(() =>
+  vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+);
 
 vi.mock("./api", () => ({
   changeStreamUrl: () => "/api/changes?clientId=tab-a",
@@ -20,6 +23,10 @@ vi.mock("./api", () => ({
 
 vi.mock("./clientId", () => ({
   getClientId: () => "tab-a",
+}));
+
+vi.mock("./serviceWorker", () => ({
+  requestContextNotificationReconciliation: reconcileContextNotificationsMock,
 }));
 
 vi.mock("./identity", () => ({
@@ -61,6 +68,7 @@ describe("RefreshProvider synchronization", () => {
   beforeEach(() => {
     window.sessionStorage.clear();
     recordPresenceMock.mockClear();
+    reconcileContextNotificationsMock.mockClear();
     vi.useFakeTimers();
     MockEventSource.instances = [];
     vi.stubGlobal("EventSource", MockEventSource);
@@ -164,6 +172,35 @@ describe("RefreshProvider synchronization", () => {
     rendered.unmount();
     expect(vi.getTimerCount()).toBe(0);
     expect(stream.close).toHaveBeenCalledOnce();
+  });
+
+  it("wakes context reconciliation on mount and refresh", () => {
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: {} });
+    render(
+      <RefreshProvider remoteSyncEnabled>
+        <Version />
+      </RefreshProvider>,
+    );
+    const stream = MockEventSource.instances[0]!;
+    act(() => stream.onopen?.());
+
+    expect(reconcileContextNotificationsMock).toHaveBeenCalledTimes(2);
+    expect(reconcileContextNotificationsMock).toHaveBeenLastCalledWith();
+    delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+  });
+
+  it("wakes after logout and periodically while connected without invalidating reads", () => {
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: {} });
+    const rendered = render(<RefreshProvider key="login" remoteSyncEnabled><Version /></RefreshProvider>);
+    act(() => MockEventSource.instances[0]?.onopen?.());
+    reconcileContextNotificationsMock.mockClear();
+    act(() => vi.advanceTimersByTime(TIMED_ELIGIBILITY_REFRESH_MS));
+    expect(reconcileContextNotificationsMock).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("version")).toHaveTextContent("1");
+    rendered.rerender(<RefreshProvider key="logout"><Version /></RefreshProvider>);
+    expect(reconcileContextNotificationsMock).toHaveBeenCalledTimes(2);
+    expect(reconcileContextNotificationsMock).toHaveBeenLastCalledWith();
+    delete (navigator as { serviceWorker?: unknown }).serviceWorker;
   });
 
   it("runs timed eligibility refreshes only while the page is visible", () => {

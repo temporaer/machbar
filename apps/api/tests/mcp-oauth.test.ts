@@ -1508,29 +1508,35 @@ describe.skipIf(sandboxNetworkDisabled)("MCP OAuth", () => {
     const owner = await createLinkedMember();
     createMachineMapping("iat-validation", owner.id, "household", true, false);
     const now = Math.floor(Date.now() / 1000);
-    for (const invalid of [
-      await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
-        issuedAt: null,
-      }),
-      await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
-        invalidIssuedAt: "not-a-number",
-      }),
-      await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
-        issuedAt: now + 61,
-      }),
-      await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
-        issuedAt: 1.5,
-      }),
-    ]) {
-      const response = await mcpRequest(oauthAuthorization(invalid), 1, "initialize");
-      expect(response.statusCode).toBe(401);
-      expect(response.json().error.code).toBe("mcp_oauth_invalid_token");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now * 1000);
+    try {
+      for (const invalid of [
+        await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
+          issuedAt: null,
+        }),
+        await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
+          invalidIssuedAt: "not-a-number",
+        }),
+        await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
+          issuedAt: now + 61,
+        }),
+        await machineToken("iat-validation", [MCP_OPERATION_SCOPES.household.read], {
+          issuedAt: 1.5,
+        }),
+      ]) {
+        const response = await mcpRequest(oauthAuthorization(invalid), 1, "initialize");
+        expect(response.statusCode).toBe(401);
+        expect(response.json().error.code).toBe("mcp_oauth_invalid_token");
+      }
+      expect((await mcpRequest(
+        oauthAuthorization(await token()),
+        2,
+        "initialize",
+      )).statusCode).toBe(200);
+    } finally {
+      vi.useRealTimers();
     }
-    expect((await mcpRequest(
-      oauthAuthorization(await token()),
-      2,
-      "initialize",
-    )).statusCode).toBe(200);
   });
 
   it("never revives a revoked machine token through a replacement mapping", async () => {

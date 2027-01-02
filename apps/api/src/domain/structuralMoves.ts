@@ -5,6 +5,7 @@ import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getAncestorIds,
@@ -280,6 +281,7 @@ export function moveTask(
         });
       }
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
@@ -339,6 +341,7 @@ export function moveProject(db: Db, projectId: number, input: MoveProjectInput, 
     }
     recordActivity(txDb, { actorMemberId: actor(context), kind: "project_updated", entityType: "project", entityTitle: project.title, projectId,
       metadata: { changedFields: ["parentId"], relatedProjectIds: input.parentId === null ? [] : [input.parentId] } });
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return getProjectOrThrow(txDb, projectId);
   });
 }

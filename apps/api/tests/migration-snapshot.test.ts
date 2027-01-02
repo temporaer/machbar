@@ -35,12 +35,14 @@ it("upgrades the released schema without backfilling foreground presence or losi
     cpSync(resolve("drizzle"), output, { recursive: true });
     const journalPath = join(output, "meta/_journal.json");
     const journal = JSON.parse(readFileSync(journalPath, "utf8"));
-    journal.entries.splice(-3);
+    journal.entries.splice(-4);
     writeFileSync(journalPath, JSON.stringify(journal, null, 2));
     unlinkSync(join(output, "0040_add_task_sepa_transfer.sql"));
+    unlinkSync(join(output, "0041_context_notification_retirement.sql"));
     unlinkSync(join(output, "0039_add_boolean_contexts.sql"));
     unlinkSync(join(output, "0038_critical_attention.sql"));
     unlinkSync(join(output, "meta/0040_snapshot.json"));
+    unlinkSync(join(output, "meta/0041_snapshot.json"));
     unlinkSync(join(output, "meta/0039_snapshot.json"));
     unlinkSync(join(output, "meta/0038_snapshot.json"));
 
@@ -72,6 +74,58 @@ it("upgrades the released schema without backfilling foreground presence or losi
   } finally {
     oldDb.close();
     freshDb.close();
+    rmSync(output, { recursive: true, force: true });
+  }
+});
+
+it("migrates only context receipts while retaining their identities and durable receipts", () => {
+  const output = mkdtempSync(join(tmpdir(), "machbar-context-receipts-"));
+  const oldDb = openDb(":memory:");
+  try {
+    cpSync(resolve("drizzle"), output, { recursive: true });
+    const journalPath = join(output, "meta/_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8"));
+    journal.entries.pop();
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+    unlinkSync(join(output, "0041_context_notification_retirement.sql"));
+    unlinkSync(join(output, "meta/0041_snapshot.json"));
+    oldDb.sqlite.pragma("foreign_keys = OFF");
+    try {
+      migrate(oldDb.db, { migrationsFolder: output });
+    } finally {
+      oldDb.sqlite.pragma("foreign_keys = ON");
+    }
+    const sqlite = oldDb.sqlite;
+    sqlite.prepare("INSERT INTO members (id, name, color) VALUES (1, 'Mira', '#123456')").run();
+    sqlite.prepare("INSERT INTO push_subscriptions (id, endpoint, member_id, p256dh, auth, locale) VALUES (9, 'https://push.example/device', 1, 'key', 'auth', 'de')").run();
+    sqlite.prepare(`INSERT INTO notification_events
+      (id, kind, recipient_member_id, entity_type, entity_id, entity_title, source_key)
+      VALUES (?, ?, 1, 'task', 1, 'Task', ?)`).run(11, "context_entered", "old-context");
+    sqlite.prepare(`INSERT INTO notification_events
+      (id, kind, recipient_member_id, entity_type, entity_id, entity_title, source_key)
+      VALUES (?, ?, 1, 'task', 1, 'Task', ?)`).run(12, "task_reminder", "old-reminder");
+    sqlite.prepare("INSERT INTO notification_deliveries (id, notification_event_id, push_subscription_id, delivered_at) VALUES (?, ?, 9, ?)")
+      .run(41, 11, "2026-01-01T00:00:00.000Z");
+    sqlite.prepare("INSERT INTO notification_deliveries (id, notification_event_id, push_subscription_id, delivered_at) VALUES (?, ?, 9, ?)")
+      .run(42, 12, "2026-01-01T00:01:00.000Z");
+
+    runMigrations(oldDb.db);
+    runMigrations(oldDb.db);
+    expect(oldDb.db.select().from(schema.pushSubscriptions).get()?.contextEventCutoff).toBe(0);
+    expect(oldDb.db.select().from(schema.contextNotificationDeliveries).all()).toEqual([{
+      id: 41, notificationEventId: 11, pushSubscriptionId: 9, deliveredAt: "2026-01-01T00:00:00.000Z",
+    }]);
+    expect(oldDb.db.select().from(schema.notificationDeliveries).all()).toEqual([{
+      id: 42, notificationEventId: 12, pushSubscriptionId: 9, deliveredAt: "2026-01-01T00:01:00.000Z",
+    }]);
+    sqlite.prepare("DELETE FROM push_subscriptions WHERE id = 9").run();
+    expect(oldDb.db.select().from(schema.contextNotificationDeliveries).all()).toHaveLength(1);
+    expect(oldDb.db.select().from(schema.notificationDeliveries).all()).toHaveLength(0);
+    sqlite.prepare("DELETE FROM notification_events WHERE id = 11").run();
+    expect(oldDb.db.select().from(schema.contextNotificationDeliveries).all()).toHaveLength(0);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  } finally {
+    oldDb.close();
     rmSync(output, { recursive: true, force: true });
   }
 });

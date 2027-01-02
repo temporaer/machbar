@@ -40,3 +40,12 @@ export async function currentServiceWorkerRegistration(): Promise<ServiceWorkerR
   if (!("serviceWorker" in navigator)) return null;
   return (await navigator.serviceWorker.getRegistration()) ?? null;
 }
+
+export async function requestContextNotificationReconciliation(): Promise<void> {
+  const registration = await currentServiceWorkerRegistration();
+  if (!registration) return;
+  const worker = navigator.serviceWorker.controller ?? registration.active;
+  worker?.postMessage({
+    type: "machbar:reconcile-context-notifications",
+  });
+}

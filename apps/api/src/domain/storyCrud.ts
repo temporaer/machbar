@@ -8,6 +8,7 @@ import type { ProjectStatus, WorkItemScope } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getDirectChildren,
@@ -492,6 +493,10 @@ export function updateProject(
         metadata: {},
       });
     }
+    if (contextsChanged || changedFields.some((field) =>
+      ["ownerMemberId", "scope", "revisitAt"].includes(field))) {
+      reconcileContextNotificationOpportunities(txDb, new Date());
+    }
     return updated;
   });
 }
@@ -610,6 +615,7 @@ export function deleteProject(
         entityType: "project",
         entityId: id,
       });
+      reconcileContextNotificationOpportunities(txDb, new Date());
       return;
     }
 
@@ -670,5 +676,6 @@ export function deleteProject(
         entityId: occurrenceId,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
   });
 }

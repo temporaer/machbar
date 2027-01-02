@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
 import { ACTIVITY_ACTOR_HEADER } from "@machbar/shared";
 import * as schema from "../src/db/schema.js";
 import { ChangeNotifier } from "../src/changeNotifier.js";
@@ -9,6 +9,7 @@ import {
   contextAvailabilityForMember,
 } from "../src/integrations/homeAssistant.js";
 import { householdToday, householdTimezone } from "../src/domain/householdCalendar.js";
+import { dispatchNotificationEvents } from "../src/notifications/delivery.js";
 import {
   closeTestContext,
   createTestContext,
@@ -1007,7 +1008,11 @@ describe("Home Assistant physical contexts", () => {
     expect(notificationEntityIds).not.toContain(clarificationTask.id);
     expect(notificationEntityIds).not.toContain(containerTask.id);
     await snapshot("on", ["zone.home"], true);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()
+      .every((event) => event.contextRetiredAt === null)).toBe(true);
     await snapshot("on", ["zone.shop"], true);
+    expect(ctx.handle.db.select().from(schema.notificationEvents).all()
+      .every((event) => event.contextRetiredAt !== null)).toBe(true);
     await snapshot("off", ["zone.shop"], true);
     await snapshot("on", ["zone.shop"], true);
     await snapshot("on", ["zone.home"], true);
@@ -1021,6 +1026,402 @@ describe("Home Assistant physical contexts", () => {
         .where(eq(schema.workItems.id, task.id))
         .get()!.revision,
     ).toBe(revision);
+  });
+
+  it("retires snapshot opportunities without reviving failed deliveries on re-entry", async () => {
+    const member = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const other = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const pairing = (await post("/api/integrations/home-assistant/pairing-code")).json();
+    const token = (await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code, protocolVersion: 4,
+    })).json().token as string;
+    const registrationId = "c525e3a9-6aed-4ba1-8382-8ebffad4cf2e";
+    let sequence = 0;
+    const snapshot = (state: "on" | "off" | "unknown", active = true) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post("/api/integrations/home-assistant/context", {
+        protocolVersion: 4, observedAt, allowTransitionNotifications: true,
+        contexts: [], people: [],
+        booleanContexts: [{
+          registrationId, name: "PV", applicability: "household",
+          personExternalId: null, notifyOnAvailable: true, active, state: active ? state : "unknown", observedAt,
+        }],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token);
+    };
+    expect((await snapshot("off")).statusCode).toBe(204);
+    const context = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationId}`)).get()!;
+    const task = (await post("/api/tasks", {
+      title: "Laden", status: "actionable", ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit", contextInheritanceMode: "explicit", contextIds: [context.id],
+    })).json();
+    ctx.handle.db.insert(schema.pushSubscriptions).values([
+      { endpoint: "https://push.example/first", memberId: member.id, p256dh: "key", auth: "auth", locale: "de" },
+      { endpoint: "https://push.example/second", memberId: member.id, p256dh: "key", auth: "auth", locale: "de" },
+      { endpoint: "https://push.example/other", memberId: other.id, p256dh: "key", auth: "auth", locale: "de" },
+    ]).run();
+    expect((await snapshot("on")).statusCode).toBe(204);
+    const first = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).get()!;
+    const send = vi.fn(async (subscription: { endpoint: string }) => {
+      if (subscription.endpoint.endsWith("/second")) throw new Error("offline");
+    });
+
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()).toHaveLength(1);
+    expect((await snapshot("off")).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, first.id)).get()).toMatchObject({
+        contextRetiredAt: expect.any(String),
+      });
+    expect((await snapshot("on")).statusCode).toBe(204);
+    send.mockClear();
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send).toHaveBeenCalledTimes(2);
+    const episodes = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all();
+    expect(episodes).toHaveLength(2);
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all())
+      .toEqual(expect.arrayContaining([expect.objectContaining({ notificationEventId: first.id })]));
+    expect((await snapshot("unknown")).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, episodes[1]!.id)).get()).toMatchObject({
+        contextRetiredAt: expect.any(String),
+      });
+    expect((await snapshot("on")).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()).toHaveLength(2);
+    expect((await snapshot("off")).statusCode).toBe(204);
+    expect((await snapshot("on")).statusCode).toBe(204);
+    const third = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()[2]!;
+    const racingSend = vi.fn(async () => {
+      expect((await snapshot("on", false)).statusCode).toBe(204);
+    });
+    await dispatchNotificationEvents(ctx.handle.db, { send: racingSend }, { error: vi.fn() });
+    expect(racingSend).toHaveBeenCalledTimes(1);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, third.id)).get()).toMatchObject({
+        contextRetiredAt: expect.any(String),
+      });
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all())
+      .toEqual(expect.arrayContaining([expect.objectContaining({ notificationEventId: third.id })]));
+  });
+
+  it("keeps ordinary zone-entry delivery independent of the Boolean Today-selection gate", async () => {
+    const member = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const pairing = (await post("/api/integrations/home-assistant/pairing-code")).json();
+    const token = (await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code,
+      protocolVersion: 4,
+    })).json().token as string;
+    let sequence = 0;
+    const snapshot = (personContexts: string[], allowTransitionNotifications: boolean) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post("/api/integrations/home-assistant/context", {
+        protocolVersion: 4,
+        observedAt,
+        allowTransitionNotifications,
+        contexts: [
+          { externalId: "zone.home", name: "Zuhause", notifyOnAvailable: false },
+          { externalId: "zone.shop", name: "Laden", notifyOnAvailable: true },
+        ],
+        people: [{
+          externalId: "person.mira",
+          name: "Mira",
+          state: "known",
+          contexts: personContexts,
+        }],
+        booleanContexts: [],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token);
+    };
+    expect((await snapshot(["zone.home"], false)).statusCode).toBe(204);
+    expect((await ctx.app.inject({
+      method: "PUT",
+      url: "/api/integrations/home-assistant/people/person.mira/mapping",
+      payload: { memberId: member.id },
+    })).statusCode).toBe(204);
+    const shop = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const tomorrow = new Date(`${householdToday(ctx.handle.db)}T00:00:00.000Z`);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const task = (await post("/api/tasks", {
+      title: "Laden außerhalb Today",
+      status: "actionable",
+      scheduledDate: tomorrow.toISOString().slice(0, 10),
+      ownerMemberId: member.id,
+      ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit",
+      contextIds: [shop.id],
+    })).json();
+    ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/zone",
+      memberId: member.id,
+      p256dh: "key",
+      auth: "auth",
+      locale: "de",
+    }).run();
+
+    expect((await snapshot(["zone.shop"], true)).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).get()).toMatchObject({
+        kind: "context_entered",
+        recipientMemberId: member.id,
+      });
+    const send = vi.fn();
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires a shared task opportunity only for the member who leaves its zone", async () => {
+    const mira = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const alex = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const { token } = await connect();
+    let sequence = 0;
+    const baseTime = Date.now();
+    const snapshot = (miraIn: boolean, alexIn: boolean, time = baseTime + sequence++) => post(
+      "/api/integrations/home-assistant/context", {
+        protocolVersion: 3, observedAt: new Date(time).toISOString(),
+        contexts: [{ externalId: "zone.shop", name: "Shop" }],
+        people: [
+          { externalId: "person.mira", name: "Mira", state: "known", contexts: miraIn ? ["zone.shop"] : [] },
+          { externalId: "person.alex", name: "Alex", state: "known", contexts: alexIn ? ["zone.shop"] : [] },
+        ],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token,
+    );
+    expect((await snapshot(false, false)).statusCode).toBe(204);
+    for (const [person, member] of [["mira", mira], ["alex", alex]] as const) {
+      expect((await ctx.app.inject({
+        method: "PUT", url: `/api/integrations/home-assistant/people/person.${person}/mapping`,
+        payload: { memberId: member.id },
+      })).statusCode).toBe(204);
+    }
+    const zone = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const parent = (await post("/api/tasks", {
+      title: "Shopping", status: "actionable",
+      contextInheritanceMode: "explicit", contextIds: [zone.id],
+    })).json();
+    const task = (await post("/api/tasks", {
+      title: "Shared shopping", status: "actionable", parentTaskId: parent.id,
+    })).json();
+    expect((await snapshot(true, true)).statusCode).toBe(204);
+    const events = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all();
+    expect(events.map((event) => event.recipientMemberId).sort()).toEqual([mira.id, alex.id].sort());
+    ctx.handle.db.insert(schema.pushSubscriptions).values([mira, alex].map((member) => ({
+      endpoint: `https://push.example/${member.id}`, memberId: member.id,
+      p256dh: "key", auth: "auth", locale: "de" as const,
+    }))).run();
+    await dispatchNotificationEvents(ctx.handle.db, { send: vi.fn().mockResolvedValue(undefined) }, { error: vi.fn() });
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()
+      .every((event) => event.processedAt !== null)).toBe(true);
+    expect((await snapshot(false, false, baseTime)).statusCode).toBe(204);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all()
+      .every((event) => event.contextRetiredAt === null)).toBe(true);
+    expect((await snapshot(false, true)).statusCode).toBe(204);
+    const after = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.entityId, task.id)).all();
+    expect(after.find((event) => event.recipientMemberId === mira.id)?.contextRetiredAt).toEqual(expect.any(String));
+    expect(after.find((event) => event.recipientMemberId === alex.id)?.contextRetiredAt).toBeNull();
+    expect(ctx.handle.db.select().from(schema.contextNotificationDeliveries).all()
+      .filter((delivery) => events.some((event) => event.id === delivery.notificationEventId))).toHaveLength(2);
+  });
+
+  it("retires only the excluded member's shared episode across work scope and back", async () => {
+    const mira = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const alex = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const db = ctx.handle.db;
+    const { token } = await connect();
+    const bindings = [mira, alex].map((member) => ({
+      endpoint: `https://push.example/scope-${member.id}`, p256dh: "key", auth: "auth", locale: "de",
+    }));
+    for (const [index, member] of [mira, alex].entries()) {
+      const registration = await ctx.app.inject({
+        method: "PUT", url: "/api/push/subscription",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) }, payload: bindings[index],
+      });
+      expect(registration.statusCode).toBe(204);
+    }
+    let sequence = 0;
+    const snapshot = (inside: boolean) => post("/api/integrations/home-assistant/context", {
+      protocolVersion: 3, observedAt: new Date(Date.now() + sequence++).toISOString(),
+      contexts: [{ externalId: "zone.shop", name: "Shop" }],
+      people: [mira, alex].map((member) => ({
+        externalId: `person.${member.id}`, name: String(member.id), state: "known",
+        contexts: inside ? ["zone.shop"] : [],
+      })),
+      intake: { aiTask: { entityId: null, state: "not_configured", supportsAttachments: false }, calendar: { entityId: null, state: "not_configured" } },
+    }, token);
+    expect((await snapshot(false)).statusCode).toBe(204);
+    for (const member of [mira, alex]) {
+      const mapping = await ctx.app.inject({
+        method: "PUT", url: `/api/integrations/home-assistant/people/person.${member.id}/mapping`,
+        payload: { memberId: member.id },
+      });
+      expect(mapping.statusCode).toBe(204);
+    }
+    const zone = db.select().from(schema.physicalContexts).where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const root = (await post("/api/tasks", {
+      title: "Shared root", status: "actionable", contextInheritanceMode: "explicit", contextIds: [zone.id],
+    })).json();
+    const child = (await post("/api/tasks", { title: "Shared child", status: "actionable", parentTaskId: root.id })).json();
+    const unrelated = (await post("/api/tasks", {
+      title: "Other work", status: "actionable", ownerMemberId: alex.id, ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit", contextIds: [zone.id],
+    })).json();
+    expect((await snapshot(true)).statusCode).toBe(204);
+    const events = db.select().from(schema.notificationEvents).where(and(
+      eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, child.id),
+    )).all();
+    const unrelatedEvent = db.select().from(schema.notificationEvents).where(and(
+      eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, unrelated.id),
+    )).get()!;
+    expect(unrelatedEvent.recipientMemberId).toBe(alex.id);
+    expect(events.map((event) => event.recipientMemberId).sort()).toEqual([mira.id, alex.id].sort());
+    const send = vi.fn().mockResolvedValue(undefined);
+    await dispatchNotificationEvents(db, { send }, { error: vi.fn() });
+    expect(send.mock.calls.filter(([, payload]) => JSON.parse(payload).entity?.id === child.id)).toHaveLength(2);
+    const receipts = db.select().from(schema.contextNotificationDeliveries).all();
+    const durable = db.insert(schema.notificationEvents).values({
+      kind: "task_reminder", recipientMemberId: alex.id, entityType: "task", entityId: child.id,
+      entityTitle: "Shared child", sourceKey: "scope-durable", processedAt: new Date().toISOString(),
+    }).returning().get();
+    const validate = async (member: typeof mira) => {
+      const event = events.find((row) => row.recipientMemberId === member.id)!;
+      const binding = bindings[member.id === mira.id ? 0 : 1]!;
+      const response = await ctx.app.inject({
+        method: "POST", url: "/api/push/context-validity",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+        payload: { endpoint: binding.endpoint, p256dh: binding.p256dh, auth: binding.auth,
+          recipientMemberId: member.id, episodes: [{ id: event.id, taskId: child.id }] },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().validEpisodeIds as number[];
+    };
+    expect(await validate(mira)).toEqual([events.find((event) => event.recipientMemberId === mira.id)!.id]);
+    expect(await validate(alex)).toEqual([events.find((event) => event.recipientMemberId === alex.id)!.id]);
+    const work = await ctx.app.inject({
+      method: "PATCH", url: `/api/tasks/${root.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(mira.id) },
+      payload: { scope: "work", ownerMemberId: mira.id, ownerInheritanceMode: "explicit", expectedRevision: root.revision },
+    });
+    expect(work.statusCode, work.body).toBe(200);
+    const miraEvent = events.find((event) => event.recipientMemberId === mira.id)!;
+    const alexEvent = events.find((event) => event.recipientMemberId === alex.id)!;
+    const retired = db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, alexEvent.id)).get()!;
+    expect(retired.contextRetiredAt).not.toBeNull();
+    expect(retired.processedAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, miraEvent.id)).get()?.contextRetiredAt).toBeNull();
+    expect(await validate(mira)).toEqual([miraEvent.id]);
+    expect(await validate(alex)).toEqual([]);
+    const hidden = await ctx.app.inject({ method: "GET", url: `/api/tasks/${child.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(alex.id) } });
+    expect(hidden.statusCode).toBe(404);
+    const visible = await ctx.app.inject({ method: "GET", url: `/api/tasks/${child.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(mira.id) } });
+    expect(visible.statusCode).toBe(200);
+    const restored = await ctx.app.inject({
+      method: "PATCH", url: `/api/tasks/${root.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(mira.id) },
+      payload: { scope: "household", ownerMemberId: null, ownerInheritanceMode: "none", expectedRevision: work.json().revision },
+    });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(await validate(alex)).toEqual([]);
+    expect(await validate(mira)).toEqual([miraEvent.id]);
+    const restoredVisibility = await ctx.app.inject({ method: "GET", url: `/api/tasks/${child.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(alex.id) } });
+    expect(restoredVisibility.statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, alexEvent.id)).get()).toEqual(retired);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, unrelatedEvent.id)).get()?.contextRetiredAt).toBeNull();
+    expect(db.select().from(schema.contextNotificationDeliveries).all()).toEqual(receipts);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, durable.id)).get()).toEqual(durable);
+  });
+
+  it("retires only mapping-dependent opportunities on same-zone person replacement", async () => {
+    const mira = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const alex = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const pairing = (await post("/api/integrations/home-assistant/pairing-code")).json();
+    const token = (await post("/api/integrations/home-assistant/pair", {
+      pairingCode: pairing.code, protocolVersion: 4,
+    })).json().token as string;
+    let sequence = 0;
+    const registrationId = "d47a9cf4-b363-4f20-9db6-a1197cb10393";
+    const snapshot = (entered: boolean) => {
+      const observedAt = new Date(Date.now() + sequence++).toISOString();
+      return post("/api/integrations/home-assistant/context", {
+        protocolVersion: 4, observedAt, allowTransitionNotifications: entered,
+        contexts: [{ externalId: "zone.shop", name: "Shop", notifyOnAvailable: true }],
+        people: [
+          { externalId: "person.mira", name: "Mira", state: "known", contexts: entered ? ["zone.shop"] : [] },
+          { externalId: "person.alternate", name: "Alternate", state: "known", contexts: ["zone.shop"] },
+          { externalId: "person.alex", name: "Alex", state: "known", contexts: entered ? ["zone.shop"] : [] },
+        ],
+        booleanContexts: [{
+          registrationId, name: "Solar", applicability: "household", personExternalId: null,
+          notifyOnAvailable: true, active: true, state: entered ? "on" : "off", observedAt,
+        }],
+        intake: {
+          aiTask: { entityId: null, state: "not_configured", supportsAttachments: false },
+          calendar: { entityId: null, state: "not_configured" },
+        },
+      }, token);
+    };
+    const map = (person: string, memberId: number | null) => ctx.app.inject({
+      method: "PUT", url: `/api/integrations/home-assistant/people/${person}/mapping`, payload: { memberId },
+    });
+    expect((await snapshot(false)).statusCode).toBe(204);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect((await map("person.alex", alex.id)).statusCode).toBe(204);
+    const zone = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const solar = ctx.handle.db.select().from(schema.physicalContexts)
+      .where(eq(schema.physicalContexts.externalId, `ha-boolean:${registrationId}`)).get()!;
+    const create = async (title: string, memberId: number, contextId: number) => (await post("/api/tasks", {
+      title, status: "actionable", ownerMemberId: memberId, ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit", contextIds: [contextId],
+    })).json();
+    const miraZone = await create("Mira shop", mira.id, zone.id);
+    const alexZone = await create("Alex shop", alex.id, zone.id);
+    const miraSolar = await create("Mira solar", mira.id, solar.id);
+    expect((await snapshot(true)).statusCode).toBe(204);
+    const db = ctx.handle.db;
+    const eventFor = (id: number) => db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.entityId, id), eq(schema.notificationEvents.kind, "context_entered"))).get()!;
+    const old = eventFor(miraZone.id);
+    const other = eventFor(alexZone.id);
+    const unrelated = eventFor(miraSolar.id);
+    expect([old, other, unrelated].every(Boolean)).toBe(true);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect(eventFor(miraZone.id)).toEqual(old);
+    expect((await map("person.alternate", mira.id)).statusCode).toBe(204);
+    expect(eventFor(miraZone.id).contextRetiredAt).not.toBeNull();
+    expect(eventFor(alexZone.id)).toEqual(other);
+    expect(eventFor(miraSolar.id)).toEqual(unrelated);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect(eventFor(miraZone.id).contextRetiredAt).not.toBeNull();
+    expect((await snapshot(false)).statusCode).toBe(204);
+    expect((await snapshot(true)).statusCode).toBe(204);
+    const episodes = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.entityId, miraZone.id), eq(schema.notificationEvents.kind, "context_entered"))).all();
+    expect(episodes).toHaveLength(2);
+    const next = episodes[1]!;
+    expect(next.contextRetiredAt).toBeNull();
+    expect((await map("person.mira", null)).statusCode).toBe(204);
+    expect((await map("person.mira", mira.id)).statusCode).toBe(204);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, next.id))
+      .get()?.contextRetiredAt).not.toBeNull();
   });
 
   it("limits the machine token to household task synchronization", async () => {

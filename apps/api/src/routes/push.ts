@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type {
   PushConfig,
@@ -8,6 +8,9 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { Env } from "../env.js";
 import { AppError } from "../errors.js";
+import { Graph } from "../domain/graph.js";
+import { householdToday } from "../domain/householdCalendar.js";
+import { contextOpportunityIsCurrent, reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   buildTestNotificationPayload,
   type PushTransport,
@@ -15,6 +18,7 @@ import {
 } from "../notifications/delivery.js";
 import {
   pushNotificationPreferencesSchema,
+  pushContextValiditySchema,
   pushSubscriptionRemovalSchema,
   pushSubscriptionSchema,
 } from "../schemas.js";
@@ -82,13 +86,18 @@ export function registerPushRoutes(
       contextEntered: preferences.context_entered,
       updatedAt: new Date().toISOString(),
     };
-    db.insert(schema.pushNotificationPreferences)
-      .values(values)
-      .onConflictDoUpdate({
-        target: schema.pushNotificationPreferences.memberId,
-        set: values,
-      })
-      .run();
+    db.transaction((tx) => {
+      tx.insert(schema.pushNotificationPreferences)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.pushNotificationPreferences.memberId,
+          set: values,
+        })
+        .run();
+      if (!preferences.context_entered) {
+        reconcileContextNotificationOpportunities(tx as unknown as Db, new Date(values.updatedAt));
+      }
+    });
     return preferences;
   });
 
@@ -96,25 +105,37 @@ export function registerPushRoutes(
     const memberId = currentMemberId(request);
     const body = parseOrThrow(pushSubscriptionSchema, request.body);
     const now = new Date().toISOString();
-    db.insert(schema.pushSubscriptions)
-      .values({
-        ...body,
-        memberId,
-        timezone: body.timezone ?? null,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: schema.pushSubscriptions.endpoint,
-        set: {
+    db.transaction((tx) => {
+      const current = tx.select().from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, body.endpoint)).get();
+      const unchanged = current?.memberId === memberId &&
+        current.p256dh === body.p256dh && current.auth === body.auth;
+      const contextEventCutoff = unchanged
+        ? current.contextEventCutoff
+        : tx.select({ id: sql<number>`coalesce(max(${schema.notificationEvents.id}), 0)` })
+          .from(schema.notificationEvents).get()!.id;
+      tx.insert(schema.pushSubscriptions)
+        .values({
+          ...body,
           memberId,
-          p256dh: body.p256dh,
-          auth: body.auth,
-          locale: body.locale,
           timezone: body.timezone ?? null,
+          contextEventCutoff,
           updatedAt: now,
-        },
-      })
-      .run();
+        })
+        .onConflictDoUpdate({
+          target: schema.pushSubscriptions.endpoint,
+          set: {
+            memberId,
+            p256dh: body.p256dh,
+            auth: body.auth,
+            locale: body.locale,
+            timezone: body.timezone ?? null,
+            contextEventCutoff,
+            updatedAt: now,
+          },
+        })
+        .run();
+    });
     reply.status(204);
     return null;
   });
@@ -132,6 +153,43 @@ export function registerPushRoutes(
       .run();
     reply.status(204);
     return null;
+  });
+
+  app.post("/api/push/context-validity", async (request, reply) => {
+    const memberId = currentMemberId(request);
+    const body = parseOrThrow(pushContextValiditySchema, request.body);
+    if (memberId !== body.recipientMemberId) {
+      reply.status(204);
+      return null;
+    }
+    const subscription = db.select().from(schema.pushSubscriptions).where(and(
+      eq(schema.pushSubscriptions.endpoint, body.endpoint),
+      eq(schema.pushSubscriptions.memberId, memberId),
+      eq(schema.pushSubscriptions.p256dh, body.p256dh),
+      eq(schema.pushSubscriptions.auth, body.auth),
+    )).get();
+    if (!subscription || body.episodes.length === 0) return { validEpisodeIds: [] };
+    const candidates = new Map(body.episodes.map(({ id, taskId }) => [id, taskId]));
+    const events = db.select({
+      id: schema.notificationEvents.id,
+      entityId: schema.notificationEvents.entityId,
+    })
+      .from(schema.notificationEvents).where(and(
+        eq(schema.notificationEvents.recipientMemberId, memberId),
+        eq(schema.notificationEvents.kind, "context_entered"),
+        eq(schema.notificationEvents.entityType, "task"),
+        gt(schema.notificationEvents.id, subscription.contextEventCutoff),
+        inArray(schema.notificationEvents.id, [...candidates.keys()]),
+      )).all();
+    const matchedEvents = events.filter((event) => candidates.get(event.id) === event.entityId);
+    if (matchedEvents.length === 0) return { validEpisodeIds: [] };
+    const now = new Date();
+    const graph = Graph.load(db, householdToday(db, now), memberId, now.toISOString());
+    return {
+      validEpisodeIds: matchedEvents
+        .filter((event) => contextOpportunityIsCurrent(db, event.id, now, graph))
+        .map((event) => event.id),
+    };
   });
 
   app.post("/api/push/test", async (request, reply) => {

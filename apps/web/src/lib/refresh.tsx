@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { changeStreamUrl } from "./api";
 import { api } from "./api";
 import { getClientId } from "./clientId";
+import { requestContextNotificationReconciliation } from "./serviceWorker";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { Query } from "@tanstack/react-query";
 import { createReadQueryClient, invalidateReads } from "./queryClient";
@@ -63,11 +64,26 @@ export function RefreshProvider({
   const latestInvalidation = useRef<Promise<void> | null>(null);
   const deferredQueryTimers = useRef(new Map<Query, ReturnType<typeof setTimeout>>());
   const lastPresenceWriteAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    void requestContextNotificationReconciliation().catch(() => undefined);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void requestContextNotificationReconciliation().catch(() => undefined);
+      }
+    }, TIMED_ELIGIBILITY_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  const reconcileContextNotifications = useCallback(() => {
+    if (!("serviceWorker" in navigator)) return;
+    void requestContextNotificationReconciliation().catch(() => undefined);
+  }, []);
   const clearDeferredQueryTimers = useCallback(() => {
     for (const timer of deferredQueryTimers.current.values()) clearTimeout(timer);
     deferredQueryTimers.current.clear();
   }, []);
   const invalidate = useCallback((reason: string, except?: Query, preserveDeferred = false) => {
+    reconcileContextNotifications();
     if (!preserveDeferred) clearDeferredQueryTimers();
     diagnosticVersion.current += 1;
     refreshDiagnostic(reason, diagnosticVersion.current);
@@ -86,7 +102,7 @@ export function RefreshProvider({
         pending = latestInvalidation.current!;
       }
     })();
-  }, [clearDeferredQueryTimers, queryClient]);
+  }, [clearDeferredQueryTimers, queryClient, reconcileContextNotifications]);
 
   useEffect(() => {
     if (!trackForeground) {

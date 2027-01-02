@@ -6,6 +6,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   neutralizeContribution,
   recordActivity,
@@ -244,6 +245,7 @@ export function followUpExternalWait(
         entityId: taskId,
       });
     }
+    if (input.action === "resolve") reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
@@ -388,6 +390,7 @@ export function upsertExternalWait(
         entityId: task.projectId,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date(now));
     return tx
       .select()
       .from(schema.taskExternalWaits)
@@ -476,6 +479,7 @@ export function resolveExternalWait(
         personalEligible: true,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
   });
 }
 
@@ -559,6 +563,7 @@ export function addDependency(
         entityId: task.projectId,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return created;
   });
 }
@@ -616,6 +621,7 @@ export function removeDependency(
           personalEligible: true,
         });
       }
+      reconcileContextNotificationOpportunities(txDb, new Date());
     }
   });
 }

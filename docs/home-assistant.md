@@ -117,6 +117,21 @@ known off-to-on transition makes the whole required context set available.
 Heartbeats, startup snapshots, duplicates, unknown-to-known recovery, and quiet
 signals do not create transition notifications.
 
+On an accepted snapshot, and again before each delivery attempt, Machbar retires
+an existing recipient/task context opportunity when its effective requirements
+are no longer known available, the task is no longer visible and executable for
+that recipient, or the causal trigger is no longer opted in. Boolean-triggered
+opportunities retain the existing executable-work selection check; ordinary
+zone-entry opportunities do not gain that Today-selection gate. Delivery and
+push-service retention are limited to the five-minute absolute lifetime from
+event creation. The service worker checks validity before and after display.
+While the app is reachable, refresh, reconnect, and a visible foreground check
+every 60 seconds can close the matching stale notification. This is best effort:
+offline devices or closed workers may not receive a wake, and browser
+user-visible push policies prevent relying on a silent cancellation push.
+No cancellation notification is shown, and removal from OS notification history
+is not guaranteed.
+
 The component retains normalized person `in_zones` observations even while a
 zone is absent from the current catalog, but publishes only memberships whose
 zones are currently registered. Catalog changes are quiet; adding or restoring

@@ -20,6 +20,8 @@ import {
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities, retireTaskContextOpportunities } from "../integrations/homeAssistant.js";
+import { householdToday } from "./householdCalendar.js";
 import {
   getDescendantIds as repoGetDescendantIds,
   getEffectiveOwners,
@@ -820,6 +822,7 @@ export function createChildTaskInTransaction(
         personalEligible: true,
       });
     }
+    if (!batchState) reconcileContextNotificationOpportunities(txDb, new Date());
     return task;
 }
 
@@ -917,6 +920,7 @@ export function createTaskSuccessor(
         personalEligible: true,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return successor;
   });
 }
@@ -1919,6 +1923,20 @@ export function updateTask(
         metadata: {},
       });
     }
+    const retirementTime = new Date();
+    if (recurringCompletion || (
+      changedFields.includes("scheduledDate") &&
+      updated.scheduledDate !== null &&
+      updated.scheduledDate > householdToday(txDb, retirementTime)
+    )) {
+      retireTaskContextOpportunities(txDb, id, retirementTime);
+    }
+    if (statusChanged || recurringCompletion || contextsChanged || changedFields.some((field) =>
+      ["ownerMemberId", "ownerInheritanceMode", "contextInheritanceMode", "scope",
+        "dueDate", "scheduledDate", "revisitAt", "availabilityRule", "externalWait",
+        "additionalNextAction", "needsClarification"].includes(field))) {
+      reconcileContextNotificationOpportunities(txDb, new Date());
+    }
     return updated;
   });
 }
@@ -2073,5 +2091,6 @@ export function deleteTask(db: Db, id: number, context?: MutationContext) {
         });
       }
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
   });
 }

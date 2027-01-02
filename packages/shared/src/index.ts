@@ -655,9 +655,8 @@ export interface PushSubscriptionRemoval {
 
 export type PushNotificationAction = "today" | "open" | "complete";
 
-export interface PushNotificationPayload {
+interface PushNotificationPayloadBase {
   version: 1;
-  kind: NotificationKind | "test";
   title: string;
   body: string;
   tag: string;
@@ -673,6 +672,18 @@ export interface PushNotificationPayload {
   taskRevision?: number;
   recurringTask?: boolean;
 }
+
+export type PushNotificationPayload = PushNotificationPayloadBase & (
+  | {
+      kind: "context_entered";
+      entity: { type: "task"; id: number };
+      context: { episodeId: number; expiresAt: string };
+    }
+  | {
+      kind: Exclude<NotificationKind, "context_entered"> | "test";
+      context?: never;
+    }
+);
 
 export interface Tag {
   id: number;

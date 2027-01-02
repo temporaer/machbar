@@ -7,6 +7,10 @@ import webpush from "web-push";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { VapidConfig } from "../env.js";
+import {
+  CONTEXT_OPPORTUNITY_TTL_MS,
+  contextOpportunityIsCurrent,
+} from "../integrations/homeAssistant.js";
 import { hasOpenDescendants, pendingResponsibilityHandoffBatchEntries } from "./outbox.js";
 import { notificationCatalog } from "./locales.js";
 import {
@@ -36,9 +40,7 @@ export interface PushLogger {
   error(message: string, context?: Record<string, unknown>): void;
 }
 
-/** Real (non-test) notifications are retained by the push service for up
- * to a week so a temporarily offline device still receives them on
- * reconnect, while very stale reminders are eventually discarded. */
+/** Durable notifications may be retained by the push service for a week. */
 const NOTIFICATION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export function createWebPushTransport(config: VapidConfig): PushTransport {
@@ -61,7 +63,7 @@ function tagFor(
     return event.sourceKey;
   }
   if (event.kind === "context_entered") {
-    return `task:${event.entityId}:context`;
+    return `member:${event.recipientMemberId}:task:${event.entityId}:context`;
   }
   if (event.kind === "responsibility_handoff_batch") {
     return `responsibility-handoff:${event.recipientMemberId}`;
@@ -131,15 +133,11 @@ export function buildNotificationPayload(
     }
   }
 
-  return {
+  const common = {
     version: 1,
-    kind: event.kind,
     title: copy.title,
     body: copy.body(actorName, event.entityTitle),
     tag: tagFor(event),
-    entity: event.kind === "responsibility_handoff_batch" || event.kind === "critical_attention_batch"
-      ? null
-      : { type: event.entityType, id: event.entityId },
     recipientMemberId: event.recipientMemberId,
     actions: actionKinds.map((action) => ({
       action,
@@ -147,6 +145,24 @@ export function buildNotificationPayload(
     })),
     ...(taskRevision !== undefined ? { taskRevision } : {}),
     ...(recurringTask !== undefined ? { recurringTask } : {}),
+  } as const;
+  if (event.kind === "context_entered") {
+    return {
+      ...common,
+      kind: event.kind,
+      entity: { type: "task", id: event.entityId },
+      context: {
+        episodeId: event.id,
+        expiresAt: new Date(Date.parse(event.createdAt) + CONTEXT_OPPORTUNITY_TTL_MS).toISOString(),
+      },
+    };
+  }
+  return {
+    ...common,
+    kind: event.kind,
+    entity: event.kind === "responsibility_handoff_batch" || event.kind === "critical_attention_batch"
+      ? null
+      : { type: event.entityType, id: event.entityId },
   };
 }
 
@@ -282,6 +298,8 @@ export async function dispatchNotificationEvents(
   now = new Date(),
   limit = 50,
 ): Promise<number> {
+  const startedAt = performance.now();
+  const currentTime = () => now.getTime() + Math.max(0, performance.now() - startedAt);
   const events = db
     .select()
     .from(schema.notificationEvents)
@@ -292,6 +310,9 @@ export async function dispatchNotificationEvents(
 
   const dispatchedAttentionRecipients = new Set<number>();
   for (const event of events) {
+    const contextDeadline = event.kind === "context_entered"
+      ? Date.parse(event.createdAt) + CONTEXT_OPPORTUNITY_TTL_MS
+      : null;
     if (event.kind === "responsibility_handoff_batch" || event.kind === "critical_attention_batch") {
       if (!dispatchedAttentionRecipients.has(event.recipientMemberId)) {
         dispatchedAttentionRecipients.add(event.recipientMemberId);
@@ -338,16 +359,18 @@ export async function dispatchNotificationEvents(
         continue;
       }
     }
-    const preferences = db
-      .select()
-      .from(schema.pushNotificationPreferences)
-      .where(
-        eq(
-          schema.pushNotificationPreferences.memberId,
-          deliveryEvent.recipientMemberId,
-        ),
-      )
-      .get();
+    const preferences = deliveryEvent.kind === "context_entered"
+      ? undefined
+      : db
+          .select()
+          .from(schema.pushNotificationPreferences)
+          .where(
+            eq(
+              schema.pushNotificationPreferences.memberId,
+              deliveryEvent.recipientMemberId,
+            ),
+          )
+          .get();
     const disabled =
       (deliveryEvent.kind === "task_reminder" &&
         preferences?.taskReminder === false) ||
@@ -362,42 +385,111 @@ export async function dispatchNotificationEvents(
         .run();
       continue;
     }
+    if (
+      contextDeadline !== null &&
+      !contextOpportunityIsCurrent(
+        db,
+        event.id,
+        new Date(currentTime()),
+      )
+    ) {
+      continue;
+    }
     const subscriptions = db
       .select()
       .from(schema.pushSubscriptions)
       .where(eq(schema.pushSubscriptions.memberId, deliveryEvent.recipientMemberId))
       .all();
-    const alreadyDelivered = new Set(
-      db
-        .select({
-          subscriptionId: schema.notificationDeliveries.pushSubscriptionId,
-        })
+    const receipts = contextDeadline === null
+      ? db.select({ subscriptionId: schema.notificationDeliveries.pushSubscriptionId })
         .from(schema.notificationDeliveries)
-        .where(eq(schema.notificationDeliveries.notificationEventId, event.id))
-        .all()
-        .map((row) => row.subscriptionId),
-    );
+        .where(eq(schema.notificationDeliveries.notificationEventId, event.id)).all()
+      : db.select({ subscriptionId: schema.contextNotificationDeliveries.pushSubscriptionId })
+        .from(schema.contextNotificationDeliveries)
+        .where(eq(schema.contextNotificationDeliveries.notificationEventId, event.id)).all();
+    const alreadyDelivered = new Set(receipts.map((row) => row.subscriptionId));
     let hadTransientFailure = false;
+    let contextExpired = false;
+    let contextRetired = false;
     for (const subscription of subscriptions) {
       // Idempotent retry: a subscription that already has a delivery
       // record succeeded on a prior pass and must not be sent to again,
       // even though the event as a whole is still pending because a
       // different subscription is still failing.
       if (alreadyDelivered.has(subscription.id)) continue;
-      const payload = buildNotificationPayload(db, deliveryEvent, subscription.locale);
+      let activeSubscription = subscription;
+      if (contextDeadline !== null) {
+        if (!contextOpportunityIsCurrent(
+          db,
+          event.id,
+          new Date(currentTime()),
+        )) {
+          contextRetired = true;
+          break;
+        }
+        const currentSubscription = db.select()
+          .from(schema.pushSubscriptions)
+          .where(eq(schema.pushSubscriptions.id, subscription.id))
+          .get();
+        if (
+          !currentSubscription ||
+          currentSubscription.memberId !== deliveryEvent.recipientMemberId ||
+          event.id <= currentSubscription.contextEventCutoff
+        ) {
+          continue;
+        }
+        activeSubscription = currentSubscription;
+        const currentPreferences = db.select()
+          .from(schema.pushNotificationPreferences)
+          .where(eq(
+            schema.pushNotificationPreferences.memberId,
+            deliveryEvent.recipientMemberId,
+          ))
+          .get();
+        if (currentPreferences?.contextEntered === false) continue;
+      }
+      const remainingMs = contextDeadline === null ? null : contextDeadline - currentTime();
+      if (remainingMs !== null && !(remainingMs > 0)) {
+        contextExpired = true;
+        contextOpportunityIsCurrent(db, event.id, new Date(currentTime()));
+        break;
+      }
+      const ttl = remainingMs === null
+        ? NOTIFICATION_TTL_SECONDS
+        : Math.min(
+            CONTEXT_OPPORTUNITY_TTL_MS / 1000,
+            Math.floor(remainingMs / 1000),
+          );
+      const payload = buildNotificationPayload(db, deliveryEvent, activeSubscription.locale);
       try {
         await transport.send(
           {
-            endpoint: subscription.endpoint,
+            endpoint: activeSubscription.endpoint,
             keys: {
-              p256dh: subscription.p256dh,
-              auth: subscription.auth,
+              p256dh: activeSubscription.p256dh,
+              auth: activeSubscription.auth,
             },
           },
           JSON.stringify(payload),
-          { ttl: NOTIFICATION_TTL_SECONDS },
+          { ttl },
         );
-        db.insert(schema.notificationDeliveries)
+        if (contextDeadline !== null) {
+          if (db.select({ id: schema.notificationEvents.id }).from(schema.notificationEvents)
+            .where(eq(schema.notificationEvents.id, event.id)).get()) {
+            db.insert(schema.contextNotificationDeliveries)
+              .values({
+                notificationEventId: event.id,
+                pushSubscriptionId: subscription.id,
+                deliveredAt: now.toISOString(),
+              })
+              .onConflictDoNothing({
+                target: [
+                  schema.contextNotificationDeliveries.notificationEventId,
+                  schema.contextNotificationDeliveries.pushSubscriptionId,
+                ],
+              }).run();
+          }
+        } else db.insert(schema.notificationDeliveries)
           .values({
             notificationEventId: event.id,
             pushSubscriptionId: subscription.id,
@@ -411,12 +503,36 @@ export async function dispatchNotificationEvents(
           })
           .run();
       } catch (error) {
+        if (contextDeadline !== null) {
+          const currentBinding = db.select({ id: schema.pushSubscriptions.id })
+            .from(schema.pushSubscriptions)
+            .where(and(
+              eq(schema.pushSubscriptions.id, subscription.id),
+              eq(schema.pushSubscriptions.memberId, deliveryEvent.recipientMemberId),
+              eq(schema.pushSubscriptions.contextEventCutoff, activeSubscription.contextEventCutoff),
+            )).get();
+          if (!currentBinding || !contextOpportunityIsCurrent(db, event.id, new Date(currentTime()))) {
+            continue;
+          }
+        }
         const code = webPushStatusCode(error);
         if (code === 404 || code === 410) {
           // Permanently resolved: the subscription is gone, so there is
           // nothing left to retry for it.
           db.delete(schema.pushSubscriptions)
-            .where(eq(schema.pushSubscriptions.id, subscription.id))
+            .where(contextDeadline === null
+              ? eq(schema.pushSubscriptions.id, subscription.id)
+              : and(
+                  eq(schema.pushSubscriptions.id, subscription.id),
+                  eq(
+                    schema.pushSubscriptions.memberId,
+                    deliveryEvent.recipientMemberId,
+                  ),
+                  eq(schema.pushSubscriptions.endpoint, activeSubscription.endpoint),
+                  eq(schema.pushSubscriptions.p256dh, activeSubscription.p256dh),
+                  eq(schema.pushSubscriptions.auth, activeSubscription.auth),
+                  eq(schema.pushSubscriptions.contextEventCutoff, activeSubscription.contextEventCutoff),
+                ))
             .run();
         } else {
           // Transient/network/5xx failure: leave the event unprocessed so
@@ -431,10 +547,17 @@ export async function dispatchNotificationEvents(
         }
       }
     }
+    if (contextDeadline !== null && !(contextDeadline > currentTime())) {
+      contextExpired = true;
+      contextOpportunityIsCurrent(db, event.id, new Date(currentTime()));
+    }
+    if (contextExpired || contextRetired) continue;
     if (!hadTransientFailure) {
       db.update(schema.notificationEvents)
         .set({ processedAt: now.toISOString() })
-        .where(eq(schema.notificationEvents.id, event.id))
+        .where(contextDeadline === null
+          ? eq(schema.notificationEvents.id, event.id)
+          : and(eq(schema.notificationEvents.id, event.id), isNull(schema.notificationEvents.processedAt)))
         .run();
     }
   }

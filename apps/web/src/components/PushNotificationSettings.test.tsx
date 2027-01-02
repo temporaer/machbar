@@ -15,6 +15,7 @@ vi.mock("../lib/serviceWorker", () => ({
   currentServiceWorkerRegistration: vi.fn(async () => registration),
   ensureLatestServiceWorkerRegistration: vi.fn(async () => registration),
   ensureServiceWorkerRegistration: vi.fn(async () => registration),
+  requestContextNotificationReconciliation: vi.fn(async () => undefined),
 }));
 
 vi.mock("../lib/api", async (importOriginal) => {

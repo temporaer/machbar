@@ -618,6 +618,7 @@ test("Today preserves lifecycle cues in mixed priority outlines", async ({ page 
       }
     }
   } finally {
+    await page.unrouteAll({ behavior: "wait" });
     for (const item of created.reverse()) await page.request.delete(`/api/tasks/${item.id}`);
   }
 });

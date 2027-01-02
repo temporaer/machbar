@@ -5,6 +5,7 @@ import { and, eq, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import { nowIso } from "./workItemShared.js";
 
 // ---------------------------------------------------------------------------
@@ -191,5 +192,6 @@ export function deleteMember(db: Db, id: number) {
       .run();
 
     tx.delete(schema.members).where(eq(schema.members.id, id)).run();
+    reconcileContextNotificationOpportunities(txDb, new Date(now));
   });
 }

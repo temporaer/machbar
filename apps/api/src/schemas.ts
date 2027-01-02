@@ -441,6 +441,19 @@ export const pushSubscriptionRemovalSchema = z.object({
   endpoint: z.string().url(),
 });
 
+export const pushContextValiditySchema = z.object({
+  recipientMemberId: z.number().int().positive().safe(),
+  endpoint: z.string().url().max(4096),
+  p256dh: z.string().min(1).max(1024),
+  auth: z.string().min(1).max(1024),
+  episodes: z.array(z.object({
+    id: z.number().int().positive().safe(),
+    taskId: z.number().int().positive().safe(),
+  }).strict()).max(100).refine(
+    (episodes) => new Set(episodes.map((episode) => episode.id)).size === episodes.length,
+  ),
+}).strict();
+
 export const pushNotificationPreferencesSchema = z.object(
   Object.fromEntries(
     pushNotificationPreferenceKinds.map((kind) => [kind, z.boolean()]),

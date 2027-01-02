@@ -992,6 +992,23 @@ off signal is unavailable. Context state never changes lifecycle, ownership,
 commitments, blockers, or project-health derivations. Context-entry
 notifications require the existing zone policy or an opted-in, known boolean
 transition that makes the full required context set available.
+Context opportunities have a five-minute absolute delivery lifetime and are
+retired when their recipient-specific eligibility ends. The authenticated
+human-policy `POST /api/push/context-validity` checks only explicit
+episode/task pairs for the current member and matching device binding, using the same eligibility
+predicate and subscription cutoff as delivery. It returns only valid episode
+IDs and may retire matched invalid events without mutating tasks or broadcasting
+a change notification. A captured recipient that
+does not match the current actor receives an empty 204, distinct from a
+successful validity response, without evaluating that recipient's events.
+The existing service worker checks context pushes against this route before and
+after display, bounds validity requests, coalesces redundant wakes, serializes
+display and authenticated withdrawal reconciliation, and
+closes only the matching recipient/task/episode. Context tags are stable per
+recipient and task. `RefreshProvider` wakes best-effort local reconciliation
+on mount, refresh, reconnection and visible periodic checks without supplying
+identity. An expired notification may remain visible while the PWA is closed
+or offline; it is checked on the next reachable wake.
 
 ### Copilot / MCP
 

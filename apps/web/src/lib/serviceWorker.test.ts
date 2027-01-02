@@ -77,4 +77,42 @@ describe("ensureLatestServiceWorkerRegistration", () => {
 
     await expect(result).resolves.toBe(registration);
   });
+
+  it("requests notification reconciliation without waiting for worker acknowledgment", async () => {
+    const active = { postMessage: vi.fn() };
+    const registration = { active };
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn().mockResolvedValue(registration),
+        controller: null,
+      },
+    });
+
+    const { requestContextNotificationReconciliation } =
+      await import("./serviceWorker");
+    await requestContextNotificationReconciliation();
+
+    expect(active.postMessage).toHaveBeenCalledWith({
+      type: "machbar:reconcile-context-notifications",
+    });
+  });
+
+  it("returns without registering a worker when none exists", async () => {
+    const register = vi.fn();
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn().mockResolvedValue(undefined),
+        register,
+        controller: null,
+      },
+    });
+
+    const { requestContextNotificationReconciliation } =
+      await import("./serviceWorker");
+    await requestContextNotificationReconciliation();
+
+    expect(register).not.toHaveBeenCalled();
+  });
 });
