@@ -1244,6 +1244,111 @@ describe("Home Assistant physical contexts", () => {
       .filter((delivery) => events.some((event) => event.id === delivery.notificationEventId))).toHaveLength(2);
   });
 
+  it("retires only the excluded member's shared episode across work scope and back", async () => {
+    const mira = (await post("/api/members", { name: "Mira" })).json() as { id: number };
+    const alex = (await post("/api/members", { name: "Alex" })).json() as { id: number };
+    const db = ctx.handle.db;
+    const { token } = await connect();
+    const bindings = [mira, alex].map((member) => ({
+      endpoint: `https://push.example/scope-${member.id}`, p256dh: "key", auth: "auth", locale: "de",
+    }));
+    for (const [index, member] of [mira, alex].entries()) {
+      const registration = await ctx.app.inject({
+        method: "PUT", url: "/api/push/subscription",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) }, payload: bindings[index],
+      });
+      expect(registration.statusCode).toBe(204);
+    }
+    let sequence = 0;
+    const snapshot = (inside: boolean) => post("/api/integrations/home-assistant/context", {
+      protocolVersion: 3, observedAt: new Date(Date.now() + sequence++).toISOString(),
+      contexts: [{ externalId: "zone.shop", name: "Shop" }],
+      people: [mira, alex].map((member) => ({
+        externalId: `person.${member.id}`, name: String(member.id), state: "known",
+        contexts: inside ? ["zone.shop"] : [],
+      })),
+      intake: { aiTask: { entityId: null, state: "not_configured", supportsAttachments: false }, calendar: { entityId: null, state: "not_configured" } },
+    }, token);
+    expect((await snapshot(false)).statusCode).toBe(204);
+    for (const member of [mira, alex]) {
+      const mapping = await ctx.app.inject({
+        method: "PUT", url: `/api/integrations/home-assistant/people/person.${member.id}/mapping`,
+        payload: { memberId: member.id },
+      });
+      expect(mapping.statusCode).toBe(204);
+    }
+    const zone = db.select().from(schema.physicalContexts).where(eq(schema.physicalContexts.externalId, "zone.shop")).get()!;
+    const root = (await post("/api/tasks", {
+      title: "Shared root", status: "actionable", contextInheritanceMode: "explicit", contextIds: [zone.id],
+    })).json();
+    const child = (await post("/api/tasks", { title: "Shared child", status: "actionable", parentTaskId: root.id })).json();
+    const unrelated = (await post("/api/tasks", {
+      title: "Other work", status: "actionable", ownerMemberId: alex.id, ownerInheritanceMode: "explicit",
+      contextInheritanceMode: "explicit", contextIds: [zone.id],
+    })).json();
+    expect((await snapshot(true)).statusCode).toBe(204);
+    const events = db.select().from(schema.notificationEvents).where(and(
+      eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, child.id),
+    )).all();
+    const unrelatedEvent = db.select().from(schema.notificationEvents).where(and(
+      eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, unrelated.id),
+    )).get()!;
+    expect(unrelatedEvent.recipientMemberId).toBe(alex.id);
+    expect(events.map((event) => event.recipientMemberId).sort()).toEqual([mira.id, alex.id].sort());
+    const send = vi.fn().mockResolvedValue(undefined);
+    await dispatchNotificationEvents(db, { send }, { error: vi.fn() });
+    expect(send.mock.calls.filter(([, payload]) => JSON.parse(payload).entity?.id === child.id)).toHaveLength(2);
+    const receipts = db.select().from(schema.contextNotificationDeliveries).all();
+    const durable = db.insert(schema.notificationEvents).values({
+      kind: "task_reminder", recipientMemberId: alex.id, entityType: "task", entityId: child.id,
+      entityTitle: "Shared child", sourceKey: "scope-durable", processedAt: new Date().toISOString(),
+    }).returning().get();
+    const validate = async (member: typeof mira) => {
+      const event = events.find((row) => row.recipientMemberId === member.id)!;
+      const binding = bindings[member.id === mira.id ? 0 : 1]!;
+      const response = await ctx.app.inject({
+        method: "POST", url: "/api/push/context-validity",
+        headers: { [ACTIVITY_ACTOR_HEADER]: String(member.id) },
+        payload: { endpoint: binding.endpoint, p256dh: binding.p256dh, auth: binding.auth,
+          recipientMemberId: member.id, episodes: [{ id: event.id, taskId: child.id }] },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().validEpisodeIds as number[];
+    };
+    expect(await validate(mira)).toEqual([events.find((event) => event.recipientMemberId === mira.id)!.id]);
+    expect(await validate(alex)).toEqual([events.find((event) => event.recipientMemberId === alex.id)!.id]);
+    const work = await ctx.app.inject({
+      method: "PATCH", url: `/api/tasks/${root.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(mira.id) },
+      payload: { scope: "work", ownerMemberId: mira.id, ownerInheritanceMode: "explicit", expectedRevision: root.revision },
+    });
+    expect(work.statusCode, work.body).toBe(200);
+    const miraEvent = events.find((event) => event.recipientMemberId === mira.id)!;
+    const alexEvent = events.find((event) => event.recipientMemberId === alex.id)!;
+    const retired = db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, alexEvent.id)).get()!;
+    expect(retired.contextRetiredAt).not.toBeNull();
+    expect(retired.processedAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, miraEvent.id)).get()?.contextRetiredAt).toBeNull();
+    expect(await validate(mira)).toEqual([miraEvent.id]);
+    expect(await validate(alex)).toEqual([]);
+    const hidden = await ctx.app.inject({ method: "GET", url: `/api/tasks/${child.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(alex.id) } });
+    expect(hidden.statusCode).toBe(404);
+    const visible = await ctx.app.inject({ method: "GET", url: `/api/tasks/${child.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(mira.id) } });
+    expect(visible.statusCode).toBe(200);
+    const restored = await ctx.app.inject({
+      method: "PATCH", url: `/api/tasks/${root.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(mira.id) },
+      payload: { scope: "household", ownerMemberId: null, ownerInheritanceMode: "none", expectedRevision: work.json().revision },
+    });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(await validate(alex)).toEqual([]);
+    expect(await validate(mira)).toEqual([miraEvent.id]);
+    const restoredVisibility = await ctx.app.inject({ method: "GET", url: `/api/tasks/${child.id}`, headers: { [ACTIVITY_ACTOR_HEADER]: String(alex.id) } });
+    expect(restoredVisibility.statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, alexEvent.id)).get()).toEqual(retired);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, unrelatedEvent.id)).get()?.contextRetiredAt).toBeNull();
+    expect(db.select().from(schema.contextNotificationDeliveries).all()).toEqual(receipts);
+    expect(db.select().from(schema.notificationEvents).where(eq(schema.notificationEvents.id, durable.id)).get()).toEqual(durable);
+  });
+
   it("retires only mapping-dependent opportunities on same-zone person replacement", async () => {
     const mira = (await post("/api/members", { name: "Mira" })).json() as { id: number };
     const alex = (await post("/api/members", { name: "Alex" })).json() as { id: number };
