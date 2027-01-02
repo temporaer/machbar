@@ -1520,6 +1520,70 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it("retires a selected Boolean episode when an earlier project task reopens", async () => {
+    const member = addMember(ctx, "Mira");
+    let firstId = 0;
+    let selectedId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      firstId = createTask(ctx.handle.db, {
+        title: "First", projectId, status: "done", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      selectedId = createTask(ctx.handle.db, {
+        title: "Second", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, selectedId))).get()!;
+    expect(event).toBeDefined();
+    const post = (action: string) => ctx.app.inject({ method: "POST", url: `/api/tasks/${firstId}/${action}`, payload: {} });
+    expect((await post("reopen")).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+    expect((await post("complete")).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+  });
+
+  it("retires a selected Boolean episode when siblings reorder and restore", async () => {
+    const member = addMember(ctx, "Mira");
+    let firstId = 0;
+    let secondId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      firstId = createTask(ctx.handle.db, {
+        title: "First", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      secondId = createTask(ctx.handle.db, {
+        title: "Second", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, firstId))).get()!;
+    expect(event).toBeDefined();
+    const move = async (position: number) => {
+      const task = (await ctx.app.inject({ method: "GET", url: `/api/tasks/${secondId}` })).json();
+      return ctx.app.inject({
+        method: "POST", url: `/api/tasks/${secondId}/move`,
+        payload: { position, expectedRevision: task.revision },
+      });
+    };
+    expect((await move(0)).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect((await move(1)).statusCode).toBe(200);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
   it("retires an episode across task-to-project conversion and reversal", async () => {
     const member = addMember(ctx, "Mira");
     const { task, event } = await createLiveContextOpportunity(ctx, member.id);

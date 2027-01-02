@@ -281,7 +281,7 @@ export function moveTask(
         });
       }
     }
-    if (!movingWithinSameGroup) reconcileContextNotificationOpportunities(txDb, new Date());
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }

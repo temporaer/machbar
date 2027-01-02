@@ -463,6 +463,7 @@ export function reopenTask(
       entityType: "task",
       entityId: id,
     });
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return updated;
   });
 }
