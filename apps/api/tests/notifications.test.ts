@@ -1100,6 +1100,11 @@ describe("reminders and Push delivery", () => {
         kind: "context_entered",
         title: "Hier machbar",
         body: "Post: Paket abholen",
+        tag: `member:${hannes.id}:task:${task.id}:context`,
+        context: {
+          episodeId: event.id,
+          expiresAt: new Date(Date.parse(event.createdAt) + 5 * 60_000).toISOString(),
+        },
         actions: [{ action: "open", title: "Öffnen" }],
       }),
     );
@@ -1128,9 +1133,11 @@ describe("reminders and Push delivery", () => {
       sourceKey: "reference-only-child",
     });
     const event = ctx.handle.db.select().from(schema.notificationEvents).get()!;
-    expect(buildNotificationPayload(ctx.handle.db, event, "de")).toEqual(
+    const reminderPayload = buildNotificationPayload(ctx.handle.db, event, "de");
+    expect(reminderPayload).toEqual(
       expect.objectContaining({
         kind: "task_reminder",
+        tag: "reference-only-child",
         actions: expect.arrayContaining([
           expect.objectContaining({ action: "complete" }),
           expect.objectContaining({ action: "open" }),
@@ -1139,6 +1146,7 @@ describe("reminders and Push delivery", () => {
         recurringTask: false,
       }),
     );
+    expect(reminderPayload).not.toHaveProperty("context");
   });
 
   it("does not offer quick-complete when an open action sits under a reference descendant", () => {
@@ -1341,7 +1349,7 @@ describe("reminders and Push delivery", () => {
       headers: { [ACTIVITY_ACTOR_HEADER]: String(memberId) }, payload,
     });
     expect((await register(member.id)).statusCode).toBe(204);
-    await createLiveContextOpportunity(ctx, member.id);
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id);
     const send = vi.fn<PushTransport["send"]>(async () => {
       expect((await register(otherMember.id)).statusCode).toBe(204);
       expect((await register(member.id)).statusCode).toBe(204);
@@ -1350,6 +1358,13 @@ describe("reminders and Push delivery", () => {
 
     await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
     expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0]![1])).toMatchObject({
+      tag: `member:${member.id}:task:${task.id}:context`,
+      context: {
+        episodeId: event.id,
+        expiresAt: new Date(Date.parse(event.createdAt) + 5 * 60_000).toISOString(),
+      },
+    });
     expect(ctx.handle.db.select().from(schema.pushSubscriptions)
       .where(eq(schema.pushSubscriptions.endpoint, payload.endpoint)).get()).toMatchObject({
         memberId: member.id,

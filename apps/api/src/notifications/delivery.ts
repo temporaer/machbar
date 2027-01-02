@@ -63,7 +63,7 @@ function tagFor(
     return event.sourceKey;
   }
   if (event.kind === "context_entered") {
-    return `task:${event.entityId}:context`;
+    return `member:${event.recipientMemberId}:task:${event.entityId}:context`;
   }
   if (event.kind === "responsibility_handoff_batch") {
     return `responsibility-handoff:${event.recipientMemberId}`;
@@ -133,15 +133,11 @@ export function buildNotificationPayload(
     }
   }
 
-  return {
+  const common = {
     version: 1,
-    kind: event.kind,
     title: copy.title,
     body: copy.body(actorName, event.entityTitle),
     tag: tagFor(event),
-    entity: event.kind === "responsibility_handoff_batch" || event.kind === "critical_attention_batch"
-      ? null
-      : { type: event.entityType, id: event.entityId },
     recipientMemberId: event.recipientMemberId,
     actions: actionKinds.map((action) => ({
       action,
@@ -149,6 +145,24 @@ export function buildNotificationPayload(
     })),
     ...(taskRevision !== undefined ? { taskRevision } : {}),
     ...(recurringTask !== undefined ? { recurringTask } : {}),
+  } as const;
+  if (event.kind === "context_entered") {
+    return {
+      ...common,
+      kind: event.kind,
+      entity: { type: "task", id: event.entityId },
+      context: {
+        episodeId: event.id,
+        expiresAt: new Date(Date.parse(event.createdAt) + CONTEXT_OPPORTUNITY_TTL_MS).toISOString(),
+      },
+    };
+  }
+  return {
+    ...common,
+    kind: event.kind,
+    entity: event.kind === "responsibility_handoff_batch" || event.kind === "critical_attention_batch"
+      ? null
+      : { type: event.entityType, id: event.entityId },
   };
 }
 
