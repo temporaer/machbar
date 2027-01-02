@@ -8,6 +8,7 @@ import type { TaskStatus } from "@machbar/shared";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { AppError } from "../errors.js";
+import { reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   neutralizeContribution,
   recordActivity,
@@ -257,6 +258,7 @@ export function completeTask(
         personalEligible: ownerId === null || ownerId === actor(context),
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date(now));
     return updated;
   });
 }
@@ -413,6 +415,9 @@ export function cancelTask(
           entityId: task.projectId,
         });
       }
+    }
+    if (task.repeatAfterDays === null) {
+      reconcileContextNotificationOpportunities(txDb, new Date(now));
     }
     return updated;
   });

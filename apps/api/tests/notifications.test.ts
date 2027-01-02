@@ -104,7 +104,11 @@ describe("notification runner", () => {
   });
 });
 
-async function createLiveContextOpportunity(ctx: TestContext, memberId: number) {
+async function createLiveContextOpportunity(
+  ctx: TestContext,
+  memberId: number,
+  beforeEntry?: (contextId: number) => void,
+) {
   const post = (url: string, payload?: Record<string, unknown>, token?: string) =>
     ctx.app.inject({
       method: "POST",
@@ -161,6 +165,7 @@ async function createLiveContextOpportunity(ctx: TestContext, memberId: number) 
     contextIds: [context.id],
     contextInheritanceMode: "explicit",
   });
+  beforeEntry?.(context.id);
   expect((await snapshot("on", true)).statusCode).toBe(204);
   const event = ctx.handle.db.select().from(schema.notificationEvents)
     .where(and(
@@ -1329,6 +1334,111 @@ describe("reminders and Push delivery", () => {
       ctx.handle.db, { send }, { error: vi.fn() }, now,
     );
     expect(send).toHaveBeenCalledWith(expect.anything(), expect.any(String), { ttl: 0 });
+  });
+
+  it.each([
+    ["complete", false],
+    ["complete", true],
+    ["cancel", false],
+    ["cancel", true],
+  ] as const)("retires a %s episode before reopening (delivered: %s)", async (transition, delivered) => {
+    const member = addMember(ctx, "Mira");
+    const other = addMember(ctx, "Alex");
+    let otherTaskId = 0;
+    const { task, event } = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      otherTaskId = createTask(ctx.handle.db, {
+        title: "Andere Aufgabe", status: "actionable", ownerMemberId: other.id,
+        ownerInheritanceMode: "explicit", contextIds: [contextId], contextInheritanceMode: "explicit",
+      }).id;
+    });
+    const subscription = ctx.handle.db.insert(schema.pushSubscriptions).values({
+      endpoint: "https://push.example/lifecycle", memberId: member.id,
+      p256dh: "key", auth: "auth", locale: "de",
+    }).returning().get();
+    const send = vi.fn<PushTransport["send"]>().mockResolvedValue(undefined);
+    if (delivered) {
+      await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+      expect(send).toHaveBeenCalledTimes(1);
+    }
+    const original = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()!;
+    const otherEvent = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, otherTaskId))).get()!;
+    expect(otherEvent).toBeDefined();
+    const receipts = ctx.handle.db.select().from(schema.notificationDeliveries).all();
+    expect(receipts).toHaveLength(delivered ? 1 : 0);
+    enqueueNotification(ctx.handle.db, {
+      kind: "task_reminder", recipientMemberId: member.id, actorMemberId: null,
+      entityType: "task", entityId: task.id, entityTitle: task.title, sourceKey: "lifecycle-reminder",
+    });
+    const durable = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.sourceKey, "lifecycle-reminder")).get()!;
+    const post = (action: string, payload: object = {}) => ctx.app.inject({
+      method: "POST", url: `/api/tasks/${task.id}/${action}`, payload,
+    });
+
+    expect((await post(transition, { expectedRevision: task.revision + 1 })).statusCode).toBe(409);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(original);
+    expect((await post(transition)).statusCode).toBe(200);
+    const retired = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()!;
+    expect(retired.contextRetiredAt).not.toBeNull();
+    if (delivered) expect(retired.processedAt).toBe(original.processedAt);
+    expect((await post("reopen")).statusCode).toBe(200);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(retired);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, otherEvent.id)).get()).toEqual(otherEvent);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, durable.id)).get()).toEqual(durable);
+    expect(ctx.handle.db.select().from(schema.notificationDeliveries).all()).toEqual(receipts);
+
+    send.mockClear();
+    await dispatchNotificationEvents(ctx.handle.db, { send }, { error: vi.fn() });
+    expect(send.mock.calls.every((call) => JSON.parse(call[1]).kind !== "context_entered")).toBe(true);
+    expect(subscription.memberId).toBe(member.id);
+  });
+
+  it.each([
+    ["complete", "complete_children"],
+    ["complete", "cancel_children"],
+    ["cancel", "complete_children"],
+    ["cancel", "cancel_children"],
+    ["complete", "leave_open"],
+    ["cancel", "leave_open"],
+  ] as const)("respects %s descendant policy %s for live episodes", async (transition, policy) => {
+    const member = addMember(ctx, "Mira");
+    let parentId = 0;
+    let childId = 0;
+    await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      parentId = createTask(ctx.handle.db, { title: "Parent", status: "actionable" }).id;
+      childId = createTask(ctx.handle.db, {
+        title: "Child", status: "actionable", parentTaskId: parentId,
+        ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+        contextIds: [contextId], contextInheritanceMode: "explicit",
+      }).id;
+    });
+    const event = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, childId))).get()!;
+    expect(event).toBeDefined();
+    const post = (id: number, action: string, payload: object = {}) => ctx.app.inject({
+      method: "POST", url: `/api/tasks/${id}/${action}`, payload,
+    });
+    expect((await post(parentId, transition)).statusCode).toBe(409);
+    expect(ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(event);
+    expect((await post(parentId, transition, { descendantsPolicy: policy })).statusCode).toBe(200);
+    const after = ctx.handle.db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()!;
+    if (policy === "leave_open") {
+      expect(after).toEqual(event);
+    } else {
+      expect(after.contextRetiredAt).not.toBeNull();
+      expect((await post(childId, "reopen")).statusCode).toBe(200);
+      expect(ctx.handle.db.select().from(schema.notificationEvents)
+        .where(eq(schema.notificationEvents.id, event.id)).get()).toEqual(after);
+    }
   });
 
   it.each([
