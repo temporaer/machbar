@@ -1778,6 +1778,38 @@ describe("reminders and Push delivery", () => {
       .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
   });
 
+  it("retires a selected Boolean episode when a successor is inserted earlier", async () => {
+    const member = addMember(ctx, "Mira");
+    let predecessorId = 0;
+    let selectedId = 0;
+    const unrelated = await createLiveContextOpportunity(ctx, member.id, (contextId) => {
+      const projectId = createProject(ctx.handle.db, { title: "Solar", contextIds: [contextId] }).id;
+      predecessorId = createTask(ctx.handle.db, {
+        title: "Finished", projectId, status: "done", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      selectedId = createTask(ctx.handle.db, {
+        title: "Selected", projectId, status: "actionable", ownerMemberId: member.id, ownerInheritanceMode: "explicit",
+      }).id;
+      activateProject(ctx.handle.db, projectId, { ownerMemberId: member.id });
+    });
+    const db = ctx.handle.db;
+    const event = db.select().from(schema.notificationEvents)
+      .where(and(eq(schema.notificationEvents.kind, "context_entered"), eq(schema.notificationEvents.entityId, selectedId))).get()!;
+    expect(event).toBeDefined();
+    const response = await ctx.app.inject({
+      method: "POST", url: `/api/tasks/${predecessorId}/successors`,
+      payload: { title: "New earlier step", ownerMemberId: member.id, ownerInheritanceMode: "explicit" },
+    });
+    expect(response.statusCode).toBe(201);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect((await ctx.app.inject({ method: "DELETE", url: `/api/tasks/${response.json().id}` })).statusCode).toBe(204);
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, event.id)).get()?.contextRetiredAt).not.toBeNull();
+    expect(db.select().from(schema.notificationEvents)
+      .where(eq(schema.notificationEvents.id, unrelated.event.id)).get()?.contextRetiredAt).toBeNull();
+  });
+
   it("retires a selected Boolean episode when siblings reorder and restore", async () => {
     const member = addMember(ctx, "Mira");
     let firstId = 0;

@@ -920,6 +920,7 @@ export function createTaskSuccessor(
         personalEligible: true,
       });
     }
+    reconcileContextNotificationOpportunities(txDb, new Date());
     return successor;
   });
 }
