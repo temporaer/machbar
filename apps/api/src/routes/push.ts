@@ -8,6 +8,8 @@ import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import type { Env } from "../env.js";
 import { AppError } from "../errors.js";
+import { Graph } from "../domain/graph.js";
+import { householdToday } from "../domain/householdCalendar.js";
 import { contextOpportunityIsCurrent, reconcileContextNotificationOpportunities } from "../integrations/homeAssistant.js";
 import {
   buildTestNotificationPayload,
@@ -175,11 +177,13 @@ export function registerPushRoutes(
         gt(schema.notificationEvents.id, subscription.contextEventCutoff),
         inArray(schema.notificationEvents.id, [...candidates.keys()]),
       )).all();
+    const matchedEvents = events.filter((event) => candidates.get(event.id) === event.entityId);
+    if (matchedEvents.length === 0) return { validEpisodeIds: [] };
     const now = new Date();
+    const graph = Graph.load(db, householdToday(db, now), memberId, now.toISOString());
     return {
-      validEpisodeIds: events
-        .filter((event) => candidates.get(event.id) === event.entityId &&
-          contextOpportunityIsCurrent(db, event.id, now))
+      validEpisodeIds: matchedEvents
+        .filter((event) => contextOpportunityIsCurrent(db, event.id, now, graph))
         .map((event) => event.id),
     };
   });
