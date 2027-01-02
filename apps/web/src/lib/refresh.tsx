@@ -65,6 +65,7 @@ export function RefreshProvider({
   const deferredQueryTimers = useRef(new Map<Query, ReturnType<typeof setTimeout>>());
   const lastPresenceWriteAt = useRef<number | null>(null);
   useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
     void requestContextNotificationReconciliation().catch(() => undefined);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -74,6 +75,7 @@ export function RefreshProvider({
     return () => window.clearInterval(timer);
   }, []);
   const reconcileContextNotifications = useCallback(() => {
+    if (!("serviceWorker" in navigator)) return;
     void requestContextNotificationReconciliation().catch(() => undefined);
   }, []);
   const clearDeferredQueryTimers = useCallback(() => {

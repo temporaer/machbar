@@ -175,6 +175,7 @@ describe("RefreshProvider synchronization", () => {
   });
 
   it("wakes context reconciliation on mount and refresh", () => {
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: {} });
     render(
       <RefreshProvider remoteSyncEnabled>
         <Version />
@@ -185,9 +186,11 @@ describe("RefreshProvider synchronization", () => {
 
     expect(reconcileContextNotificationsMock).toHaveBeenCalledTimes(2);
     expect(reconcileContextNotificationsMock).toHaveBeenLastCalledWith();
+    delete (navigator as { serviceWorker?: unknown }).serviceWorker;
   });
 
   it("wakes after logout and periodically while connected without invalidating reads", () => {
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: {} });
     const rendered = render(<RefreshProvider key="login" remoteSyncEnabled><Version /></RefreshProvider>);
     act(() => MockEventSource.instances[0]?.onopen?.());
     reconcileContextNotificationsMock.mockClear();
@@ -197,6 +200,7 @@ describe("RefreshProvider synchronization", () => {
     rendered.rerender(<RefreshProvider key="logout"><Version /></RefreshProvider>);
     expect(reconcileContextNotificationsMock).toHaveBeenCalledTimes(2);
     expect(reconcileContextNotificationsMock).toHaveBeenLastCalledWith();
+    delete (navigator as { serviceWorker?: unknown }).serviceWorker;
   });
 
   it("runs timed eligibility refreshes only while the page is visible", () => {
